@@ -1,0 +1,54 @@
+// example/content/build.ers
+// Jai 风格元编程构建脚本：编排 .erc -> .ers -> .erk 三层编译、消息拦截动态注入代码、
+// 输出 Lua 5.4 + EmmyLua 注解 + .meta.lua + .luarc.json + 多格式本地化文件
+
+const ws = Workspace.create("starlight_cafe")
+Workspace.set_target(ws, "lua54")
+Workspace.set_strict_roles(ws, true)
+Workspace.define(ws, "PACK_VERSION", 1)
+
+const out_dir = OUTPUT_DIR ?? "dist"
+Workspace.set_output(ws, out_dir, true)
+Workspace.emit_annotations(ws, true)
+Workspace.emit_meta(ws, true, true)
+
+Workspace.export_localization(ws, "json")
+Workspace.export_localization(ws, "po")
+Workspace.export_localization(ws, "godot_csv")
+
+Workspace.add_config_dir(ws, "config")
+Workspace.add_script_dir(ws, "scripts")
+Workspace.add_kojo_dir(ws, "kojo")
+
+let parsed_files = []
+let diagnostics = []
+Workspace.on_message(ws, msg => {
+    if (msg.kind == "FileParsed") {
+        parsed_files.push(msg.file)
+        if (msg.file == "world.erc") {
+            // 在编译期动态注入生成的构建清单脚本（类似 Jai add_build_string）
+            Workspace.add_build_string(ws, "generated/build_manifest.ers",
+                "#assert(PACK_VERSION == 1, \"构建包版本必须为 1\")\nexport const PACK_NAME = \"starlight_cafe\"\nexport const PACK_BUILD_CODE = #run (PACK_VERSION * 100 + 7)\n")
+        }
+    } else if (msg.kind == "Diagnostic") {
+        diagnostics.push(`${msg.file} [${msg.code}] ${msg.severity}: ${msg.message}`)
+    }
+})
+
+const report = Workspace.build(ws)
+return {
+    workspace: report.workspace,
+    success: report.success,
+    file_count: report.file_count,
+    config_count: report.config_count,
+    script_count: report.script_count,
+    kojo_count: report.kojo_count,
+    error_count: report.error_count,
+    warning_count: report.warning_count,
+    paratranz_count: report.paratranz_count,
+    parsed_count: parsed_files.length,
+    diagnostics: diagnostics,
+    meta_lua_path: report.meta_lua_path,
+    luarc_path: report.luarc_path,
+    localization_paths: report.localization_paths,
+}

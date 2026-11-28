@@ -1,4 +1,4 @@
-# EraScript (`.ers`)
+# EraScript (`.erc` / `.erk` / `.ers`)
 
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4)](#快速开始)
 [![C# 14](https://img.shields.io/badge/C%23-14-239120)](#项目结构)
@@ -6,8 +6,18 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-**EraScript（`.ers`）** 是一门使用纯 C# 14 / .NET 10 构建、面向 **Era / 视觉小说 / 卡牌 RPG 游戏与 Mod 生态** 的现代静态检查脚本语言。  
-它融合了 **C# 12–14**、**Jai**、**TypeScript/JS** 与 **YueScript** 的语法精华，编译为**零 Lua 内置库依赖**的标准 Lua 代码，原生支持 **6 大主流 Lua 目标**、**可插拔多 Lua 虚拟机后端**、**Roslyn 零反射源生成器** 以及 **AST 驱动多格式本地化（ParaTranz / PO / CSV / TSV / Godot CSV）**。
+**EraScript（`.ers` / `.erc` / `.erk`）** 是一门使用纯 C# 14 / .NET 10 构建的 **现代 EraBasic 语言（Modern EraBasic）**：
+- **`.ers`（EraScript）— 可独立使用的带类型 Lua 超集**：类比 **TypeScript 之于 JavaScript**，彻底取代传统 EraBasic 臃肿的 `.ERB` 系统/逻辑脚本；支持 `EraRuntime.CreateStandalone()` 零业务耦合独立运行，提供渐进类型推导、一等公民泛型、Jai 特性、**6 大主流 Lua 目标**、**可插拔多 Lua 虚拟机后端**与 **Roslyn 零反射源生成器**；
+- **`.erc`（Era Config）— 现代声明式角色与配置**：彻底取代传统 EraBasic 散落且魔法数字遍地的 `Chara*.csv` / `Talent.csv` / `Base.csv` / `Flag.csv` / `Item.csv` / `GameBase.csv`；
+- **`.erk`（Era Kojo）— 现代 EraBasic 文本优先口上**：彻底取代传统 `KOJO_*.ERB` 中满屏 `PRINTFORMW` / `PRINTBUTTON` / `INPUT` 的旧写法，零冗余前缀符号，统一采用全大写英文口上关键字（`KOJO 段落`、`IF`/`ELSEIF`/`ELSE`、`CHOICE`/`?`、`DO`、`RETURN`）与任意语种台词（`角色(表情): 台词`），编译为标准 EraScript AST，共享静态类型校验、多格式本地化（ParaTranz / PO / CSV / TSV / Godot CSV）与多后端运行时。
+
+### 三文件独立分层（现代 EraBasic 架构）
+
+| 后缀 | 定位 | 替代传统 EraBasic | 核心写法与编译期保障 |
+| :--- | :--- | :--- | :--- |
+| **`.ers`** | **EraScript**（独立带类型 Lua 超集） | 系统/逻辑 `.ERB` | 通用逻辑、泛型库、`class`/`record`/`interface`、`build.ers` 元编程；支持 `EraRuntime.CreateStandalone()` 独立运行；原生 Lua 写法（`local`/`then...end`/`for ... do ... end`/`repeat...until`/`obj:m()` 等）合法可运行但**不推荐**（编译器产出非阻塞 `ERA401` Info 提示）；可选 `StrictFileSeparation` 报 `ERA219` |
+| **`.erc`** | **Era Character / Config**（角色与静态配置） | `Chara*.csv` / `Talent.csv` / `Base.csv` / `Item.csv` 等 | `chara` / `trait` / `item` / `flag` / `location` / `base_stat` / `command` / `game`、`defaults`、`include`、`enum`、`const`、`#assert`；**通用 Era 配置块与字段名支持中文/日语关键字并统一编译为英文主规范键**（语法分隔符统一半角 `:` / `,`，全角标点直接报词法错误 `ERA002`；`defaults`/`include`/`import`/`from`/`enum`/`const`/`true`/`false`/`null` 等通用编程关键字统一英文；特定游戏配置块及其别名通过 `HostTypeCatalog.RegisterConfigKindAliases` 外部注册）；禁止运行期脚本逻辑（`ERA217`）；`EraWorkspace` 最先编译并自动同步 `trait`/`chara` 白名单 |
+| **`.erk`** | **Era Kojo**（现代文本优先口上） | `KOJO_*.ERB`（`PRINTFORM` / `PRINTBUTTON` / `INPUT`） | `//` 注释、`[TALK]`/`[EVENT]` + `KOJO 段落名`、纯文本旁白、`角色(表情): 台词`、`(表情): 台词`、`IF`/`ELSEIF`/`ELSE`、`CHOICE`（或 `?`）选项块、`DO 语句` / `DO { ... }`、`RETURN`；**零前缀符号，统一全大写英文口上关键字，台词支持任意语言**（特定游戏钩子与文本函数通过 `HostTypeCatalog.RegisterHookAttribute` / `RegisterLocalizationFunction` 外部注册）；禁止配置块（`ERA218`）；按 `kojo/<chara_key>/*.erk` 自动绑定 `self`/`<chara_key>` 与 `kojo.<chara_key>.*` 本地化键 |
 
 ---
 
@@ -51,7 +61,7 @@
 
 ### 4. Roslyn 零反射源生成器（`EraScript.Generators`）
 
-只需在 C# 类上贴一个 `[EraModule]` / `[EraGlobal]` / `[EraHostType]`，源生成器会自动扫描全部 `public` 成员并将 C# PascalCase（含 `Async` 后缀）直接转为 `.ers` 的 `snake_case`，同时生成零反射 `InstallToLua`、`RegisterToCatalog` 与 `ToLuaTable`（需要排除或改名时用 `[EraIgnore]` / `[EraName]`）：
+只需在 C# `partial class` / `partial record` 上贴一个 `[EraModule]` / `[EraGlobal]` / `[EraHostType]`，源生成器会自动扫描全部 `public` 成员并将 C# PascalCase（含 `Async` 后缀）直接转为 `.ers` 的 `snake_case`，同时生成零反射跨后端 `InstallToBackend(IEraLuaBackend)` / `ToBackendTable(IEraLuaBackend)`、`LuaCSharp` 专用 `InstallToLua` / `ToLuaTable`（含属性双向实时写回元表代理）与 `RegisterToCatalog`（需要排除或改名时用 `[EraIgnore]` / `[EraName]`）：
 
 ```csharp
 [EraModule] // 自动推导模块名 "DuelMath"，所有 public 方法自动转为 snake_case！
@@ -69,7 +79,13 @@ public static partial class DuelMathModule
 }
 ```
 
-### 5. AST 驱动多格式本地化（ParaTranz / PO / CSV / TSV / Godot CSV）
+### 5. 原生 Lua 生态双向融合（EmmyLua / LuaLS / `.luarc.json`，零 `.d.ers`）
+
+EraScript 不发明另一套专有声明文件，而是直接原生打通标准 Lua 生态：
+- **读取并自动推导 `.lua` 与 `.luarc.json`**：通过 `catalog.LoadFromLuaRc(".luarc.json")` / `ws.UseLuaRc(".luarc.json")` 自动识别 `runtime.version`（映射 `LuaTarget`）、`runtime.builtin`（按需加载 `string`/`table`/`math`/`utf8`/`coroutine`/`basic` 等 Lua 内置库签名）、`workspace.library`（自动解析 EmmyLua/LuaLS `---@meta` 注解与纯无注解 `.lua` 模块推导）与 `diagnostics.globals`；
+- **反向输出 EmmyLua / LuaLS 注解**：支持在编译产物 `.lua` 中直接内联 `---@class` / `---@enum` / `---@generic` / `---@param` / `---@return`（`EmitLuaAnnotations = true`），并可一键生成标准 `meta/<name>.meta.lua`（`---@meta`）与 `.luarc.json`。
+
+### 6. AST 驱动多格式本地化（ParaTranz / PO / CSV / TSV / Godot CSV）
 
 直接遍历 AST 提取台词、选项与配置文本，原生支持 **ParaTranz JSON**、**GNU Gettext `.po`**、**RFC 4180 `.csv`**、**`.tsv`** 与 **Godot 4 原生 `.csv`** 往返编解码，并自动校验 `{placeholder}` 与 `[tag]` 译文一致性（`ERA302` / `ERA303`）。
 
@@ -77,27 +93,21 @@ public static partial class DuelMathModule
 
 ## 语法速览
 
+### 1) `.ers` — 独立带类型 Lua 超集（渐进推导 + 泛型 + Jai）
+
 ```ers
 enum DuelPhase { Draw, Standby, Main1, Battle, Main2, End }
-record Reward(dp: int, rank: string = "A")
+record Reward<T>(dp: int, extra: T, rank = "A")
 
 #assert(8_000 == 8000, "初始生命值校验")
 
-[Talk(priority: 250, once: true)]
-function battle_intro(dmg: Chara, phase: DuelPhase): Reward {
-    using dmg
-    camera_zoom(1.3)
-    defer camera_zoom(1.0) // 无论从哪条路径返回，离开作用域自动恢复镜头
-
-    const phaseText = phase switch #complete {
+export function calc_reward<T>(phase: DuelPhase, extra: T): Reward<T> {
+    const label = phase switch #complete {
         DuelPhase.Draw | DuelPhase.Standby => "准备阶段",
-        DuelPhase.Main1 | DuelPhase.Main2 => "主要阶段",
-        DuelPhase.Battle => "战斗阶段",
-        DuelPhase.End => "结束阶段"
+        DuelPhase.Main1 | DuelPhase.Main2  => "主要阶段",
+        DuelPhase.Battle                   => "战斗阶段",
+        DuelPhase.End                      => "结束阶段"
     }
-
-    smile("现在是 {phase}，交给我吧！", { phase: phaseText })
-    favor += 15
 
     let bonus = 0
     for (1..=5) {
@@ -105,8 +115,33 @@ function battle_intro(dmg: Chara, phase: DuelPhase): Reward {
         bonus += it * 10
     }
 
-    return Reward(100 + bonus) with { rank: "S" }
+    return Reward(100 + bonus, extra) with { rank: label == "战斗阶段" ? "S" : "A" }
 }
+```
+
+### 2) `.erk` — 现代 EraBasic 文本优先口上（告别 `PRINTFORMW` / `INPUT`，编译期照样校验表情/素質！）
+
+```erk
+// kojo/alice/daily_talk.erk
+[TALK(PRIORITY: 250, ONCE: true)]
+KOJO first_meet
+    DO trans("fade", { time: 1.5, bg: "night_street", clear_chars: true })
+    DO bgm("night_theme")
+
+    夜色降临，街道外下起了细雨。
+    alice(surprised): 咦？[-]你这么晚还在这里吗？
+    rival(smirk)：哼，[shake][se boom]别浪费时间了。
+    (smile): 别在意他，我们一起行动吧！[>]
+
+    IF alice.traits.lover
+        (blush): 有你在身边，我一点都不怕，{player}！
+
+    CHOICE "solo" 独自迎战
+        alice(excited): 交给你了！
+        DO world.dp += 100
+    CHOICE "coop" 和搭档配合 [LOCK: alice.favor < 50, REASON: "需要好感 >= 50"]
+        alice(happy): 让我们并肩作战吧！
+        DO alice.favor += 15
 ```
 
 ---
@@ -136,7 +171,7 @@ EraScript/
 │   ├── EraScript.Runtime.NLua/           # 原生 C Lua 5.4 沙箱后端
 │   └── EraScript.Runtime.MoonSharp/      # 纯 C# MoonSharp 裸机沙箱后端
 └── tests/
-    └── EraScript.Tests/                  # 40 项 xUnit 端到端、泛型推导与跨 VM 一致性测试
+    └── EraScript.Tests/                  # 69 项 xUnit 端到端、模块图链接、沙箱配额、Lua/.luarc 互操作、现代口上与跨 VM 测试
 ```
 
 ---

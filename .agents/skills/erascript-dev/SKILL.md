@@ -33,11 +33,11 @@ Maintainer runbook for the standalone `EraScript` repository (`C:\RiderProject\E
 | Stage | Primary Files | Key Responsibilities |
 | :--- | :--- | :--- |
 | 1. Lexer | `src/EraScript/Lexing/EraToken.cs`, `EraLexer.cs` | `ReadOnlySpan<char>` tokenization, `SourceSpan`, diagnostics `ERA001`–`ERA005` |
-| 2. AST | `src/EraScript/Ast/AstNodes.cs` | Immutable `sealed record` AST nodes (statements, expressions, patterns, generic type params/refs) |
-| 3. Parser | `src/EraScript/Parsing/EraParser.cs` | Pidgin `Parser<EraToken, T>` + `ExpressionParser`, controlled `Try(...)` disambiguation (`ERA100`) |
-| 4. Semantics | `src/EraScript/Semantics/EraType.cs`, `EraTypeChecker.cs`, `ComptimeEvaluator.cs` | Gradual type inference, call-site untyped specialization, generics & `<T: Constraint>` unification, `ObjectShapeType`, flow narrowing, `#assert`/`#run`/`#complete`/`#through`, `TypeInfo` / `InferredTypeHint` (`ERA201`–`ERA216`, `ERA301`) |
+| 2. AST | `src/EraScript/Ast/AstNodes.cs`, `EraFileKind.cs` | Immutable `sealed record` AST nodes + three-file role model (`.erc` Config, `.erk` Kojo, `.ers` Script) |
+| 3. Parser | `src/EraScript/Parsing/EraParser.cs`, `ErkKojoParser.cs` | Pidgin `Parser<EraToken, T>` for `.ers`/`.erc` + Modern EraBasic text-first `ErkKojoParser` for `.erk` (`ERA100`, `ERA218`) |
+| 4. Semantics | `src/EraScript/Semantics/EraType.cs`, `EraTypeChecker.cs`, `ComptimeEvaluator.cs` | Gradual type inference, call-site untyped specialization, generics & `<T: Constraint>` unification, `ObjectShapeType`, flow narrowing, `#assert`/`#run`/`#complete`/`#through`, `.erc`/`.erk`/`.ers` boundary enforcement (`ERA217`–`ERA219`), `TypeInfo` / `InferredTypeHint` (`ERA201`–`ERA219`, `ERA301`) |
 | 5. Localization | `src/EraScript/Localization/ParaTranzExtractor.cs`, `LocalizationFormats.cs` | AST dialogue/config extraction, round-trip ParaTranz JSON / PO / CSV / TSV / Godot CSV (`ERA302`–`ERA303`) |
-| 6. CodeGen | `src/EraScript/CodeGen/LuaTarget.cs`, `LuaEmitter.cs`, `SourceMap.cs` | Target-aware Lua emission (`Lua51`/`LuaJIT`/`Lua52`/`Lua53`/`Lua54`/`Luau`), `defer` LIFO lowering, 0-based vs `Map<K,V>` indexing, method `:` dispatch, `SourceMap` |
+| 6. CodeGen & LuaInterop | `src/EraScript/CodeGen/*`, `src/EraScript/LuaInterop/*` | Target-aware Lua emission + inline EmmyLua/LuaLS annotations, `LuaStdLibCatalog`, `LuaAnnotationLoader` (EmmyLua/LuaLS + plain Lua inference), `LuaRcConfig` (`.luarc.json`), `LuaAnnotationEmitter` (`---@meta`) |
 | 7. Workspace | `src/EraScript/Workspace/EraWorkspace.cs`, `src/EraScript.Runtime/Workspace/EraWorkspaceModule.cs` | Isolated workspaces, `ComptimeDefines`, message interception, dynamic `AddBuildString` |
 | 8. Generators | `src/EraScript.Generators/EraBindingGenerator.cs` | Roslyn `IIncrementalGenerator` (`netstandard2.0`), auto `snake_case` + `Async` stripping |
 | 9. Runtimes | `src/EraScript/Runtime/*`, `src/EraScript.Runtime/*`, `src/EraScript.Runtime.NLua/*`, `src/EraScript.Runtime.MoonSharp/*` | `IEraLuaBackend`, `EraEngine`, `EraRuntimeBootstrap`, `EraRuntime`, `CoreStd` |
@@ -80,6 +80,24 @@ Maintainer runbook for the standalone `EraScript` repository (`C:\RiderProject\E
 - **`EraScript.Generators` target framework**: it targets `netstandard2.0`. Do not use .NET 6+
   BCL APIs (like `FrozenDictionary`, `string.Split` overloads unavailable in `netstandard2.0`,
   or `Range`/`Index` unless polyfilled) inside `src/EraScript.Generators/`.
+- **Roslyn incremental cache busting**: never pass mutable `class`, `List<T>`, `ISymbol`,
+  `SyntaxNode`, or `Compilation` across `IIncrementalGenerator` transform outputs. Use value-equatable
+  `sealed record` models + `EquatableArray<T>` + `LocationInfo`/`DiagnosticInfo` + `.WithTrackingName(...)`.
+  For disk-emitting generators, skip when `build_property.DesignTimeBuild == "true"`.
+- **Coroutine re-park race & debugger host deadlock**: in async schedulers, remove the parked slot
+  (`TryRemove`) *before* settling `TaskCompletionSource` (sync continuations may immediately re-park);
+  in debugger cores, track `hadAttachedClient` so detaching an IDE wakes the VM and turns future
+  `debugger` stops into no-ops instead of deadlocking the host thread.
 - **Cache invalidation**: `EraCompiler` caches results keyed by `(filePath, Target, EmitLua54ConstAttributes, SHA256(source))`. If you add new emit options, include them in `ComputeCacheKey`.
 - **Generic call vs comparison**: `a < b && c > d` must never be misparsed as generic call `a<b ...>`.
   Always guard generic argument parsing with `Try(...)` and explicit call/type delimiters.
+
+## Reference Blueprints (ChibiRuby-Derived)
+
+Load [references/chibiruby-architecture-patterns.md](./references/chibiruby-architecture-patterns.md)
+when working on:
+- **Roslyn incremental generators & AOT rooting** (`EraScript.Generators`, `EquatableArray<T>`, `[ModuleInitializer]`)
+- **Zero-boxing values & compile-time UTF-8 symbol tables** (`EraValue`, FNV-1a + `SequenceEqual` guard)
+- **Zero-allocation async / coroutine scheduling** (`Await<TState>`, one-shot continuation, pooled `IValueTaskSource`)
+- **Protocol-agnostic debugger core & TCP DAP server** (`EraDebugger`, `BlockingCollection`, `hadAttachedClient`, path matching)
+- **Zero-reflection AOT serializer & pre-compilation CLI** (`Cache<T>`, atomic CLI output, embedded `ReadOnlySpan<byte>`)

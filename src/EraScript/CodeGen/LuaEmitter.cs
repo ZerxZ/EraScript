@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using EraScript.Ast;
 using EraScript.Diagnostics;
+using EraScript.LuaInterop;
 using EraScript.Semantics;
 
 namespace EraScript.CodeGen;
@@ -28,19 +29,28 @@ public sealed class LuaEmitter
     private int _currentLuaLine = 1;
     private int _tempCounter;
 
-    private LuaEmitter(string filePath, TypeCheckResult typeInfo, EraEmitOptions? options = null)
+    private LuaEmitter(
+        string filePath,
+        TypeCheckResult typeInfo,
+        EraEmitOptions? options = null,
+        IReadOnlyList<ConfigEntry>? inheritedDefaults = null)
     {
         _sourceMap = new EraSourceMap(filePath);
         _typeInfo = typeInfo;
         _options = options ?? EraEmitOptions.Default;
+        if (inheritedDefaults is not null)
+        {
+            _fileDefaults.AddRange(inheritedDefaults);
+        }
     }
 
     public static (string LuaCode, EraSourceMap SourceMap) Emit(
         EraScriptFile file,
         TypeCheckResult typeInfo,
-        EraEmitOptions? options = null)
+        EraEmitOptions? options = null,
+        IReadOnlyList<ConfigEntry>? inheritedDefaults = null)
     {
-        var emitter = new LuaEmitter(file.FilePath, typeInfo, options);
+        var emitter = new LuaEmitter(file.FilePath, typeInfo, options, inheritedDefaults);
         emitter.EmitFile(file);
         return (emitter._sb.ToString(), emitter._sourceMap);
     }
@@ -79,7 +89,8 @@ public sealed class LuaEmitter
             _indent++;
             foreach (var name in _exports)
             {
-                WriteLine($"{name} = {name},");
+                string luaIdent = SafeLuaIdent(name);
+                WriteLine(luaIdent == name ? $"{name} = {name}," : $"[{Quote(name)}] = {luaIdent},");
             }
 
             _indent--;
@@ -87,12 +98,38 @@ public sealed class LuaEmitter
         }
     }
 
+    private static string SafeLuaIdent(string name)
+    {
+        bool ascii = name.Length > 0 && (char.IsAsciiLetter(name[0]) || name[0] == '_');
+        if (ascii)
+        {
+            for (int i = 1; i < name.Length; i++)
+            {
+                if (!(char.IsAsciiLetterOrDigit(name[i]) || name[i] == '_')) { ascii = false; break; }
+            }
+        }
+
+        if (ascii) return name;
+        var sb = new StringBuilder("_u_");
+        foreach (char c in name)
+        {
+            if (char.IsAsciiLetterOrDigit(c) || c == '_') sb.Append(c);
+            else sb.Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+        }
+
+        return sb.ToString();
+    }
+
     private void EmitDecl(EraDecl decl)
     {
         switch (decl)
         {
-            case InterfaceDecl:
-                // 纯编译期契约，完全擦除（0 字节输出）
+            case InterfaceDecl iface:
+                if (_options.EmitLuaAnnotations)
+                {
+                    EmitInterfaceLuaAnnotations(iface);
+                }
+                // 纯编译期契约，运行期零字节产物（启用注解时仅输出 EmmyLua/LuaLS 注释）
                 break;
 
             case EnumDecl en:
@@ -209,12 +246,62 @@ public sealed class LuaEmitter
             }
         }
 
+        if (_options.EmitLuaAnnotations)
+        {
+            WriteLine($"---@enum {en.Name}");
+        }
+
         WriteLine($"local {en.Name} = {{ {string.Join(", ", entries)} }}", en.Span);
         if (en.IsExport) _exports.Add(en.Name);
     }
 
+    private void EmitInterfaceLuaAnnotations(InterfaceDecl iface)
+    {
+        string genericSuffix = iface.TypeParameters is { Count: > 0 }
+            ? $"<{string.Join(", ", iface.TypeParameters.Select(tp => tp.Name))}>"
+            : "";
+        WriteLine($"---@class {iface.Name}{genericSuffix}");
+        foreach (var m in iface.Methods)
+        {
+            string ps = string.Join(", ", m.Parameters.Select(p => $"{p.Name}{(p.DefaultValue is not null ? "?" : "")}: {FormatTypeRefForLua(p.Type)}"));
+            string ret = m.ReturnType is not null ? $": {FormatTypeRefForLua(m.ReturnType)}" : "";
+            WriteLine($"---@field {m.Name} fun(self: {iface.Name}{genericSuffix}{(ps.Length > 0 ? ", " + ps : "")}){ret}");
+        }
+    }
+
     private void EmitRecordDecl(RecordDecl rec)
     {
+        if (_options.EmitLuaAnnotations)
+        {
+            _typeInfo.Records.TryGetValue(rec.Name, out var recType);
+            string genericSuffix = rec.TypeParameters is { Count: > 0 }
+                ? $"<{string.Join(", ", rec.TypeParameters.Select(tp => tp.Name))}>"
+                : "";
+            WriteLine($"---@class {rec.Name}{genericSuffix}");
+            foreach (var f in rec.Fields)
+            {
+                string fType = recType is not null && recType.Fields.TryGetValue(f.Name, out var ft)
+                    ? LuaAnnotationEmitter.FormatLuaType(ft)
+                    : FormatTypeRefForLua(f.Type);
+                WriteLine($"---@field {f.Name} {fType}");
+            }
+
+            if (rec.TypeParameters is { Count: > 0 })
+            {
+                WriteLine($"---@generic {string.Join(", ", rec.TypeParameters.Select(tp => tp.Name))}");
+            }
+
+            foreach (var f in rec.Fields)
+            {
+                string fType = recType is not null && recType.Fields.TryGetValue(f.Name, out var ft)
+                    ? LuaAnnotationEmitter.FormatLuaType(ft)
+                    : FormatTypeRefForLua(f.Type);
+                WriteLine($"---@param {f.Name}{(f.DefaultValue is not null ? "?" : "")} {fType}");
+            }
+
+            WriteLine($"---@return {rec.Name}{genericSuffix}");
+        }
+
         string ps = string.Join(", ", rec.Fields.Select(f => f.Name));
         WriteLine($"local function {rec.Name}({ps})", rec.Span);
         _indent++;
@@ -228,6 +315,34 @@ public sealed class LuaEmitter
 
     private void EmitClassDecl(ClassDecl cls)
     {
+        _typeInfo.Classes.TryGetValue(cls.Name, out var clsType);
+        string clsGenericSuffix = cls.TypeParameters is { Count: > 0 }
+            ? $"<{string.Join(", ", cls.TypeParameters.Select(tp => tp.Name))}>"
+            : "";
+
+        if (_options.EmitLuaAnnotations)
+        {
+            string ifaceSuffix = cls.ImplementedInterfaces.Count > 0
+                ? $" : {string.Join(", ", cls.ImplementedInterfaces)}"
+                : "";
+            WriteLine($"---@class {cls.Name}{clsGenericSuffix}{ifaceSuffix}");
+            foreach (var p in cls.PrimaryCtorParams)
+            {
+                string pType = clsType is not null && clsType.Members.TryGetValue(p.Name, out var pm)
+                    ? LuaAnnotationEmitter.FormatLuaType(pm.Type)
+                    : FormatTypeRefForLua(p.Type);
+                WriteLine($"---@field {p.Name} {pType}");
+            }
+
+            foreach (var f in cls.Members.OfType<ClassFieldMember>())
+            {
+                string fType = clsType is not null && clsType.Members.TryGetValue(f.Name, out var fm)
+                    ? LuaAnnotationEmitter.FormatLuaType(fm.Type)
+                    : FormatTypeRefForLua(f.Type);
+                WriteLine($"---@field {f.Name} {fType}");
+            }
+        }
+
         WriteLine($"local {cls.Name} = {{}}", cls.Span);
         WriteLine($"{cls.Name}.__index = {cls.Name}");
 
@@ -235,6 +350,24 @@ public sealed class LuaEmitter
         var explicitCtor = cls.Members.OfType<ClassMethodMember>().FirstOrDefault(m => m.Name == "constructor");
         var ctorParams = explicitCtor is not null ? explicitCtor.Parameters : cls.PrimaryCtorParams;
         string ps = string.Join(", ", ctorParams.Select(p => p.Name));
+
+        if (_options.EmitLuaAnnotations)
+        {
+            if (cls.TypeParameters is { Count: > 0 })
+            {
+                WriteLine($"---@generic {string.Join(", ", cls.TypeParameters.Select(tp => tp.Name))}");
+            }
+
+            foreach (var p in ctorParams)
+            {
+                string pType = clsType is not null && clsType.Members.TryGetValue(p.Name, out var pm)
+                    ? LuaAnnotationEmitter.FormatLuaType(pm.Type)
+                    : FormatTypeRefForLua(p.Type);
+                WriteLine($"---@param {p.Name}{(p.DefaultValue is not null ? "?" : "")} {pType}");
+            }
+
+            WriteLine($"---@return {cls.Name}{clsGenericSuffix}");
+        }
 
         WriteLine($"function {cls.Name}.new({ps})", cls.Span);
         _indent++;
@@ -288,10 +421,19 @@ public sealed class LuaEmitter
         // 实例方法与静态方法
         foreach (var method in cls.Members.OfType<ClassMethodMember>().Where(m => m.Name != "constructor"))
         {
+            if (_options.EmitLuaAnnotations)
+            {
+                FunctionType? mFnType = clsType is not null && clsType.Members.TryGetValue(method.Name, out var mm)
+                    ? mm.Type as FunctionType
+                    : null;
+                EmitLuaFunctionHeaderAnnotations(method.Parameters, method.TypeParameters, method.ReturnType, mFnType);
+            }
+
             string mps = string.Join(", ", method.Parameters.Select(p => p.Name));
             string sig = method.IsStatic ? $"{cls.Name}.{method.Name}({mps})" : $"{cls.Name}:{method.Name}({mps})";
             WriteLine($"function {sig}", method.Span);
             _indent++;
+            if (_options.EmitSandboxGuard) WriteLine($"__era_tick({method.Span.Line})", method.Span);
             EmitParamDefaults(method.Parameters);
             EmitBlockBody(method.Body, ScopeKind.Function);
             _indent--;
@@ -303,9 +445,17 @@ public sealed class LuaEmitter
 
     private void EmitFunctionDecl(FunctionDecl fn)
     {
-        string ps = string.Join(", ", fn.Parameters.Select(p => p.Name));
-        WriteLine($"local function {fn.Name}({ps})", fn.Span);
+        if (_options.EmitLuaAnnotations)
+        {
+            _typeInfo.Functions.TryGetValue(fn.Name, out var fnType);
+            EmitLuaFunctionHeaderAnnotations(fn.Parameters, fn.TypeParameters, fn.ReturnType, fnType);
+        }
+
+        string safeFnName = SafeLuaIdent(fn.Name);
+        string ps = string.Join(", ", fn.Parameters.Select(p => SafeLuaIdent(p.Name)));
+        WriteLine($"local function {safeFnName}({ps})", fn.Span);
         _indent++;
+        if (_options.EmitSandboxGuard) WriteLine($"__era_tick({fn.Span.Line})", fn.Span);
         EmitParamDefaults(fn.Parameters);
         EmitBlockBody(fn.Body, ScopeKind.Function);
         _indent--;
@@ -328,11 +478,66 @@ public sealed class LuaEmitter
                 }
             }
 
-            WriteLine($"__era_register_hook({Quote(attr.Name)}, {Quote(fn.Name)}, {{ {string.Join(", ", argEntries)} }}, {fn.Name})", attr.Span);
+            WriteLine($"__era_register_hook({Quote(attr.Name)}, {Quote(fn.Name)}, {{ {string.Join(", ", argEntries)} }}, {safeFnName})", attr.Span);
         }
 
         if (fn.IsExport) _exports.Add(fn.Name);
     }
+
+    private void EmitLuaFunctionHeaderAnnotations(
+        IReadOnlyList<EraParam> parameters,
+        IReadOnlyList<EraTypeParam>? typeParams,
+        EraTypeRef? explicitRet,
+        FunctionType? inferredFn)
+    {
+        if (typeParams is { Count: > 0 })
+        {
+            string gList = string.Join(", ", typeParams.Select(tp =>
+                tp.Constraint is not null ? $"{tp.Name} : {FormatTypeRefForLua(tp.Constraint)}" : tp.Name));
+            WriteLine($"---@generic {gList}");
+        }
+
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            var p = parameters[i];
+            string pType = inferredFn is not null && i < inferredFn.Parameters.Count
+                ? LuaAnnotationEmitter.FormatLuaType(inferredFn.Parameters[i].Type)
+                : FormatTypeRefForLua(p.Type);
+            WriteLine($"---@param {p.Name}{(p.DefaultValue is not null ? "?" : "")} {pType}");
+        }
+
+        if (inferredFn is not null && inferredFn.ReturnType != EraType.Void)
+        {
+            WriteLine($"---@return {LuaAnnotationEmitter.FormatLuaType(inferredFn.ReturnType)}");
+        }
+        else if (explicitRet is not null)
+        {
+            string r = FormatTypeRefForLua(explicitRet);
+            if (r != "nil") WriteLine($"---@return {r}");
+        }
+    }
+
+    private static string FormatTypeRefForLua(EraTypeRef? typeRef) => typeRef switch
+    {
+        null => "any",
+        SimpleTypeRef s => s.Name switch
+        {
+            "int" => "integer",
+            "float" => "number",
+            "bool" => "boolean",
+            "string" => "string",
+            "void" => "nil",
+            _ => s.Name,
+        },
+        NullableTypeRef n => $"{FormatTypeRefForLua(n.Inner)}?",
+        ArrayTypeRef a => $"{FormatTypeRefForLua(a.Element)}[]",
+        GenericTypeRef g when g.Name == "Map" && g.TypeArguments.Count == 2 =>
+            $"table<{FormatTypeRefForLua(g.TypeArguments[0])}, {FormatTypeRefForLua(g.TypeArguments[1])}>",
+        GenericTypeRef g => $"{g.Name}<{string.Join(", ", g.TypeArguments.Select(FormatTypeRefForLua))}>",
+        FunctionTypeRef f =>
+            $"fun({string.Join(", ", f.ParameterTypes.Select((pt, idx) => $"p{idx}: {FormatTypeRefForLua(pt)}"))}): {FormatTypeRefForLua(f.ReturnType)}",
+        _ => "any",
+    };
 
     private void EmitParamDefaults(IReadOnlyList<EraParam> parameters)
     {
@@ -412,7 +617,39 @@ public sealed class LuaEmitter
                 string constAttr = v.IsConst && _options.Target.SupportsConstAttribute() && _options.EmitLua54ConstAttributes
                     ? " <const>"
                     : "";
-                WriteLine($"local {v.Name}{constAttr} = {EmitExpr(v.Initializer)}", v.Span);
+                WriteLine($"local {SafeLuaIdent(v.Name)}{constAttr} = {EmitExpr(v.Initializer)}", v.Span);
+                break;
+            }
+
+            case LuaForNumericStmt lfn:
+            {
+                string stepPart = lfn.Step is not null ? $", {EmitExpr(lfn.Step)}" : "";
+                WriteLine($"for {SafeLuaIdent(lfn.VarName)} = {EmitExpr(lfn.Start)}, {EmitExpr(lfn.Stop)}{stepPart} do", lfn.Span);
+                _indent++;
+                EmitLoopBody(lfn.Body);
+                _indent--;
+                WriteLine("end");
+                break;
+            }
+
+            case LuaForInStmt lfi:
+            {
+                string vars = string.Join(", ", lfi.VarNames.Select(SafeLuaIdent));
+                WriteLine($"for {vars} in {EmitExpr(lfi.Iterator)} do", lfi.Span);
+                _indent++;
+                EmitLoopBody(lfi.Body);
+                _indent--;
+                WriteLine("end");
+                break;
+            }
+
+            case RepeatUntilStmt rep:
+            {
+                WriteLine("repeat", rep.Span);
+                _indent++;
+                EmitLoopBody(rep.Body);
+                _indent--;
+                WriteLine($"until {EmitExpr(rep.Condition)}", rep.Span);
                 break;
             }
 
@@ -694,6 +931,11 @@ public sealed class LuaEmitter
 
     private void EmitLoopBody(BlockStmt body, Action? onStepEnd = null)
     {
+        if (_options.EmitSandboxGuard)
+        {
+            WriteLine($"__era_tick({body.Span.Line})", body.Span);
+        }
+
         bool hasContinue = ContainsContinue(body.Statements);
         if (!hasContinue || _options.Target.SupportsNativeContinue())
         {
@@ -772,8 +1014,8 @@ public sealed class LuaEmitter
         NullLiteralExpr => "nil",
         ThisExpr => "self",
         IdentExpr id => _typeInfo.UsingBindings.TryGetValue(id, out var ub) && _usingVarNames.TryGetValue(ub.Source, out var uVar)
-            ? $"{uVar}.{id.Name}"
-            : id.Name,
+            ? $"{uVar}.{SafeLuaIdent(id.Name)}"
+            : SafeLuaIdent(id.Name),
         ComptimeRunExpr run => _typeInfo.ComptimeValues.TryGetValue(run, out var cv)
             ? EmitComptimeValue(cv)
             : EmitExpr(run.Expression),
@@ -781,7 +1023,12 @@ public sealed class LuaEmitter
         ArrayLiteralExpr arr => EmitArrayLiteral(arr),
         ObjectLiteralExpr obj => EmitObjectLiteral(obj),
         ListCompExpr comp => EmitListComp(comp),
-        UnaryExpr u => u.Operator == "!" ? $"(not {EmitExpr(u.Operand)})" : $"(-{EmitExpr(u.Operand)})",
+        UnaryExpr u => u.Operator switch
+        {
+            "!" => $"(not {EmitExpr(u.Operand)})",
+            "#" => $"(#{EmitExpr(u.Operand)})",
+            _ => $"(-{EmitExpr(u.Operand)})",
+        },
         BinaryExpr b => EmitBinary(b),
         ChainedComparisonExpr cc => EmitChainedComparison(cc),
         InExpr inExpr => EmitInExpr(inExpr),
@@ -825,15 +1072,17 @@ public sealed class LuaEmitter
         return $"__era_spread_array({{ {string.Join(", ", parts)} }})";
     }
 
-    private string EmitObjectLiteral(ObjectLiteralExpr obj)
+    private string EmitObjectLiteral(ObjectLiteralExpr obj) => EmitObjectEntries(obj.Entries);
+
+    private string EmitObjectEntries(IReadOnlyList<ObjectEntry> entries)
     {
-        if (!obj.Entries.Any(e => e.IsSpread))
+        if (!entries.Any(e => e.IsSpread))
         {
-            var pairs = obj.Entries.Select(e => $"[{Quote(e.Key!)}] = {EmitExpr(e.Value)}");
+            var pairs = entries.Select(e => $"[{Quote(e.Key!)}] = {EmitExpr(e.Value)}");
             return $"{{ {string.Join(", ", pairs)} }}";
         }
 
-        var items = obj.Entries.Select(e => e.IsSpread
+        var items = entries.Select(e => e.IsSpread
             ? $"{{ __spread = true, value = {EmitExpr(e.Value)} }}"
             : $"{{ __spread = false, key = {Quote(e.Key!)}, value = {EmitExpr(e.Value)} }}");
         return $"__era_spread_obj({{ {string.Join(", ", items)} }})";
@@ -1121,11 +1370,8 @@ public sealed class LuaEmitter
             : $"({EmitExpr(idx.Target)})[({EmitExpr(idx.Index)}) + 1]";
     }
 
-    private string EmitWithCopy(WithCopyExpr wc)
-    {
-        var pairs = wc.Overrides.Select(o => $"[{Quote(o.Key!)}] = {EmitExpr(o.Value)}");
-        return $"__era_with({EmitExpr(wc.Source)}, {{ {string.Join(", ", pairs)} }})";
-    }
+    private string EmitWithCopy(WithCopyExpr wc) =>
+        $"__era_with({EmitExpr(wc.Source)}, {EmitObjectEntries(wc.Overrides)})";
 
     private string EmitMember(MemberExpr mem, bool isCallTarget)
     {
@@ -1167,6 +1413,12 @@ public sealed class LuaEmitter
 
     private string EmitCall(CallExpr call)
     {
+        // 原生 Lua 冒号调用 obj:method(args) 直接保持冒号调用语义
+        if (call.IsColonCall && call.Callee is MemberExpr { IsOptional: false } colonMem)
+        {
+            return $"{EmitExpr(colonMem.Target)}:{SafeLuaIdent(colonMem.MemberName)}({EmitCallArgs(call.Arguments)})";
+        }
+
         // 数组链式方法：arr.filter(fn) / arr.map(fn) / arr.push(x) 等
         if (call.Callee is MemberExpr { IsOptional: false } mem)
         {
@@ -1238,6 +1490,7 @@ public sealed class LuaEmitter
         }
 
         var sub = new LuaEmitter(_sourceMap.FilePath, _typeInfo, _options);
+        if (_options.EmitSandboxGuard) sub.WriteLine($"__era_tick({arrow.Span.Line})", arrow.Span);
         sub.EmitBlockBody(arrow.BlockBody!, ScopeKind.Function);
         return $"function({ps})\n{sub._sb}end";
     }

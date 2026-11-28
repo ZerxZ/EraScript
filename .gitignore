@@ -1,12 +1,29 @@
+# ==================== External Reference Repositories ====================
+.external/
+
 # ==================== .NET / C# Build Artifacts ====================
 [Bb]in/
 [Oo]bj/
 [Ll]og/
 [Ll]ogs/
+[Dd]ebug/
+[Dd]ebugPublic/
+[Rr]elease/
+[Rr]eleases/
+x64/
+x86/
+[Ww][Ii][Nn]32/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
 artifacts/
 out/
 dist/
+publish/
+packages/
+.nuget/
 TestResults/
+BenchmarkDotNet.Artifacts/
 coverage/
 *.trx
 *.coverage
@@ -14,6 +31,11 @@ coverage/
 *.nupkg
 *.snupkg
 *.vsidx
+*.cache
+*.tmp
+*.bak
+*.orig
+*.Build.CppClean.log
 project.lock.json
 project.fragment.lock.json
 *.nuget.props
@@ -22,11 +44,14 @@ project.fragment.lock.json
 # ==================== IDEs & Editors ====================
 .vs/
 .idea/
+.fleet/
+*.iml
 *.sln.iml
 *.user
 *.suo
 *.userosscache
 *.sln.docstates
+*.DotSettings.user
 *.swp
 *.swo
 *~
@@ -38,14 +63,22 @@ project.fragment.lock.json
 
 # ==================== Local / Generated Outputs ====================
 *.generated.lua
+*.meta.lua
 *.paratranz.json
+*.godot.csv
 .era-cache/
+.env
+.env.local
+.env.*.local
 
 # ==================== OS Files ====================
 .DS_Store
 .AppleDouble
 .LSOverride
+._*
 Thumbs.db
+Thumbs.db:encryptable
 ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
+*.lnk

@@ -4,25 +4,34 @@
 
 ### C# API (`EraScript.Workspace`)
 - `EraWorkspace.Create(name, options)` — isolated workspace with `BaseDirectory`, `OutputDirectory`,
-  `TargetLua`, `EmitLuaFiles`, `ExportLocalizationFormats`, `SourceLocale`, `TargetLocale`,
-  `TreatWarningsAsErrors`, `Catalog`, `ComptimeDefines`.
+  `TargetLua`, `EmitLuaFiles`, `EmitLuaAnnotations`, `EmitMetaLuaFile`, `EmitLuaRcJson`,
+  `ExportLocalizationFormats`, `SourceLocale`, `TargetLocale`, `TreatWarningsAsErrors`,
+  `StrictFileSeparation`, `Catalog`, `ComptimeDefines`.
+- **Native Lua / EmmyLua / LuaLS / `.luarc.json` interop (no `.d.ers` files)**:
+  - `ws.UseLuaRc(".luarc.json")` — reads `runtime.version` → `TargetLua`, `runtime.builtin` → Lua stdlib, `workspace.library` → auto-infers both EmmyLua/LuaLS `---@meta` and plain `.lua` files, `diagnostics.globals`.
+  - `ws.AddLuaLibrary(pathOrDir)` / `ws.UseLuaStdLib(target)` — directly infers `.lua` files and Lua built-in libraries into `Compiler.Catalog`.
+  - `Options.EmitLuaAnnotations = true` — emits inline `---@class`/`---@enum`/`---@generic`/`---@param`/`---@return` into compiled `.lua`.
+  - `Options.EmitMetaLuaFile = true` & `Options.EmitLuaRcJson = true` — emits `meta/<name>.meta.lua` (`---@meta`) and `.luarc.json`.
 - `ws.Define(key, value)` — injects compile-time constants for `#assert` / `#run`.
-- `ws.AddBuildFile(path)` / `ws.AddBuildDirectory(dir, "*.ers", recursive: true)` / `ws.AddBuildString(vpath, source)`.
+- `ws.AddBuildFile(path)` / `ws.AddBuildDirectory(dir, pattern: null, recursive: true)` (discovers `.erc`, `.erk`, `.ers` automatically) / `ws.AddConfigDirectory(dir)` (`*.erc`) / `ws.AddScriptDirectory(dir)` (`*.ers`) / `ws.AddKojoDirectory(dir)` (`*.erk`) / `ws.AddBuildString(vpath, source)`.
+- **Layered compilation order**: `EraWorkspace` always compiles **`.erc` → `.ers` → `.erk`** regardless of registration order, automatically registering `.erc`-declared `trait` and `chara` keys into `Compiler.Catalog` before checking `.ers` and `.erk`.
 - `ws.OnMessage(msg => ...)` / `ws.OnMessageAsync(...)` — subscribes to
   `PhaseChanged`, `FileAdded`, `FileParsed`, `TypeChecked`, `CodeEmitted`, `ParaTranzExtracted`,
-  `Diagnostic`, `Complete`. Listeners can call `ws.AddBuildString(...)` mid-build to inject generated `.ers` files.
-- `await ws.BuildAsync(ct)` → returns `EraWorkspaceBuildResult` (units, diagnostics, ParaTranz entries, messages, exported paths).
+  `Diagnostic`, `Complete` (each includes `FileKind`). Listeners can call `ws.AddBuildString(...)` mid-build.
+- `await ws.BuildAsync(ct)` → returns `EraWorkspaceBuildResult` (units with `FileKind`, diagnostics, ParaTranz entries, messages, exported paths; Lua outputs are `.erc.lua`, `.erk.lua`, `.lua` to avoid filename collisions).
 
 ### `build.ers` API (Enable via `rt.UseWorkspace(baseDir)`)
 - `Workspace.create(name)` → `wsId: int`
 - `Workspace.define(wsId, key, value)`
 - `Workspace.set_target(wsId, "lua51" | "luajit" | "lua52" | "lua53" | "lua54" | "luau")`
 - `Workspace.set_output(wsId, outputDir, emitLua = true)`
-- `Workspace.set_strict(wsId, treatWarningsAsErrors)`
+- `Workspace.set_strict(wsId, treatWarningsAsErrors)` / `Workspace.set_strict_roles(wsId, strictFileSeparation)`
+- `Workspace.use_luarc(wsId, path = ".luarc.json")` / `Workspace.add_lua_lib(wsId, path)` / `Workspace.use_lua_stdlib(wsId, target = "lua54")`
+- `Workspace.emit_annotations(wsId, enabled = true)` / `Workspace.emit_meta(wsId, emitMetaLua = true, emitLuaRc = true)`
 - `Workspace.export_localization(wsId, "json" | "po" | "csv" | "tsv" | "godot_csv")`
-- `Workspace.add_build_file(wsId, filePath)` / `Workspace.add_build_dir(wsId, dirPath, pattern = "*.ers")` / `Workspace.add_build_string(wsId, virtualPath, source)`
-- `Workspace.on_message(wsId, msg => { ... })` — `msg` has `kind`, `workspace`, `file`, `phase`, `lua_code`, `code`, `severity`, `message`, `paratranz_count`.
-- `const report = Workspace.build(wsId)` — returns `{ workspace, success, file_count, error_count, warning_count, paratranz_count, lua_by_file, localization_paths }`.
+- `Workspace.add_build_file(wsId, filePath)` / `Workspace.add_build_dir(wsId, dirPath, pattern = "*")` / `Workspace.add_config_dir(wsId, dirPath)` / `Workspace.add_script_dir(wsId, dirPath)` / `Workspace.add_kojo_dir(wsId, dirPath)` / `Workspace.add_build_string(wsId, virtualPath, source)`
+- `Workspace.on_message(wsId, msg => { ... })` — `msg` has `kind`, `workspace`, `file`, `file_kind`, `phase`, `lua_code`, `code`, `severity`, `message`, `paratranz_count`.
+- `const report = Workspace.build(wsId)` — returns `{ workspace, success, file_count, config_count, kojo_count, script_count, error_count, warning_count, paratranz_count, lua_by_file, localization_paths }`.
 
 ## 2. Multi-Format Localization (`LocalizationCodec`)
 
@@ -63,6 +72,10 @@ Use `LocalizationCodec.ValidateTranslations(entries)` to verify translated entri
 | `ERA214` | Warning | TypeChecker | Reading an undeclared property on an object literal shape (likely typo; non-blocking). |
 | `ERA215` | Error | TypeChecker | Wrong number of generic type arguments (or passing `<...>` to a non-generic target). |
 | `ERA216` | Error | TypeChecker | Generic type argument does not satisfy `<T: IConstraint>` interface constraint. |
+| `ERA217` | Error | TypeChecker | Disallowed top-level runtime function/class/statement inside a `.erc` config/character file; move to `.erk` or `.ers`. |
+| `ERA218` | Error | TypeChecker | Disallowed static config block (`chara`/`trait`/`defaults`/`include`) inside a `.erk` kojo file; move to `.erc`. |
+| `ERA219` | Error | TypeChecker | Under `StrictFileSeparation`, config blocks or kojo hooks (`[Talk]`/`[Duel]`) are disallowed inside `.ers`; move to `.erc`/`.erk`. |
 | `ERA301` | Warning | TypeChecker | Backtick template string used in character dialogue call; switch to `"..."` + `{placeholder}` for ParaTranz. |
 | `ERA302` | Warning | Localization | Unbalanced or mismatched `{placeholder}` between source and translation. |
 | `ERA303` | Warning | Localization | Unbalanced or mismatched `[tag]` between source and translation. |
+| `ERA401` | Info | Style / Compat | Valid native Lua compatibility syntax detected in `.ers` (`local`, `then...end`, `for ... do ... end`, `repeat...until`, `obj:m()`, `#`, `..`); legal and runnable, but idiomatic EraScript syntax is recommended. |

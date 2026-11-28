@@ -88,6 +88,12 @@ public sealed class LuaCSharpBackend : IEraLuaBackend
         return UnwrapValue(tbl[WrapValue(key)]);
     }
 
+    public void SetMetatable(object table, object? metatable)
+    {
+        var tbl = (LuaTable)table;
+        tbl.Metatable = metatable as LuaTable;
+    }
+
     public IReadOnlyList<object?> ReadArray(object table)
     {
         if (table is not LuaTable tbl) return [];

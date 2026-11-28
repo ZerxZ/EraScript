@@ -57,13 +57,17 @@ var ws = EraWorkspace.Create("core_pack", new EraWorkspaceOptions
     OutputDirectory = "./dist",
     TargetLua = LuaTarget.Lua54,
     EmitLuaFiles = true,
+    StrictFileSeparation = true, // .erc 角色/配置 · .erk 口上 · .ers 通用脚本严格分层
 });
 
 ws.Define("MASTER_LP", 8000L);
 ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.ParaTranzJson);
 ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.GettextPo);
 ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.GodotCsv);
-ws.AddBuildDirectory("scripts");
+ws.AddConfigDirectory("config");      // *.erc（最先编译，自动同步 trait/chara 白名单）
+ws.AddScriptDirectory("scripts");     // *.ers（通用库与逻辑）
+ws.AddKojoDirectory("kojo");          // *.erk（口上与演出钩子）
+// 也可以直接 ws.AddBuildDirectory("content") 一次自动发现 .erc / .ers / .erk 并按分层顺序编译！
 
 ws.OnMessage(msg =>
 {
@@ -82,13 +86,16 @@ var report = await ws.BuildAsync();
 ```ers
 const ws = Workspace.create("mod_pack")
 Workspace.set_target(ws, "lua54")
+Workspace.set_strict_roles(ws, true)
 Workspace.define(ws, "MASTER_LP", 8000)
 Workspace.set_output(ws, "dist", true)
 Workspace.export_localization(ws, "json")
 Workspace.export_localization(ws, "po")
 Workspace.export_localization(ws, "csv")
 Workspace.export_localization(ws, "tsv")
-Workspace.add_build_dir(ws, "scripts")
+Workspace.add_config_dir(ws, "config")
+Workspace.add_script_dir(ws, "scripts")
+Workspace.add_kojo_dir(ws, "kojo")
 
 const report = Workspace.build(ws)
 ```

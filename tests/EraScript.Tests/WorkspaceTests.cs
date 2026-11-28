@@ -117,4 +117,100 @@ public sealed class WorkspaceTests
         Assert.Equal(2, tbl["parsed_count"].Read<double>());
         Assert.Contains("local auto_val = 8500", tbl["gen_lua"].Read<string>());
     }
+
+    [Fact]
+    public async Task EraWorkspace_LinksCrossFileGenericImports_MergesIncludedErcDefaults_And_ReportsERA220AndERA221()
+    {
+        // 1. 正常跨文件 DAG：故意先添加使用方 app.ers，再添加被依赖的 models.ers 与 math_utils.ers，
+        //    同时测试 .erc 多级 include + defaults 静态合并！
+        var ws = EraWorkspace.Create("mod_graph");
+
+        ws.AddBuildString("config/dmg.erc", """
+            include "base_defaults.erc"
+            chara "dmg" {
+                name: "黑魔导女孩",
+                add_traits: ["spellcaster"]
+            }
+            """);
+        ws.AddBuildString("config/base_defaults.erc", """
+            defaults {
+                starting_lp: 8000,
+                traits: ["duelist"]
+            }
+            """);
+
+        // 故意先注册 app.ers（依赖 ./lib/models.ers 的泛型 record 与 export 函数）
+        ws.AddBuildString("app.ers", """
+            import { Pair, make_pair, BASE_BONUS } from "./lib/models.ers"
+
+            export function compute(): int {
+                const p: Pair<string, int> = make_pair("DMG", BASE_BONUS)
+                return p.second + 10
+            }
+            """);
+        ws.AddBuildString("lib/models.ers", """
+            export const BASE_BONUS = 50
+            export record Pair<A, B>(first: A, second: B)
+            export function make_pair<A, B>(a: A, b: B): Pair<A, B> {
+                return Pair(a, b)
+            }
+            """);
+
+        var report = await ws.BuildAsync();
+        Assert.True(report.Success, string.Join("; ", report.Diagnostics));
+
+        // 拓扑排序：base_defaults.erc 必先于 dmg.erc，lib/models.ers 必先于 app.ers
+        var unitOrder = report.Units.Select(u => u.VirtualPath).ToList();
+        Assert.True(unitOrder.IndexOf("config/base_defaults.erc") < unitOrder.IndexOf("config/dmg.erc"));
+        Assert.True(unitOrder.IndexOf("lib/models.ers") < unitOrder.IndexOf("app.ers"));
+
+        // .erc include 静态合并 defaults：dmg.erc 产出的 Lua 直接合并了 base_defaults.erc 的 starting_lp 与 traits
+        var dmgUnit = report.Units.Single(u => u.VirtualPath == "config/dmg.erc");
+        Assert.Contains("[\"starting_lp\"] = 8000", dmgUnit.CompileResult.LuaCode);
+        Assert.Contains("__era_spread_array", dmgUnit.CompileResult.LuaCode);
+
+        // 跨文件静态类型检查：验证 app.ers 的 Pair<string, int> 链接有效且运行结果正确
+        using var rt = new EraRuntime().UseCoreStd();
+        var sources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["./lib/models.ers"] = """
+                export const BASE_BONUS = 50
+                export record Pair<A, B>(first: A, second: B)
+                export function make_pair<A, B>(a: A, b: B): Pair<A, B> {
+                    return Pair(a, b)
+                }
+                """,
+        };
+        rt.UseModuleResolver(p => sources.GetValueOrDefault(p));
+        var appUnit = report.Units.Single(u => u.VirtualPath == "app.ers");
+        var res = await rt.State.DoStringAsync(appUnit.CompileResult.LuaCode, "app.ers");
+        var exported = res[0].Read<LuaTable>();
+        var calcRes = await rt.CallAsync(exported["compute"].Read<LuaFunction>());
+        Assert.Equal(60, calcRes[0].Read<double>());
+
+        // 2. 循环依赖检测（ERA220）
+        var cycleWs = EraWorkspace.Create("cycle_check");
+        cycleWs.AddBuildString("a.ers", """
+            import { fb } from "./b.ers"
+            export function fa(): int { return 1 }
+            """);
+        cycleWs.AddBuildString("b.ers", """
+            import { fa } from "./a.ers"
+            export function fb(): int { return 2 }
+            """);
+        var cycleReport = await cycleWs.BuildAsync();
+        Assert.False(cycleReport.Success);
+        Assert.Contains(cycleReport.Diagnostics, d => d.Code == "ERA220" && d.Severity == Diagnostics.DiagnosticSeverity.Error);
+
+        // 3. 未导出符号与类型不匹配检测（ERA221 & 跨文件类型校验）
+        var missingSymWs = EraWorkspace.Create("missing_export");
+        missingSymWs.AddBuildString("lib.ers", "export const OK = 1");
+        missingSymWs.AddBuildString("main.ers", """
+            import { NOT_EXIST } from "./lib.ers"
+            const x = NOT_EXIST
+            """);
+        var missingReport = await missingSymWs.BuildAsync();
+        Assert.False(missingReport.Success);
+        Assert.Contains(missingReport.Diagnostics, d => d.Code == "ERA221" && d.Message.Contains("NOT_EXIST"));
+    }
 }

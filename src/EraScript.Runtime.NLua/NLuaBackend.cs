@@ -18,6 +18,7 @@ public sealed class NLuaBackend : IEraLuaBackend
     private readonly global::NLua.Lua _lua;
     private readonly LuaFunction _makeCallbackFn;
     private readonly LuaFunction _newTableFn;
+    private readonly LuaFunction _setMetatableFn;
     private readonly Dictionary<int, Func<object?[], CancellationToken, ValueTask<object?>>> _callbacks = [];
     private int _nextCallbackId;
     private bool _disposed;
@@ -43,6 +44,7 @@ public sealed class NLuaBackend : IEraLuaBackend
 
         var helpers = _lua.DoString("""
             local _select = select
+            local _setmt = setmetatable
             local _dispatch = __era_nlua_dispatch
             __era_nlua_dispatch = nil
 
@@ -61,11 +63,16 @@ public sealed class NLuaBackend : IEraLuaBackend
                 return {}
             end
 
-            return make_cb, new_tbl
+            local function set_mt(t, mt)
+                return _setmt(t, mt)
+            end
+
+            return make_cb, new_tbl, set_mt
             """);
 
         _makeCallbackFn = (LuaFunction)helpers[0];
         _newTableFn = (LuaFunction)helpers[1];
+        _setMetatableFn = (LuaFunction)helpers[2];
 
         if (sandboxed)
         {
@@ -148,6 +155,12 @@ public sealed class NLuaBackend : IEraLuaBackend
         return NormalizeFromLua(tbl[key]);
     }
 
+    public void SetMetatable(object table, object? metatable)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _setMetatableFn.Call(table, metatable);
+    }
+
     public IReadOnlyList<object?> ReadArray(object table)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -226,10 +239,22 @@ public sealed class NLuaBackend : IEraLuaBackend
 
     private void ApplyBareSandbox()
     {
-        // 仅保留 setmetatable / getmetatable / next / type 四个安全表原语，剥离全部 Lua 内置库
+        // 清空字符串等非表类型的默认元表（防止 (""):byte / getmetatable("").__index 绕过 string=nil 拿回原生 string 库），
+        // 限制 getmetatable 仅作用于 table，并剥离全部 Lua 内置库与危险全局函数
         _lua.DoString("""
+            if debug ~= nil and debug.setmetatable ~= nil then
+                debug.setmetatable("", nil)
+            end
+
+            local _raw_getmetatable = getmetatable
+            local _raw_type = type
+            getmetatable = function(obj)
+                if _raw_type(obj) ~= "table" then return nil end
+                return _raw_getmetatable(obj)
+            end
+
             local blocked = {
-                "os", "io", "debug", "package", "require", "dofile", "loadfile", "load",
+                "os", "io", "debug", "package", "require", "dofile", "loadfile", "load", "loadstring",
                 "collectgarbage", "string", "table", "math", "coroutine", "utf8",
                 "print", "select", "luanet", "import", "warn"
             }
@@ -245,6 +270,7 @@ public sealed class NLuaBackend : IEraLuaBackend
         _disposed = true;
         _makeCallbackFn.Dispose();
         _newTableFn.Dispose();
+        _setMetatableFn.Dispose();
         _lua.Dispose();
     }
 }

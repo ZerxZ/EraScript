@@ -1,5 +1,6 @@
 using System.Globalization;
 using EraScript.CodeGen;
+using EraScript.Runtime.Abstractions;
 using EraScript.Runtime.CoreStd;
 using EraScript.Runtime.Workspace;
 using EraScript.Semantics;
@@ -27,6 +28,7 @@ public sealed class EraRuntime : IDisposable
     private readonly EraCompiler _compiler;
     private readonly Dictionary<string, EraSourceMap> _sourceMaps = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LuaValue> _moduleCache = new(StringComparer.Ordinal);
+    private readonly EraSandboxGuard _sandboxGuard = new();
     private Func<string, string?>? _moduleResolver;
     private Func<EraSayRequest, CancellationToken, ValueTask>? _sayHandler;
 
@@ -42,6 +44,17 @@ public sealed class EraRuntime : IDisposable
         _state = LuaState.Create();
         _compiler = new EraCompiler(catalog ?? HostTypeCatalog.CreateDefault());
         InstallRuntimeIntrinsics();
+    }
+
+    /// <summary>
+    /// 创建纯独立脚本模式运行时（<c>.ers</c> 作为独立带类型 Lua 超集，不注入任何 Era/VN 业务全局类型），
+    /// 可选启用纯 C# <c>CoreStd</c>（<c>Math</c>/<c>Str</c>/<c>Rng</c>）。
+    /// </summary>
+    public static EraRuntime CreateStandalone(bool useCoreStd = true, int? rngSeed = null)
+    {
+        var rt = new EraRuntime(HostTypeCatalog.CreateStandalone());
+        if (useCoreStd) rt.UseCoreStd(rngSeed);
+        return rt;
     }
 
     /// <summary>
@@ -86,6 +99,15 @@ public sealed class EraRuntime : IDisposable
     }
 
     /// <summary>
+    /// 配置沙箱执行配额（最大步数预算与单次执行超时），防止不受信任脚本通过死循环或无限递归卡死宿主线程。
+    /// </summary>
+    public EraRuntime UseSandboxLimits(EraSandboxLimits limits)
+    {
+        _sandboxGuard.Configure(limits);
+        return this;
+    }
+
+    /// <summary>
     /// 注入全局变量或对象表到脚本沙箱环境。
     /// </summary>
     public EraRuntime SetGlobal(string name, LuaValue value)
@@ -126,17 +148,52 @@ public sealed class EraRuntime : IDisposable
     }
 
     /// <summary>
-    /// 编译并执行一段 EraScript 源码。
-    /// 若编译期存在错误且 <paramref name="throwOnCompileErrors"/> 为真，抛出 <see cref="EraCompilationException"/>；
-    /// 若运行期报错，自动通过 <see cref="EraSourceMap"/> 将报错行号还原为原始 <c>.ers</c> 文件行号。
+    /// 加载并执行一份角色/静态配置文件（强制按 <c>.erc</c> 边界校验），自动将声明的配置块注册至 <see cref="Configs"/>。
     /// </summary>
-    public async ValueTask<(EraCompileResult CompileResult, LuaValue[] ReturnValues)> ExecuteAsync(
-        string egoSource,
-        string filePath = "<eval>.ers",
+    public ValueTask<(EraCompileResult CompileResult, LuaValue[] ReturnValues)> LoadConfigAsync(
+        string configSource,
+        string filePath = "<config>.erc",
         bool throwOnCompileErrors = true,
         CancellationToken ct = default)
     {
-        var compiled = _compiler.Compile(egoSource, filePath);
+        string normalized = Path.GetExtension(filePath).Equals(".erc", StringComparison.OrdinalIgnoreCase)
+            ? filePath
+            : $"{filePath}.erc";
+        return ExecuteAsync(configSource, normalized, throwOnCompileErrors, ct);
+    }
+
+    /// <summary>
+    /// 加载并执行一份角色口上文件（强制按 <c>.erk</c> 边界校验），自动将特性钩子注册至 <see cref="Hooks"/>。
+    /// </summary>
+    public ValueTask<(EraCompileResult CompileResult, LuaValue[] ReturnValues)> LoadKojoAsync(
+        string kojoSource,
+        string filePath = "<kojo>.erk",
+        bool throwOnCompileErrors = true,
+        CancellationToken ct = default)
+    {
+        string normalized = Path.GetExtension(filePath).Equals(".erk", StringComparison.OrdinalIgnoreCase)
+            ? filePath
+            : $"{filePath}.erk";
+        return ExecuteAsync(kojoSource, normalized, throwOnCompileErrors, ct);
+    }
+
+    /// <summary>
+    /// 编译并执行一段 EraScript 源码（自动按后缀识别 <c>.erc</c> 角色配置 / <c>.erk</c> 口上 / <c>.ers</c> 通用脚本）。
+    /// 若编译期存在错误且 <paramref name="throwOnCompileErrors"/> 为真，抛出 <see cref="EraCompilationException"/>；
+    /// 若运行期报错，自动通过 <see cref="EraSourceMap"/> 将报错行号还原为原始源文件行号。
+    /// </summary>
+    public async ValueTask<(EraCompileResult CompileResult, LuaValue[] ReturnValues)> ExecuteAsync(
+        string eraSource,
+        string filePath = "<eval>.ers",
+        bool throwOnCompileErrors = true,
+        CancellationToken ct = default,
+        bool strictFileSeparation = false)
+    {
+        var compiled = _compiler.Compile(
+            eraSource,
+            filePath,
+            emitOptions: EraEmitOptions.ForTarget(LuaTarget.Lua52, emitSandboxGuard: _sandboxGuard.IsEnabled),
+            strictFileSeparation: strictFileSeparation);
         if (!compiled.Success)
         {
             if (throwOnCompileErrors)
@@ -152,10 +209,20 @@ public sealed class EraRuntime : IDisposable
             _sourceMaps[filePath] = compiled.SourceMap;
         }
 
+        _sandboxGuard.BeginExecution(filePath, ct);
+
         try
         {
             var results = await _state.DoStringAsync(compiled.LuaCode, chunkName: filePath, ct);
             return (compiled, results);
+        }
+        catch (EraSandboxLimitException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (_sandboxGuard.LastViolation is { } violation)
+        {
+            throw new EraSandboxLimitException(violation.Kind, violation.SourceFile, violation.SourceLine, violation.StepsExecuted, violation.Message, ex);
         }
         catch (LuaRuntimeException ex)
         {
@@ -204,6 +271,14 @@ public sealed class EraRuntime : IDisposable
 
     private void InstallRuntimeIntrinsics()
     {
+        // 沙箱执行步数/超时守卫（仅在启用 UseSandboxLimits 时由编译器在循环与函数入口插桩调用）
+        _state.Environment["__era_tick"] = new LuaFunction((ctx, _) =>
+        {
+            int line = ctx.HasArgument(0) ? (int)ctx.GetArgument<double>(0) : 1;
+            _sandboxGuard.Tick(line);
+            return new(ctx.Return());
+        });
+
         // 最小安全 setmetatable：仅为编译器生成的 class 实例设置元表，不暴露完整 Lua base 库
         _state.Environment["setmetatable"] = new LuaFunction((ctx, _) =>
         {

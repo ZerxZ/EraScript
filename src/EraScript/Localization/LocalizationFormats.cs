@@ -93,7 +93,7 @@ public static partial class LocalizationCodec
         var sb = new StringBuilder();
         sb.AppendLine("msgid \"\"");
         sb.AppendLine("msgstr \"\"");
-        sb.AppendLine("\"Project-Id-Version: EgoPro EraScript\\n\"");
+        sb.AppendLine("\"Project-Id-Version: EraScript\\n\"");
         sb.AppendLine("\"MIME-Version: 1.0\\n\"");
         sb.AppendLine("\"Content-Type: text/plain; charset=UTF-8\\n\"");
         sb.AppendLine("\"Content-Transfer-Encoding: 8bit\\n\"");

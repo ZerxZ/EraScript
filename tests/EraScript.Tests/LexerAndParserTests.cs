@@ -144,4 +144,61 @@ public sealed class LexerAndParserTests
         var sw = Assert.IsType<SwitchExpr>(var2.Initializer);
         Assert.Equal(3, sw.Arms.Count);
     }
+
+    [Fact]
+    public void Parser_ParsesObjectShorthandProperties_WithCopyShorthand_And_PreservesLuaArrayTables()
+    {
+        string code = """
+            const report = {
+                phase: label,
+                best_score,
+                tier,
+                perks,
+                ...extra,
+                summary: tracker.describe(),
+            }
+            const next = base_order with { tier, price: 200 }
+            const lua_nums = { 1, 2, 3 }
+            const lua_exprs = { a + 1, b + 2 }
+            """;
+
+        var (ast, diags) = EraParser.Parse(code, "shorthand.ers");
+        Assert.NotNull(ast);
+        Assert.Empty(diags);
+        Assert.Equal(4, ast!.Declarations.Count);
+
+        var reportVar = Assert.IsType<VarDeclStmt>(Assert.IsType<TopLevelStmtDecl>(ast.Declarations[0]).Statement);
+        var obj = Assert.IsType<ObjectLiteralExpr>(reportVar.Initializer);
+        Assert.Equal(6, obj.Entries.Count);
+
+        Assert.Equal("phase", obj.Entries[0].Key);
+        Assert.Equal("label", Assert.IsType<IdentExpr>(obj.Entries[0].Value).Name);
+
+        Assert.Equal("best_score", obj.Entries[1].Key);
+        Assert.Equal("best_score", Assert.IsType<IdentExpr>(obj.Entries[1].Value).Name);
+
+        Assert.Equal("tier", obj.Entries[2].Key);
+        Assert.Equal("tier", Assert.IsType<IdentExpr>(obj.Entries[2].Value).Name);
+
+        Assert.Equal("perks", obj.Entries[3].Key);
+        Assert.Equal("perks", Assert.IsType<IdentExpr>(obj.Entries[3].Value).Name);
+
+        Assert.True(obj.Entries[4].IsSpread);
+        Assert.Equal("extra", Assert.IsType<IdentExpr>(obj.Entries[4].Value).Name);
+
+        Assert.Equal("summary", obj.Entries[5].Key);
+        Assert.IsType<CallExpr>(obj.Entries[5].Value);
+
+        var nextVar = Assert.IsType<VarDeclStmt>(Assert.IsType<TopLevelStmtDecl>(ast.Declarations[1]).Statement);
+        var withExpr = Assert.IsType<WithCopyExpr>(nextVar.Initializer);
+        Assert.Equal(2, withExpr.Overrides.Count);
+        Assert.Equal("tier", withExpr.Overrides[0].Key);
+        Assert.Equal("tier", Assert.IsType<IdentExpr>(withExpr.Overrides[0].Value).Name);
+
+        var numsVar = Assert.IsType<VarDeclStmt>(Assert.IsType<TopLevelStmtDecl>(ast.Declarations[2]).Statement);
+        Assert.Equal(3, Assert.IsType<ArrayLiteralExpr>(numsVar.Initializer).Elements.Count);
+
+        var exprsVar = Assert.IsType<VarDeclStmt>(Assert.IsType<TopLevelStmtDecl>(ast.Declarations[3]).Statement);
+        Assert.Equal(2, Assert.IsType<ArrayLiteralExpr>(exprsVar.Initializer).Elements.Count);
+    }
 }

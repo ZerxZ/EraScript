@@ -75,16 +75,66 @@ public sealed class ParaTranzAndConfigTests
         Assert.Equal(entries.Count, roundTripped.Count);
         Assert.Equal(entries[0].Original, roundTripped[0].Original);
 
-        // 占位符 {name} 或句内标签 [...] 括号不匹配时，编译器自动发出 EGO302 / EGO303 告警
+        // 占位符 {name} 或句内标签 [...] 括号不匹配时，编译器自动发出 ERA302 / ERA303 告警
         string brokenTags = """
             function broken(dmg: Chara) {
-                dmg.smile("未闭合占位符 {player_name 与未闭合标签 [shake")
+                dmg.smile("多余右括号 } 与未闭合标签 [shake")
             }
             """;
         var brokenCompiled = compiler.Compile(brokenTags, "broken_tags.ers");
         Assert.True(brokenCompiled.Success);
         Assert.Contains(brokenCompiled.Diagnostics, d => d.Code == "ERA302" && d.Severity == DiagnosticSeverity.Warning);
         Assert.Contains(brokenCompiled.Diagnostics, d => d.Code == "ERA303" && d.Severity == DiagnosticSeverity.Warning);
+    }
+
+    [Fact]
+    public void ParaTranzExtractor_IgnoresNonCharacterModuleCalls_And_DeduplicatesRepeatedKeys()
+    {
+        using var rt = new EraRuntime().UseCoreStd();
+        string code = """
+            class Logger {
+                public log(msg: string) {}
+            }
+
+            function talk_and_compute(dmg: Chara) {
+                const up = Str.upper("should_not_be_extracted")
+                const has = Str.contains(up, "SHOULD")
+                const logger = new Logger()
+                logger.log("internal_debug_log")
+                dmg.smile("重复台词")
+                dmg.smile("重复台词")
+            }
+            """;
+
+        var compiled = rt.Compiler.Compile(code, "scripts/filter_check.ers");
+        Assert.True(compiled.Success, string.Join("; ", compiled.Diagnostics));
+
+        // 仅提取角色 dmg.smile 的 2 条台词，绝不把 Str.upper / Str.contains / logger.log 误提为词条
+        Assert.Equal(2, compiled.ParaTranzEntries.Count);
+        Assert.All(compiled.ParaTranzEntries, e => Assert.Equal("重复台词", e.Original));
+        Assert.NotEqual(compiled.ParaTranzEntries[0].Key, compiled.ParaTranzEntries[1].Key);
+        Assert.EndsWith("_2", compiled.ParaTranzEntries[1].Key);
+    }
+
+    [Fact]
+    public void EraCompiler_InvalidatesCache_WhenHostTypeCatalogMutates()
+    {
+        var compiler = new EraCompiler();
+        string code = """
+            function check(dmg: Chara): bool {
+                return dmg.traits.custom_star_trait
+            }
+            """;
+
+        // 1. 首次编译：custom_star_trait 未注册，报错 ERA207
+        var first = compiler.Compile(code, "cache_test.ers", useCache: true);
+        Assert.False(first.Success);
+        Assert.Contains(first.Diagnostics, d => d.Code == "ERA207");
+
+        // 2. 动态向 Catalog 添加素質后再次编译同一份源码：必须感知 Catalog 版本变化而非命中过期缓存
+        compiler.Catalog.AddTraits("custom_star_trait");
+        var second = compiler.Compile(code, "cache_test.ers", useCache: true);
+        Assert.True(second.Success, string.Join("; ", second.Diagnostics));
     }
 
     [Fact]

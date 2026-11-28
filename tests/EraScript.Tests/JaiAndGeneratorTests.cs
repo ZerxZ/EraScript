@@ -52,6 +52,13 @@ public sealed partial class TestDuelCard
     }
 }
 
+[EraHostType("DuelRecordCard")]
+public sealed partial record TestDuelRecordCard
+{
+    public string Title { get; set; } = "青眼白龙";
+    public int Power { get; set; } = 3000;
+}
+
 public sealed class JaiAndGeneratorTests
 {
     [Fact]
@@ -284,7 +291,11 @@ public sealed class JaiAndGeneratorTests
             const asyncBonus = DuelMath.fetch_bonus(100)
             const boostedAtk = ace.boost(500)
             const surgedAtk = ace.power_surge(2)
-            return [dmg1, dmg2, asyncBonus, boostedAtk, ace.name, surgedAtk]
+            // 双向写回代理：boost / power_surge 后 ace.atk 实时同步，且脚本内直接 += 写回 C# 实例属性！
+            const liveAfterSurge = ace.atk
+            ace.atk += 250
+            ace.name = "混沌黑魔导女孩"
+            return [dmg1, dmg2, asyncBonus, boostedAtk, ace.name, surgedAtk, liveAfterSurge]
             """;
 
         var (_, res) = await rt.ExecuteAsync(code, "source_gen.ers");
@@ -294,10 +305,65 @@ public sealed class JaiAndGeneratorTests
         Assert.Equal(1500, arr[2].Read<double>());
         Assert.Equal(177, arr[3].Read<double>());
         Assert.Equal(2500, arr[4].Read<double>());
-        Assert.Equal("黑魔导女孩", arr[5].Read<string>());
+        Assert.Equal("混沌黑魔导女孩", arr[5].Read<string>());
         Assert.Equal(5000, arr[6].Read<double>());
-        Assert.Equal(5000, card.Atk);
+        Assert.Equal(5000, arr[7].Read<double>());
+        Assert.Equal(5250, card.Atk);
+        Assert.Equal("混沌黑魔导女孩", card.Name);
         Assert.Equal(["summon_flash"], storyGlobals.Events);
+    }
+
+    [Fact]
+    public async Task RoslynSourceGenerator_InstallToBackendAndRecordHostTypeWriteBack_WorksAcrossAllThreeBackends()
+    {
+        Func<EraScript.Runtime.Abstractions.IEraLuaBackend>[] factories =
+        [
+            () => new LuaCSharpBackend(EraScript.CodeGen.LuaTarget.Lua52),
+            () => new EraScript.Runtime.NLua.NLuaBackend(EraScript.CodeGen.LuaTarget.Lua54),
+            () => new EraScript.Runtime.MoonSharp.MoonSharpBackend(EraScript.CodeGen.LuaTarget.Lua52),
+        ];
+
+        foreach (var makeBackend in factories)
+        {
+            using var engine = new EraScript.Runtime.Abstractions.EraEngine(makeBackend());
+
+            TestDuelMathModule.InstallToBackend(engine.Backend);
+            TestDuelMathModule.RegisterToCatalog(engine.Compiler.Catalog);
+
+            var storyGlobals = new TestStoryGlobals();
+            storyGlobals.InstallToBackend(engine.Backend);
+            TestStoryGlobals.RegisterToCatalog(engine.Compiler.Catalog);
+
+            TestDuelCard.RegisterToCatalog(engine.Compiler.Catalog);
+            TestDuelRecordCard.RegisterToCatalog(engine.Compiler.Catalog);
+
+            var card = new TestDuelCard();
+            var recCard = new TestDuelRecordCard();
+            engine.SetGlobal("ace", card.ToBackendTable(engine.Backend));
+            engine.Compiler.Catalog.RegisterGlobal("ace", engine.Compiler.Catalog.NamedTypes["DuelCard"]);
+            engine.SetGlobal("dragon", recCard.ToBackendTable(engine.Backend));
+            engine.Compiler.Catalog.RegisterGlobal("dragon", engine.Compiler.Catalog.NamedTypes["DuelRecordCard"]);
+
+            var (_, res) = await engine.ExecuteAsync("""
+                emit_fx("cross_vm_fx")
+                const dmg = DuelMath.calc_damage(3000, 1800, 1.5)
+                ace.boost(400)
+                const afterBoost = ace.atk
+                ace.atk += 100
+                dragon.power += 500
+                dragon.title = "究极青眼白龙"
+                return [dmg, afterBoost, dragon.power]
+                """, "gen_cross_backend.ers");
+
+            var arr = engine.Backend.ReadArray(res[0]!);
+            Assert.Equal(1800.0, Convert.ToDouble(arr[0]));
+            Assert.Equal(2400.0, Convert.ToDouble(arr[1]));
+            Assert.Equal(3500.0, Convert.ToDouble(arr[2]));
+            Assert.Equal(2500, card.Atk);
+            Assert.Equal(3500, recCard.Power);
+            Assert.Equal("究极青眼白龙", recCard.Title);
+            Assert.Equal(["cross_vm_fx"], storyGlobals.Events);
+        }
     }
 
     [Fact]

@@ -18,9 +18,9 @@ public sealed partial class EraSourceMap
         FilePath = filePath;
     }
 
-    public void AddMapping(int luaLine, SourceSpan egoSpan)
+    public void AddMapping(int luaLine, SourceSpan eraSpan)
     {
-        _luaLineToSpan[luaLine] = egoSpan;
+        _luaLineToSpan[luaLine] = eraSpan;
     }
 
     public SourceSpan? Resolve(int luaLine)

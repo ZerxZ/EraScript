@@ -1,0 +1,58 @@
+// example/content/scripts/models.ers
+// 通用类型化脚本模块：展示 enum / interface / 泛型 record & class / Jai switch + #through
+
+export enum ShiftPhase {
+    Morning,
+    Afternoon,
+    Evening,
+    Closing,
+}
+
+export interface IOrderSummary {
+    describe(): string
+}
+
+export record DrinkOrder<T>(item: T, price: int, rating: string)
+
+export class OrderTracker(
+    public readonly barista: string,
+    public served: int = 0,
+    public revenue: int = 0,
+) : IOrderSummary {
+    private notes: string[] = []
+
+    public get is_busy: bool => this.served >= 3
+
+    public record_sale(drink_name: string, price: int) {
+        this.served += 1
+        this.revenue += price
+        this.notes.push(drink_name)
+    }
+
+    public describe(): string {
+        const last = this.notes[^1] ?? "none"
+        return `barista=${this.barista}, served=${this.served}, revenue=${this.revenue}, last=${last}`
+    }
+}
+
+export function map_order<T, R>(order: DrinkOrder<T>, fn: (v: T) => R): DrinkOrder<R> {
+    return DrinkOrder(fn(order.item), order.price, order.rating)
+}
+
+// Jai 风格 switch 语句：默认无隐式穿透 + 显式 #through 级联叠加档位奖励
+export function bonus_for_tier(tier: string): string[] {
+    let perks: string[] = []
+    switch (tier) {
+        case "S":
+            perks.push("限定星尘滤挂包")
+            #through
+        case "A":
+            perks.push("双倍声望印章")
+            #through
+        case "B" | "C":
+            perks.push("手工饼干一份")
+        case _:
+            perks.push("迎宾微笑")
+    }
+    return perks
+}

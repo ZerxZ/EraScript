@@ -7,9 +7,10 @@ namespace EraScript.Generators;
 
 /// <summary>
 /// EraScript 零反射增量源生成器：
-/// 扫描 <c>[EraModule]</c>、<c>[EraGlobal]</c> 与 <c>[EraHostType]</c>，
+/// 扫描 <c>[EraModule]</c>、<c>[EraGlobal]</c> 与 <c>[EraHostType]</c>（同时支持 <c>class</c> 与 <c>record</c>），
 /// 默认自动导出全部 <c>public</c> 成员并将 C# PascalCase（含 <c>Async</c> 后缀）自动转为 <c>.ers</c> 的 <c>snake_case</c>，
-/// 无需逐个手写成员特性；仅在需要排除或改名时使用 <c>[EraIgnore]</c> / <c>[EraName]</c>。
+/// 同时生成跨后端的 <c>InstallToBackend(IEraLuaBackend)</c> / <c>ToBackendTable(IEraLuaBackend)</c>（含双向写回代理元表）
+/// 与兼容 <c>LuaCSharp</c> 的 <c>InstallToLua(LuaState)</c> / <c>ToLuaTable()</c> 及 <c>RegisterToCatalog(HostTypeCatalog)</c>。
 /// </summary>
 [Generator(LanguageNames.CSharp)]
 public sealed class EraBindingGenerator : IIncrementalGenerator
@@ -23,26 +24,27 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
     private static readonly HashSet<string> SkippedMethodNames = new(StringComparer.Ordinal)
     {
         "ToString", "Equals", "GetHashCode", "GetType", "Dispose", "DisposeAsync",
-        "InstallToLua", "RegisterToCatalog", "ToLuaTable",
+        "Deconstruct", "PrintMembers", "<Clone>$",
+        "InstallToLua", "InstallToBackend", "RegisterToCatalog", "ToLuaTable", "ToBackendTable",
     };
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         var modules = context.SyntaxProvider.ForAttributeWithMetadataName(
             EraModuleAttr,
-            predicate: static (node, _) => node is ClassDeclarationSyntax,
+            predicate: static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
             transform: static (ctx, _) => ExtractTarget(ctx, TargetKind.Module))
             .Where(static m => m is not null);
 
         var globals = context.SyntaxProvider.ForAttributeWithMetadataName(
             EraGlobalAttr,
-            predicate: static (node, _) => node is ClassDeclarationSyntax,
+            predicate: static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
             transform: static (ctx, _) => ExtractTarget(ctx, TargetKind.Global))
             .Where(static m => m is not null);
 
         var hostTypes = context.SyntaxProvider.ForAttributeWithMetadataName(
             EraHostTypeAttr,
-            predicate: static (node, _) => node is ClassDeclarationSyntax,
+            predicate: static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
             transform: static (ctx, _) => ExtractTarget(ctx, TargetKind.HostType))
             .Where(static m => m is not null);
 
@@ -63,6 +65,7 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
         public bool HasDefault;
         public string DefaultLiteral = "default";
         public string EraTypeExpr = "global::EraScript.Semantics.EraType.Any";
+        public bool IsBackendAgnostic = true;
     }
 
     private sealed class MethodModel
@@ -74,6 +77,7 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
         public bool ReturnsVoid;
         public string UnwrappedReturnType = "void";
         public string EraReturnTypeExpr = "global::EraScript.Semantics.EraType.Void";
+        public bool IsBackendAgnostic = true;
         public List<ParamModel> Parameters = new();
     }
 
@@ -81,6 +85,11 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
     {
         public string CsName = "";
         public string ScriptName = "";
+        public string CsType = "";
+        public string UnderlyingType = "";
+        public bool IsNullable;
+        public bool CanWrite;
+        public bool IsBackendAgnostic = true;
         public string EraTypeExpr = "global::EraScript.Semantics.EraType.Any";
     }
 
@@ -90,7 +99,9 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
         public string Namespace = "";
         public string ClassName = "";
         public string Modifiers = "public partial";
+        public string TypeKeyword = "class";
         public bool IsStaticClass;
+        public bool HasLuaCSharp;
         public string ExportName = "";
         public bool IsCharacter;
         public List<MethodModel> Methods = new();
@@ -100,7 +111,8 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
     private static TargetModel? ExtractTarget(GeneratorAttributeSyntaxContext ctx, TargetKind kind)
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol typeSym) return null;
-        if (ctx.TargetNode is not ClassDeclarationSyntax classDecl) return null;
+        if (ctx.TargetNode is not TypeDeclarationSyntax typeDecl) return null;
+        if (typeSym.IsValueType) return null;
 
         var attr = ctx.Attributes.FirstOrDefault();
         string? explicitName = null;
@@ -124,13 +136,17 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
             ? ""
             : typeSym.ContainingNamespace.ToDisplayString();
 
+        bool hasLuaCSharp = ctx.SemanticModel.Compilation.GetTypeByMetadataName("Lua.LuaState") is not null;
+
         var model = new TargetModel
         {
             Kind = kind,
             Namespace = ns,
             ClassName = typeSym.Name,
-            Modifiers = classDecl.Modifiers.ToString(),
+            Modifiers = typeDecl.Modifiers.ToString(),
+            TypeKeyword = typeDecl is RecordDeclarationSyntax ? "record" : "class",
             IsStaticClass = typeSym.IsStatic,
+            HasLuaCSharp = hasLuaCSharp,
             ExportName = exportName,
             IsCharacter = isCharacter,
         };
@@ -149,7 +165,7 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
                 if (!AreMethodSignatureTypesSupported(method)) continue;
 
                 string scriptName = GetCustomName(member) ?? ToEraMethodName(method.Name);
-                var (isAsync, returnsVoid, unwrappedRet, eraRetExpr) = AnalyzeReturnType(method.ReturnType);
+                var (isAsync, returnsVoid, unwrappedRet, eraRetExpr, retAgnostic) = AnalyzeReturnType(method.ReturnType);
                 var mm = new MethodModel
                 {
                     CsName = method.Name,
@@ -159,11 +175,14 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
                     ReturnsVoid = returnsVoid,
                     UnwrappedReturnType = unwrappedRet,
                     EraReturnTypeExpr = eraRetExpr,
+                    IsBackendAgnostic = retAgnostic,
                 };
 
                 foreach (var p in method.Parameters)
                 {
-                    mm.Parameters.Add(AnalyzeParam(p));
+                    var pm = AnalyzeParam(p);
+                    if (!pm.IsBackendAgnostic) mm.IsBackendAgnostic = false;
+                    mm.Parameters.Add(pm);
                 }
 
                 model.Methods.Add(mm);
@@ -176,10 +195,17 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
                      IsScriptSupportedValueType(prop.Type))
             {
                 string scriptName = GetCustomName(member) ?? ToSnakeCase(prop.Name);
+                var (underlying, isNullable) = UnwrapNullableType(prop.Type);
+                bool canWrite = prop.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false };
                 model.Properties.Add(new PropertyModel
                 {
                     CsName = prop.Name,
                     ScriptName = scriptName,
+                    CsType = prop.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                    UnderlyingType = underlying.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                    IsNullable = isNullable,
+                    CanWrite = canWrite,
+                    IsBackendAgnostic = IsBackendAgnosticValueType(prop.Type),
                     EraTypeExpr = MapToEraTypeExpr(prop.Type),
                 });
             }
@@ -288,40 +314,43 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
         return IsScriptSupportedValueType(method.ReturnType);
     }
 
-    private static bool IsScriptSupportedValueType(ITypeSymbol type)
+    private static (ITypeSymbol Underlying, bool IsNullable) UnwrapNullableType(ITypeSymbol type)
     {
-        ITypeSymbol core = type;
         if (type is INamedTypeSymbol nt &&
             nt.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
             nt.TypeArguments.Length == 1)
         {
-            core = nt.TypeArguments[0];
+            return (nt.TypeArguments[0], true);
         }
 
+        if (type.NullableAnnotation == NullableAnnotation.Annotated)
+        {
+            return (type.WithNullableAnnotation(NullableAnnotation.NotAnnotated), true);
+        }
+
+        return (type, false);
+    }
+
+    private static bool IsScriptSupportedValueType(ITypeSymbol type)
+    {
+        var (core, _) = UnwrapNullableType(type);
         string nonNull = core.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString();
         return nonNull is "int" or "long" or "double" or "float" or "bool" or "string"
             or "Lua.LuaTable" or "Lua.LuaFunction" or "Lua.LuaValue";
+    }
+
+    private static bool IsBackendAgnosticValueType(ITypeSymbol type)
+    {
+        var (core, _) = UnwrapNullableType(type);
+        string nonNull = core.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString();
+        return nonNull is "int" or "long" or "double" or "float" or "bool" or "string";
     }
 
     private static ParamModel AnalyzeParam(IParameterSymbol p)
     {
         string fullType = p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         bool isCt = fullType == "global::System.Threading.CancellationToken";
-        bool isNullable = false;
-        ITypeSymbol coreType = p.Type;
-
-        if (p.Type is INamedTypeSymbol nt &&
-            nt.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
-            nt.TypeArguments.Length == 1)
-        {
-            isNullable = true;
-            coreType = nt.TypeArguments[0];
-        }
-        else if (p.Type.NullableAnnotation == NullableAnnotation.Annotated)
-        {
-            isNullable = true;
-            coreType = p.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
-        }
+        var (coreType, isNullable) = UnwrapNullableType(p.Type);
 
         return new ParamModel
         {
@@ -333,20 +362,21 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
             HasDefault = p.HasExplicitDefaultValue || isNullable,
             DefaultLiteral = FormatDefaultValue(p),
             EraTypeExpr = MapToEraTypeExpr(p.Type),
+            IsBackendAgnostic = isCt || IsBackendAgnosticValueType(p.Type),
         };
     }
 
-    private static (bool IsAsync, bool ReturnsVoid, string UnwrappedType, string EraTypeExpr) AnalyzeReturnType(ITypeSymbol ret)
+    private static (bool IsAsync, bool ReturnsVoid, string UnwrappedType, string EraTypeExpr, bool IsBackendAgnostic) AnalyzeReturnType(ITypeSymbol ret)
     {
         if (ret.SpecialType == SpecialType.System_Void)
         {
-            return (false, true, "void", "global::EraScript.Semantics.EraType.Void");
+            return (false, true, "void", "global::EraScript.Semantics.EraType.Void", true);
         }
 
         string full = ret.ToDisplayString();
         if (full == "System.Threading.Tasks.Task" || full == "System.Threading.Tasks.ValueTask")
         {
-            return (true, true, "void", "global::EraScript.Semantics.EraType.Void");
+            return (true, true, "void", "global::EraScript.Semantics.EraType.Void", true);
         }
 
         if (ret is INamedTypeSymbol nt && nt.IsGenericType && nt.TypeArguments.Length == 1)
@@ -355,11 +385,11 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
             if (orig == "System.Threading.Tasks.Task<TResult>" || orig == "System.Threading.Tasks.ValueTask<TResult>")
             {
                 var inner = nt.TypeArguments[0];
-                return (true, false, inner.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), MapToEraTypeExpr(inner));
+                return (true, false, inner.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), MapToEraTypeExpr(inner), IsBackendAgnosticValueType(inner));
             }
         }
 
-        return (false, false, ret.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), MapToEraTypeExpr(ret));
+        return (false, false, ret.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), MapToEraTypeExpr(ret), IsBackendAgnosticValueType(ret));
     }
 
     private static string MapToEraTypeExpr(ITypeSymbol type)
@@ -419,20 +449,35 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
             sb.AppendLine();
         }
 
-        sb.AppendLine($"{model.Modifiers} class {model.ClassName}");
+        sb.AppendLine($"{model.Modifiers} {model.TypeKeyword} {model.ClassName}");
         sb.AppendLine("{");
 
         if (model.Kind == TargetKind.Module || model.Kind == TargetKind.Global)
         {
-            EmitInstallToLua(sb, model);
+            if (model.HasLuaCSharp)
+            {
+                EmitInstallToLua(sb, model);
+                sb.AppendLine();
+            }
+
+            EmitInstallToBackend(sb, model);
             sb.AppendLine();
             EmitRegisterToCatalog(sb, model);
         }
         else if (model.Kind == TargetKind.HostType)
         {
             EmitHostTypeCatalog(sb, model);
-            sb.AppendLine();
-            EmitHostTypeToLuaTable(sb, model);
+            if (!model.IsStaticClass)
+            {
+                if (model.HasLuaCSharp)
+                {
+                    sb.AppendLine();
+                    EmitHostTypeToLuaTable(sb, model);
+                }
+
+                sb.AppendLine();
+                EmitHostTypeToBackendTable(sb, model);
+            }
         }
 
         sb.AppendLine("}");
@@ -468,6 +513,131 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
         }
 
         sb.AppendLine("    }");
+    }
+
+    private static void EmitInstallToBackend(StringBuilder sb, TargetModel model)
+    {
+        var agnosticMethods = model.Methods.Where(m => m.IsBackendAgnostic).ToList();
+        bool allStatic = model.IsStaticClass || agnosticMethods.All(m => m.IsStatic);
+        string staticKw = allStatic ? "static " : "";
+
+        sb.AppendLine($"    public {staticKw}void InstallToBackend(global::EraScript.Runtime.Abstractions.IEraLuaBackend backend)");
+        sb.AppendLine("    {");
+
+        if (model.Kind == TargetKind.Module)
+        {
+            sb.AppendLine("        var tbl = backend.CreateTable();");
+            foreach (var m in agnosticMethods)
+            {
+                EmitBackendCallbackRegistration(sb, "tbl", m, isGlobal: false, isHostInstance: !m.IsStatic);
+            }
+
+            sb.AppendLine($"        backend.SetGlobal({SymbolDisplay.FormatLiteral(model.ExportName, true)}, tbl);");
+        }
+        else
+        {
+            foreach (var m in agnosticMethods)
+            {
+                EmitBackendCallbackRegistration(sb, "", m, isGlobal: true, isHostInstance: !m.IsStatic);
+            }
+        }
+
+        sb.AppendLine("    }");
+    }
+
+    private static void EmitBackendCallbackRegistration(
+        StringBuilder sb,
+        string targetTableExpr,
+        MethodModel m,
+        bool isGlobal,
+        bool isHostInstance)
+    {
+        string asyncKw = m.IsAsync ? "async " : "";
+        string ctParam = m.IsAsync || m.Parameters.Any(p => p.IsCancellationToken) ? "ct" : "_";
+        string lambdaHead = $"{asyncKw}(global::System.Object?[] args, global::System.Threading.CancellationToken {ctParam}) =>";
+
+        if (isGlobal)
+        {
+            sb.AppendLine($"        backend.RegisterFunction({SymbolDisplay.FormatLiteral(m.ScriptName, true)}, {lambdaHead}");
+        }
+        else
+        {
+            sb.AppendLine($"        backend.SetTableField({targetTableExpr}, {SymbolDisplay.FormatLiteral(m.ScriptName, true)}, (global::System.Func<global::System.Object?[], global::System.Threading.CancellationToken, global::System.Threading.Tasks.ValueTask<global::System.Object?>>)({lambdaHead}");
+        }
+
+        sb.AppendLine("        {");
+
+        var callArgs = new List<string>();
+        int argIdx = 0;
+        foreach (var p in m.Parameters)
+        {
+            if (p.IsCancellationToken)
+            {
+                callArgs.Add("ct");
+                continue;
+            }
+
+            string argVar = $"_a{argIdx}";
+            string readExpr = BuildBackendArgReadExpr(p, $"args[{argIdx}]");
+            if (p.HasDefault)
+            {
+                sb.AppendLine($"            {p.CsType} {argVar} = args.Length > {argIdx} && args[{argIdx}] is not null ? {readExpr} : {p.DefaultLiteral};");
+            }
+            else
+            {
+                sb.AppendLine($"            {p.CsType} {argVar} = {readExpr};");
+            }
+
+            callArgs.Add(argVar);
+            argIdx++;
+        }
+
+        string receiver = isHostInstance ? "this." : "";
+        string invoke = $"{receiver}{m.CsName}({string.Join(", ", callArgs)})";
+
+        if (m.IsAsync)
+        {
+            if (m.ReturnsVoid)
+            {
+                sb.AppendLine($"            await {invoke};");
+                sb.AppendLine("            return null;");
+            }
+            else
+            {
+                sb.AppendLine($"            return await {invoke};");
+            }
+        }
+        else
+        {
+            if (m.ReturnsVoid)
+            {
+                sb.AppendLine($"            {invoke};");
+                sb.AppendLine("            return new global::System.Threading.Tasks.ValueTask<global::System.Object?>((global::System.Object?)null);");
+            }
+            else
+            {
+                sb.AppendLine($"            return new global::System.Threading.Tasks.ValueTask<global::System.Object?>({invoke});");
+            }
+        }
+
+        sb.AppendLine(isGlobal ? "        });" : "        }));");
+    }
+
+    private static string BuildBackendArgReadExpr(ParamModel p, string rawExpr) =>
+        BuildBackendValueReadExpr(p.UnderlyingType, rawExpr);
+
+    private static string BuildBackendValueReadExpr(string underlyingType, string rawExpr)
+    {
+        return underlyingType switch
+        {
+            "int" => $"global::System.Convert.ToInt32({rawExpr}, global::System.Globalization.CultureInfo.InvariantCulture)",
+            "long" => $"global::System.Convert.ToInt64({rawExpr}, global::System.Globalization.CultureInfo.InvariantCulture)",
+            "float" => $"global::System.Convert.ToSingle({rawExpr}, global::System.Globalization.CultureInfo.InvariantCulture)",
+            "double" => $"global::System.Convert.ToDouble({rawExpr}, global::System.Globalization.CultureInfo.InvariantCulture)",
+            "bool" => $"global::System.Convert.ToBoolean({rawExpr}, global::System.Globalization.CultureInfo.InvariantCulture)",
+            "string" => $"global::System.Convert.ToString({rawExpr}, global::System.Globalization.CultureInfo.InvariantCulture) ?? \"\"",
+            _ => $"({underlyingType}){rawExpr}!",
+        };
     }
 
     private static void EmitLuaFunctionAssignment(StringBuilder sb, string targetTable, MethodModel m, bool isHostInstance)
@@ -553,6 +723,42 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
         };
     }
 
+    private static string BuildLuaValueConvertExpr(PropertyModel p, string valExpr)
+    {
+        string inner = p.UnderlyingType switch
+        {
+            "global::Lua.LuaValue" => valExpr,
+            "global::Lua.LuaTable" => $"{valExpr}.Read<global::Lua.LuaTable>()",
+            "global::Lua.LuaFunction" => $"{valExpr}.Read<global::Lua.LuaFunction>()",
+            "int" => $"(int){valExpr}.Read<double>()",
+            "long" => $"(long){valExpr}.Read<double>()",
+            "float" => $"(float){valExpr}.Read<double>()",
+            "double" => $"{valExpr}.Read<double>()",
+            "bool" => $"{valExpr}.Read<bool>()",
+            "string" => $"{valExpr}.Read<string>()",
+            _ => $"{valExpr}.Read<{p.UnderlyingType}>()",
+        };
+
+        return p.IsNullable
+            ? $"({valExpr}.Type == global::Lua.LuaValueType.Nil ? ({p.CsType})default : ({p.CsType}){inner})"
+            : inner;
+    }
+
+    private static string BuildLuaReturnExpr(PropertyModel p)
+    {
+        if (p.IsNullable && p.UnderlyingType is "int" or "long" or "float" or "double" or "bool")
+        {
+            return $"this.{p.CsName}.HasValue ? (global::Lua.LuaValue)this.{p.CsName}.Value : global::Lua.LuaValue.Nil";
+        }
+
+        if (p.IsNullable)
+        {
+            return $"this.{p.CsName} is not null ? (global::Lua.LuaValue)this.{p.CsName} : global::Lua.LuaValue.Nil";
+        }
+
+        return $"(global::Lua.LuaValue)this.{p.CsName}";
+    }
+
     private static void EmitRegisterToCatalog(StringBuilder sb, TargetModel model)
     {
         sb.AppendLine("    public static void RegisterToCatalog(global::EraScript.Semantics.HostTypeCatalog catalog)");
@@ -606,19 +812,134 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
 
     private static void EmitHostTypeToLuaTable(StringBuilder sb, TargetModel model)
     {
-        if (model.IsStaticClass) return;
-
         sb.AppendLine("    public global::Lua.LuaTable ToLuaTable()");
         sb.AppendLine("    {");
         sb.AppendLine("        var tbl = new global::Lua.LuaTable();");
-        foreach (var p in model.Properties)
-        {
-            sb.AppendLine($"        tbl[{SymbolDisplay.FormatLiteral(p.ScriptName, true)}] = this.{p.CsName};");
-        }
 
         foreach (var m in model.Methods)
         {
             EmitLuaFunctionAssignment(sb, "tbl", m, isHostInstance: !m.IsStatic);
+        }
+
+        if (model.Properties.Count > 0)
+        {
+            sb.AppendLine("        var mt = new global::Lua.LuaTable();");
+            sb.AppendLine("        mt[\"__index\"] = new global::Lua.LuaFunction((ctx, _) =>");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (ctx.ArgumentCount > 1 && ctx.GetArgument(1).TryRead<string>(out var _key))");
+            sb.AppendLine("            {");
+            sb.AppendLine("                switch (_key)");
+            sb.AppendLine("                {");
+            foreach (var p in model.Properties)
+            {
+                sb.AppendLine($"                    case {SymbolDisplay.FormatLiteral(p.ScriptName, true)}: return new global::System.Threading.Tasks.ValueTask<int>(ctx.Return({BuildLuaReturnExpr(p)}));");
+            }
+
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            return new global::System.Threading.Tasks.ValueTask<int>(ctx.Return(global::Lua.LuaValue.Nil));");
+            sb.AppendLine("        });");
+
+            sb.AppendLine("        mt[\"__newindex\"] = new global::Lua.LuaFunction((ctx, _) =>");
+            sb.AppendLine("        {");
+            sb.AppendLine("            var _rawKey = ctx.ArgumentCount > 1 ? ctx.GetArgument(1) : global::Lua.LuaValue.Nil;");
+            sb.AppendLine("            var _rawVal = ctx.ArgumentCount > 2 ? ctx.GetArgument(2) : global::Lua.LuaValue.Nil;");
+            sb.AppendLine("            if (_rawKey.TryRead<string>(out var _key))");
+            sb.AppendLine("            {");
+            sb.AppendLine("                switch (_key)");
+            sb.AppendLine("                {");
+            foreach (var p in model.Properties)
+            {
+                if (p.CanWrite)
+                {
+                    sb.AppendLine($"                    case {SymbolDisplay.FormatLiteral(p.ScriptName, true)}: this.{p.CsName} = {BuildLuaValueConvertExpr(p, "_rawVal")}; return new global::System.Threading.Tasks.ValueTask<int>(ctx.Return());");
+                }
+                else
+                {
+                    sb.AppendLine($"                    case {SymbolDisplay.FormatLiteral(p.ScriptName, true)}: return new global::System.Threading.Tasks.ValueTask<int>(ctx.Return());");
+                }
+            }
+
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            if (_rawKey.Type != global::Lua.LuaValueType.Nil) tbl[_rawKey] = _rawVal;");
+            sb.AppendLine("            return new global::System.Threading.Tasks.ValueTask<int>(ctx.Return());");
+            sb.AppendLine("        });");
+            sb.AppendLine("        tbl.Metatable = mt;");
+        }
+
+        sb.AppendLine("        return tbl;");
+        sb.AppendLine("    }");
+    }
+
+    private static void EmitHostTypeToBackendTable(StringBuilder sb, TargetModel model)
+    {
+        var agnosticMethods = model.Methods.Where(m => m.IsBackendAgnostic).ToList();
+        var agnosticProps = model.Properties.Where(p => p.IsBackendAgnostic).ToList();
+
+        sb.AppendLine("    public global::System.Object ToBackendTable(global::EraScript.Runtime.Abstractions.IEraLuaBackend backend)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        var tbl = backend.CreateTable();");
+
+        foreach (var m in agnosticMethods)
+        {
+            EmitBackendCallbackRegistration(sb, "tbl", m, isGlobal: false, isHostInstance: !m.IsStatic);
+        }
+
+        if (agnosticProps.Count > 0)
+        {
+            sb.AppendLine("        var _extras = new global::System.Collections.Generic.Dictionary<global::System.Object, global::System.Object?>();");
+            sb.AppendLine("        var mt = backend.CreateTable();");
+            sb.AppendLine("        backend.SetTableField(mt, \"__index\", (global::System.Func<global::System.Object?[], global::System.Threading.CancellationToken, global::System.Threading.Tasks.ValueTask<global::System.Object?>>)((args, _) =>");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (args.Length > 1 && args[1] is string _key)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                switch (_key)");
+            sb.AppendLine("                {");
+            foreach (var p in agnosticProps)
+            {
+                sb.AppendLine($"                    case {SymbolDisplay.FormatLiteral(p.ScriptName, true)}: return new global::System.Threading.Tasks.ValueTask<global::System.Object?>(this.{p.CsName});");
+            }
+
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            if (args.Length > 1 && args[1] is not null && _extras.TryGetValue(args[1]!, out var _extra))");
+            sb.AppendLine("            {");
+            sb.AppendLine("                return new global::System.Threading.Tasks.ValueTask<global::System.Object?>(_extra);");
+            sb.AppendLine("            }");
+            sb.AppendLine("            return new global::System.Threading.Tasks.ValueTask<global::System.Object?>((global::System.Object?)null);");
+            sb.AppendLine("        }));");
+
+            sb.AppendLine("        backend.SetTableField(mt, \"__newindex\", (global::System.Func<global::System.Object?[], global::System.Threading.CancellationToken, global::System.Threading.Tasks.ValueTask<global::System.Object?>>)((args, _) =>");
+            sb.AppendLine("        {");
+            sb.AppendLine("            global::System.Object? _rawKey = args.Length > 1 ? args[1] : null;");
+            sb.AppendLine("            global::System.Object? _rawVal = args.Length > 2 ? args[2] : null;");
+            sb.AppendLine("            if (_rawKey is string _key)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                switch (_key)");
+            sb.AppendLine("                {");
+            foreach (var p in agnosticProps)
+            {
+                if (p.CanWrite)
+                {
+                    string readExpr = BuildBackendValueReadExpr(p.UnderlyingType, "_rawVal");
+                    string assignExpr = p.IsNullable
+                        ? $"(_rawVal is null ? ({p.CsType})default : ({p.CsType}){readExpr})"
+                        : readExpr;
+                    sb.AppendLine($"                    case {SymbolDisplay.FormatLiteral(p.ScriptName, true)}: this.{p.CsName} = {assignExpr}; return new global::System.Threading.Tasks.ValueTask<global::System.Object?>((global::System.Object?)null);");
+                }
+                else
+                {
+                    sb.AppendLine($"                    case {SymbolDisplay.FormatLiteral(p.ScriptName, true)}: return new global::System.Threading.Tasks.ValueTask<global::System.Object?>((global::System.Object?)null);");
+                }
+            }
+
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("            if (_rawKey is not null) _extras[_rawKey] = _rawVal;");
+            sb.AppendLine("            return new global::System.Threading.Tasks.ValueTask<global::System.Object?>((global::System.Object?)null);");
+            sb.AppendLine("        }));");
+            sb.AppendLine("        backend.SetMetatable(tbl, mt);");
         }
 
         sb.AppendLine("        return tbl;");

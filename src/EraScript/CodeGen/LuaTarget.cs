@@ -25,15 +25,21 @@ public enum LuaTarget
 }
 
 /// <summary>
-/// Lua 代码发射选项。
+/// Lua 代码发射选项（支持按需内联输出 EmmyLua / LuaLS 注解）。
 /// </summary>
 public sealed record EraEmitOptions(
     LuaTarget Target = LuaTarget.Lua52,
-    bool EmitLua54ConstAttributes = true)
+    bool EmitLua54ConstAttributes = true,
+    bool EmitLuaAnnotations = false,
+    bool EmitSandboxGuard = false)
 {
     public static readonly EraEmitOptions Default = new();
 
-    public static EraEmitOptions ForTarget(LuaTarget target) => new(Target: target);
+    public static EraEmitOptions ForTarget(
+        LuaTarget target,
+        bool emitLuaAnnotations = false,
+        bool emitSandboxGuard = false) =>
+        new(Target: target, EmitLuaAnnotations: emitLuaAnnotations, EmitSandboxGuard: emitSandboxGuard);
 }
 
 public static class LuaTargetExtensions

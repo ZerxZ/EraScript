@@ -1,0 +1,81 @@
+// example/content/scripts/cafe_logic.ers
+// 咖啡馆营业逻辑：跨文件 import、Jai 特性（#assert / #run / defer / using / for / switch #complete）、
+// 零 await 异步调用 C# [EraModule] 与双向写回 [EraHostType]
+
+import { ShiftPhase, DrinkOrder, OrderTracker, map_order, bonus_for_tier } from "./models.ers"
+
+export const DAILY_TARGET = 3
+#assert(DAILY_TARGET == 3, "每日营业目标杯数必须为 3")
+export const TARGET_BONUS_COINS = #run (DAILY_TARGET * 50)
+
+export function phase_label(phase: ShiftPhase): string {
+    return phase switch #complete {
+        ShiftPhase.Morning   => "早间开店",
+        ShiftPhase.Afternoon => "午后茶歇",
+        ShiftPhase.Evening   => "星夜特调",
+        ShiftPhase.Closing   => "打烊收尾",
+    }
+}
+
+export function score_to_tier(score: int): string {
+    return score switch {
+        >= 90    => "S",
+        70..90   => "A",
+        40..70   => "B",
+        _        => "C",
+    }
+}
+
+export function run_shift_service(barista: Chara, phase: ShiftPhase) {
+    using barista
+    defer camera_zoom(1.0)
+    camera_zoom(1.15)
+
+    const label = phase_label(phase)
+    smile("现在是 {phase} 时段，交给我来为你冲泡吧！", { phase: label })
+
+    const tracker = new OrderTracker(call_name)
+    const menu = ["星光手冲", "焦糖拿铁", "月影冷萃"]
+    let scores: int[] = []
+
+    for (menu) {
+        // 零 await 异步调用 C# CafeApiModule.BrewDrinkAsync
+        const aroma_note = CafeApi.brew_drink(it, 80 + it_index * 5)
+        const base_score = CafeApi.calc_drink_score(75 + it_index * 8, favor / 5, 1.1)
+        const price = 45 + it_index * 15
+        tracker.record_sale(it, price)
+        scores.push(base_score)
+        debug_log(`[Brew #${it_index + 1}] ${aroma_note} => score=${base_score}`)
+    }
+
+    // 逆序遍历计算最高评分
+    let best_score = 0
+    for (< scores) {
+        if (it > best_score) {
+            best_score = it
+        }
+    }
+
+    const tier = score_to_tier(best_score)
+    const base_order = DrinkOrder(barista, tracker.revenue, tier)
+    const named_order = map_order(base_order, c => c.call_name)
+    const final_order = named_order with { price: named_order.price + TARGET_BONUS_COINS }
+    const perks = bonus_for_tier(tier)
+
+    // 实时读写并写回 C# [EraHostType] GuestProfile 实例
+    guest.visits += 1
+    guest.coins += final_order.price
+    const new_rep = guest.earn_reputation(25)
+    favor += 10
+
+    return {
+        phase: label,
+        barista: final_order.item,
+        revenue: final_order.price,
+        best_score,
+        tier,
+        perks,
+        summary: tracker.describe(),
+        guest_reputation: new_rep,
+    }
+}

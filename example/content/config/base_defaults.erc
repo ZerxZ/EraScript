@@ -1,0 +1,13 @@
+// example/content/config/base_defaults.erc
+// 角色公共默认模板（被 characters.erc 通过 include 复用并静态合并）
+
+defaults {
+    stamina: 1000,
+    energy: 1000,
+    traits: ["cheerful"],
+    schedule: {
+        morning: "counter",
+        afternoon: "counter",
+        evening: "terrace",
+    },
+}

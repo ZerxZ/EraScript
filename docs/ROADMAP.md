@@ -31,7 +31,10 @@ flowchart LR
   - **3 大零 Lua 标准库沙箱后端**：`EraScript.Runtime`（`LuaCSharp`，支持脚本零 `await` 异步挂起）、`EraScript.Runtime.NLua`（C Lua 5.4）、`EraScript.Runtime.MoonSharp`（`CoreModules.None`），共享 `IEraLuaBackend` + `EraEngine`；
   - **Roslyn 零反射增量源生成器**（`EraScript.Generators`）：类级 `[EraModule]`/`[EraGlobal]`/`[EraHostType]` 自动转 `snake_case` 与剥离 `Async`；
   - **`EraWorkspace` + `build.ers`** 元编程工作台与 **5 种多格式本地化编解码**（ParaTranz JSON / GNU Gettext `.po` / `.csv` / `.tsv` / Godot `.csv`）及占位符/标签校验（`ERA302`/`ERA303`）；
-  - **40 项 xUnit 测试全绿**，全局 `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>` 0 警告构建。
+  - **三文件独立分层架构（`.erc` / `.erk` / `.ers`）**：`.erc` 角色/静态配置（`ERA217`）、`.erk` 角色口上与路径自动绑定（`ERA218` + `kojo.<chara>` ParaTranz 上下文）、`.ers` 通用脚本与可选严格分离（`ERA219`）；`EraWorkspace` 自动按 `.erc → .ers → .erk` 分层编译并将 `.erc` 的 `trait`/`chara` 同步注入编译器白名单；
+  - **原生 Lua 生态双向融合（零 `.d.ers`）**：原生解析 `.luarc.json`（`LuaRcConfig`）、自动推导 EmmyLua/LuaLS `---@meta` 与纯无注解 `.lua` 模块（`LuaAnnotationLoader`）、按需加载 Lua 标准内置库签名（`LuaStdLibCatalog`），并支持导出标准 `---@meta` Lua、`.luarc.json` 与内联 EmmyLua/LuaLS 注解的 `.lua` 产物（`LuaAnnotationEmitter`）；
+  - **`.ers` 原生 Lua 兼容（合法但不推荐）、`.erc`/`.erk` 领域中日关键字归一化与零业务耦合宿主扩展**：`.ers` 兼容标准 Lua 语法（`local`/`then...end`/`for ... do ... end`/`repeat...until`/`obj:m()`/`..`/`#`/`--` 等），编译 0 Error/0 Warning 且跨三端 VM 运行，但通过非阻塞 `ERA401 (Info)` 提示推荐优先使用 EraScript 现代语法；`.erc`（通用 Era 领域配置块与字段名）与 `.erk` 原生支持中文/日语关键字并最终全部编译归一化为英文主规范键、英文钩子名与合法 ASCII Lua 标识符（通用编程关键字 `defaults`/`include`/`import`/`from`/`enum`/`const`/`true`/`false`/`null` 统一使用英文），特定游戏配置块、钩子特性与文本函数全部通过 `HostTypeCatalog.RegisterConfigKindAliases` / `RegisterHookAttribute` / `RegisterLocalizationFunction` 由下游宿主外部按需注册；
+  - **60 项 xUnit 测试全绿**，全局 `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>` 0 警告构建。
 
 ---
 
@@ -40,21 +43,22 @@ flowchart LR
 **定位**：让 `EraScript` 真正支撑中大型多文件脚本工程与不受信任的社区 Mod 运行。
 
 ### 核心任务
-1. **完整跨文件 `import` / `export` 模块图与类型链接**：
+1. **完整跨文件 `import` / `export` 模块图与类型链接（已实现 ✅）**：
    - 在 `EraWorkspace` 与 `EraCompiler` 中构建模块依赖 DAG（拓扑排序编译）；
-   - 跨文件传递导出符号表（导出函数、泛型 `record`/`class`/`interface`、`enum` 与常量类型）；
-   - 循环依赖静态检测（新增诊断 `ERA220`）与未解析导出项检测（`ERA221`）；
-   - 落地配置模板 `include "..."` 与多级 `defaults { ... }` 静态合并。
+   - 通过 `EraModuleExports` 跨文件传递导出符号表（导出函数、泛型 `record`/`class`/`interface`、`enum` 与常量类型）；
+   - 循环依赖静态检测（`ERA220`）与未解析导出项检测（`ERA221`）；
+   - 落地 `.erc` 配置模板 `include "..."` 与多级 `defaults { ... }` 静态合并。
 2. **多错误恢复（Error Recovery）**：
    - 增强 `EraParser` 在语句块与顶层声明边界的同步恢复，一次编译列出全部语法与语义错误，而不在首个 `ERA100` 处即截断。
-3. **沙箱执行配额与防死循环保护**：
-   - 为 `IEraLuaBackend` / `EraRuntime` / `EraEngine` 引入 `EraSandboxLimits`：单次执行最大超时时间（`CancellationToken` / `ExecutionTimeout`）、最大指令步数（Instruction Budget）、最大递归深度与表条目上限，防止恶意或写错的 Mod `while (true)` 卡死宿主线程。
-4. **Roslyn 源生成器升级（跨后端 + 声明文件生成）**：
-   - 支持为通用 `IEraLuaBackend` / `EraEngine` 生成零反射 `InstallToBackend(IEraLuaBackend)`，不再仅绑定 `LuaCSharp` 的 `LuaState`；
-   - 支持 `[EraHostType]` 双向写回代理（脚本内修改 `profile.level += 1` 直接同步回 C# 实例属性）；
-   - 源生成器可选产出 `sig/*.d.ers` 宿主类型声明文件，方便外部工具与 Mod 开发者查阅签名。
+3. **沙箱执行配额与防死循环保护（已实现 ✅）**：
+   - 为 `EraRuntime` / `EraEngine` 引入 `EraSandboxLimits`（最大步数预算 `MaxSteps` 与单次执行超时 `ExecutionTimeout`）及 `EraSandboxLimitException`，配合编译器插桩在 3 大 VM 后端上安全中止死循环与无限递归并精准还原 `.ers` 文件名与行号；同时封堵 `NLuaBackend` 字符串元表逃逸。
+4. **Roslyn 源生成器升级（跨后端 + 双向写回代理已实现 ✅）**：
+   - 支持同时扫描 `partial class` 与 `partial record`，并按需生成通用 `InstallToBackend(IEraLuaBackend)` / `ToBackendTable(IEraLuaBackend)`，不再强耦合 `LuaCSharp` 的 `LuaState`；
+   - 支持 `[EraHostType]` 双向写回元表代理（脚本内修改 `profile.level += 1` 直接同步回 C# 实例属性，C# 方法改值脚本侧立即可见）；
+   - 源生成器与工作台直接产出标准 EmmyLua / LuaLS `---@meta` Lua 声明文件与 `.luarc.json`（彻底消除专有 `.d.ers`），方便外部工具与 Mod 开发者查阅签名。
 5. **诊断与规范收口**：
-   - 消除 `EraRuntime` 与 `EraRuntimeBootstrap` 之间 `__era_*` 内建辅助函数的双份维护风险（抽公共单源清单与一致性测试）。
+   - 消除 `EraRuntime` 与 `EraRuntimeBootstrap` 之间 `__era_*` 内建辅助函数的双份维护风险（抽公共单源清单与一致性测试）；
+   - 已修复 `ParaTranzExtractor` 仅提取角色对话（不误提 `Str`/`Math` 等宿主模块）并去重重复词条 Key，且 `EraCompiler` 缓存已纳入 `HostTypeCatalog.Version`。
 
 ### 阶段验收标准（DoD）
 - 多文件 Mod 目录（含跨文件泛型 `record` 导入、配置 `include` 与故意制造的循环依赖）可被 `EraWorkspace` 精准解析与报错；
@@ -101,7 +105,7 @@ flowchart LR
    - 直接复用 `EraCompiler` 与 `TypeCheckResult.TypeInfo`（`TopLevelSymbols` / `Functions` / `ExprTypes` / `TypeHints`），零重复实现语义引擎；
    - 实时诊断推送（语法、类型、空安全、`#complete`、`ERA214` 拼写提示、i18n 标签校验）；
    - **Inlay Hints**：直接展示自动推导出的变量、函数返回值与泛型实参类型；
-   - **悬停（Hover）与智能补全（Completion）**：基于 `HostTypeCatalog` 与 `sig/*.d.ers` 自动补全 C# 宿主模块、角色属性、立绘表情白名单、素質 `TraitKey` 与泛型成员；
+   - **悬停（Hover）与智能补全（Completion）**：基于 `HostTypeCatalog`、`.luarc.json` 与 `---@meta` Lua 声明自动补全 C# 宿主模块、Lua 库成员、角色属性、立绘表情白名单、素質 `TraitKey` 与泛型成员；
    - 跳转定义（Go to Definition）、查找引用（Find References）与文档大纲（Document Symbols）。
 3. **AST 驱动格式化器 `EraScript.Formatter`（`ers fmt`）**：
    - 保留注释与 Trivia 的统一代码风格格式化，同时集成进 LSP `textDocument/formatting`。
@@ -143,7 +147,7 @@ flowchart LR
 | 包名 | 目标框架 | 职责 |
 | :--- | :--- | :--- |
 | `EraScript` | `net10.0` | 编译器、AST、类型推导/泛型、Comptime、6 Lua 目标、Workspace、多格式 i18n、`IEraLuaBackend` / `EraEngine` |
-| `EraScript.Generators` | `netstandard2.0` | Roslyn 零反射增量源生成器（模块/全局/宿主类型/双向序列化/`sig/*.d.ers`） |
+| `EraScript.Generators` | `netstandard2.0` | Roslyn 零反射增量源生成器（模块/全局/宿主类型/双向序列化/EmmyLua & LuaLS `---@meta` 对接） |
 | `EraScript.Runtime` | `net10.0` | 纯 C# `LuaCSharp` 默认裸机运行时、`CoreStd`、`Workspace` 模块与协程调度器 |
 | `EraScript.Runtime.NLua` | `net10.0` | 原生 C Lua 5.4 沙箱后端 |
 | `EraScript.Runtime.MoonSharp` | `net10.0` | 纯 C# MoonSharp 裸机沙箱后端 |
@@ -174,6 +178,6 @@ flowchart LR
 
 ## 推荐推进策略
 
-1. **先做 `v0.2` 的 3 项高杠杆底座**：跨文件模块图（`import`/`export`）→ 沙箱超时/步数配额 → `EraScript.Generators` 双向写回与跨后端支持，让下游宿主（如 `EgoPro` M0–M2）立刻能用生产级多文件工程跑起来。
-2. **先初始化 Git 提交基线**：将当前通过 40 项测试的 `v0.1` 打造为第一个干净的基线 commit / tag（`v0.1.0`），后续每个子特性按小 PR / 小提交滚动推进。
+1. **继续完成 `v0.2` 剩余收口项**：`EraParser` 语句级多错误恢复、以及 `EraRuntime` 与 `EraRuntimeBootstrap` 内建原语的单源对齐，同时将测试规模推升至 80+ 项。
+2. **保持清晰 Git 基线**：当前已通过 69 项测试并包含三文件分层、Lua/`.luarc` 互操作与 `v0.2` 核心底座，可随时按特性切分或打基线提交并推送至 `origin/main`。
 3. **测试驱动防回归**：任何新语法或优化都坚持「单测 + 3 大 Lua VM 一致性回归」，确保 `LuaCSharp` / `NLua (5.4)` / `MoonSharp (5.1/5.2)` 行为永远一致。

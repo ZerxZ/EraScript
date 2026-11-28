@@ -3,11 +3,12 @@ using EraScript.Diagnostics;
 namespace EraScript.Ast;
 
 /// <summary>
-/// EraScript 编译单元根节点。
+/// EraScript 编译单元根节点（支持 <c>.erc</c> 角色/配置、<c>.erk</c> 口上、<c>.ers</c> 通用脚本）。
 /// </summary>
 public sealed record EraScriptFile(
     string FilePath,
-    IReadOnlyList<EraDecl> Declarations);
+    IReadOnlyList<EraDecl> Declarations,
+    EraFileKind FileKind = EraFileKind.Script);
 
 /// <summary>
 /// C# 风格特性声明，例如 <c>[Talk(priority: 250, once: true)]</c> 或 <c>[Duel("summon")]</c>。
@@ -178,7 +179,8 @@ public sealed record VarDeclStmt(
     string Name,
     EraTypeRef? Type,
     EraExpr Initializer,
-    SourceSpan Span) : EraStmt(Span);
+    SourceSpan Span,
+    bool IsLuaStyle = false) : EraStmt(Span);
 
 public sealed record DestructureObjectStmt(
     bool IsConst,
@@ -197,12 +199,14 @@ public sealed record IfStmt(
     EraExpr Condition,
     EraStmt ThenBranch,
     EraStmt? ElseBranch,
-    SourceSpan Span) : EraStmt(Span);
+    SourceSpan Span,
+    bool IsLuaStyle = false) : EraStmt(Span);
 
 public sealed record WhileStmt(
     EraExpr Condition,
     BlockStmt Body,
-    SourceSpan Span) : EraStmt(Span);
+    SourceSpan Span,
+    bool IsLuaStyle = false) : EraStmt(Span);
 
 public sealed record ForOfStmt(
     string VarName,
@@ -220,6 +224,28 @@ public sealed record ForRangeStmt(
     bool Inclusive,
     bool Reverse,
     BlockStmt Body,
+    SourceSpan Span) : EraStmt(Span);
+
+/// <summary>Lua 原生数值循环：<c>for i = start, stop[, step] do ... end</c>。</summary>
+public sealed record LuaForNumericStmt(
+    string VarName,
+    EraExpr Start,
+    EraExpr Stop,
+    EraExpr? Step,
+    BlockStmt Body,
+    SourceSpan Span) : EraStmt(Span);
+
+/// <summary>Lua 原生泛型迭代循环：<c>for k, v in pairs(t) do ... end</c>。</summary>
+public sealed record LuaForInStmt(
+    IReadOnlyList<string> VarNames,
+    EraExpr Iterator,
+    BlockStmt Body,
+    SourceSpan Span) : EraStmt(Span);
+
+/// <summary>Lua 原生循环：<c>repeat ... until cond</c>。</summary>
+public sealed record RepeatUntilStmt(
+    BlockStmt Body,
+    EraExpr Condition,
     SourceSpan Span) : EraStmt(Span);
 
 public sealed record DeferStmt(
@@ -327,7 +353,8 @@ public sealed record CallExpr(
     IReadOnlyList<EraCallArg> Arguments,
     bool IsOptional,
     SourceSpan Span,
-    IReadOnlyList<EraTypeRef>? TypeArguments = null) : EraExpr(Span);
+    IReadOnlyList<EraTypeRef>? TypeArguments = null,
+    bool IsColonCall = false) : EraExpr(Span);
 
 public sealed record NewExpr(
     string TypeName,

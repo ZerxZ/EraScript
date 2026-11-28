@@ -46,6 +46,7 @@ public sealed class EraEngine : IDisposable
     private readonly Dictionary<string, object?> _moduleCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<EraEngineHookRecord>> _hooks = new(StringComparer.Ordinal);
     private readonly List<EraEngineConfigRecord> _configs = [];
+    private readonly EraSandboxGuard _sandboxGuard = new();
     private Func<string, string?>? _moduleResolver;
     private Func<EraEngineSayRecord, CancellationToken, ValueTask>? _sayHandler;
     private bool _bootstrapped;
@@ -62,6 +63,16 @@ public sealed class EraEngine : IDisposable
         _compiler = new EraCompiler(catalog ?? HostTypeCatalog.CreateDefault());
         TargetLua = backend.TargetLua;
         InstallHostBridgeFunctions();
+    }
+
+    /// <summary>
+    /// 创建纯独立脚本模式通用引擎（<c>.ers</c> 作为独立带类型 Lua 超集，支持任意 <see cref="IEraLuaBackend"/>）。
+    /// </summary>
+    public static EraEngine CreateStandalone(IEraLuaBackend backend, bool useCoreStd = true, int? rngSeed = null)
+    {
+        var engine = new EraEngine(backend, HostTypeCatalog.CreateStandalone());
+        if (useCoreStd) engine.UseCoreStd(rngSeed);
+        return engine;
     }
 
     /// <summary>
@@ -134,6 +145,15 @@ public sealed class EraEngine : IDisposable
         return this;
     }
 
+    /// <summary>
+    /// 配置沙箱执行配额（最大步数预算与单次执行超时），在全部 Lua VM 后端上防止死循环与无限递归。
+    /// </summary>
+    public EraEngine UseSandboxLimits(EraSandboxLimits limits)
+    {
+        _sandboxGuard.Configure(limits);
+        return this;
+    }
+
     public EraEngine SetGlobal(string name, object? value)
     {
         _backend.SetGlobal(name, value);
@@ -157,15 +177,44 @@ public sealed class EraEngine : IDisposable
         return this;
     }
 
+    public ValueTask<(EraCompileResult CompileResult, object?[] ReturnValues)> LoadConfigAsync(
+        string configSource,
+        string filePath = "<config>.erc",
+        bool throwOnCompileErrors = true,
+        CancellationToken ct = default)
+    {
+        string normalized = Path.GetExtension(filePath).Equals(".erc", StringComparison.OrdinalIgnoreCase)
+            ? filePath
+            : $"{filePath}.erc";
+        return ExecuteAsync(configSource, normalized, throwOnCompileErrors, ct);
+    }
+
+    public ValueTask<(EraCompileResult CompileResult, object?[] ReturnValues)> LoadKojoAsync(
+        string kojoSource,
+        string filePath = "<kojo>.erk",
+        bool throwOnCompileErrors = true,
+        CancellationToken ct = default)
+    {
+        string normalized = Path.GetExtension(filePath).Equals(".erk", StringComparison.OrdinalIgnoreCase)
+            ? filePath
+            : $"{filePath}.erk";
+        return ExecuteAsync(kojoSource, normalized, throwOnCompileErrors, ct);
+    }
+
     public async ValueTask<(EraCompileResult CompileResult, object?[] ReturnValues)> ExecuteAsync(
         string eraSource,
         string filePath = "<eval>.ers",
         bool throwOnCompileErrors = true,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool strictFileSeparation = false)
     {
         await EnsureBootstrappedAsync(ct);
 
-        var compiled = _compiler.Compile(eraSource, filePath, emitOptions: EraEmitOptions.ForTarget(TargetLua));
+        var compiled = _compiler.Compile(
+            eraSource,
+            filePath,
+            emitOptions: EraEmitOptions.ForTarget(TargetLua, emitSandboxGuard: _sandboxGuard.IsEnabled),
+            strictFileSeparation: strictFileSeparation);
         if (!compiled.Success)
         {
             if (throwOnCompileErrors) throw new EraEngineCompilationException(compiled.Diagnostics);
@@ -173,11 +222,20 @@ public sealed class EraEngine : IDisposable
         }
 
         _sourceMaps[filePath] = compiled.SourceMap;
+        _sandboxGuard.BeginExecution(filePath, ct);
 
         try
         {
             var results = await _backend.ExecuteLuaAsync(compiled.LuaCode, filePath, ct);
             return (compiled, results);
+        }
+        catch (EraSandboxLimitException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (_sandboxGuard.LastViolation is { } violation)
+        {
+            throw new EraSandboxLimitException(violation.Kind, violation.SourceFile, violation.SourceLine, violation.StepsExecuted, violation.Message, ex);
         }
         catch (Exception ex) when (_backend.TryExtractRuntimeError(ex) is { } rawMsg)
         {
@@ -220,6 +278,13 @@ public sealed class EraEngine : IDisposable
 
     private void InstallHostBridgeFunctions()
     {
+        _backend.RegisterFunction("__era_tick", WrapSync(args =>
+        {
+            int line = args.Length > 0 && args[0] is not null ? (int)ToDouble(args, 0) : 1;
+            _sandboxGuard.Tick(line);
+            return null;
+        }));
+
         _backend.RegisterFunction("__era_str", WrapSync(args => FormatValue(args.Length > 0 ? args[0] : null)));
 
         _backend.RegisterFunction("__era_str_contains", WrapSync(args =>

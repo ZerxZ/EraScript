@@ -11,10 +11,39 @@ description: >
   compiler internals themselves (`erascript-dev`).
 ---
 
-# EraScript (`.ers`) — Scripting & C# Host Integration
+# EraScript (`.ers` / `.erc` / `.erk`) — Modern EraBasic Language
 
-`EraScript` is an engine-agnostic C# 14 / .NET 10 scripting language that compiles `.ers`
-sources to **zero-Lua-stdlib** Lua across 6 Lua dialects and 3 pluggable sandboxed VM backends.
+`EraScript` is a **Modern EraBasic** language family written in pure C# 14 / .NET 10 that
+compiles three cleanly separated file roles to **zero-Lua-stdlib** Lua across 6 Lua dialects
+and 3 pluggable VM backends:
+
+- **`.ers` (`EraFileKind.Script`) — Standalone Typed Lua Superset**: Replaces legacy `.ERB`
+  system/logic scripts and works completely standalone (like TypeScript for JS) via
+  `EraRuntime.CreateStandalone()` / `HostTypeCatalog.CreateStandalone()` with zero Era globals,
+  gradual type inference, first-class erased generics, Jai features, and `build.ers`
+  metaprogramming. Native Lua syntax (`local`, `then...end`, `for ... do ... end`,
+  `repeat...until`, `obj:m()`, `..`, `#`, `--`) is **valid/legal** for migration compatibility
+  but **discouraged** (`ERA401` Info hint — always prefer idiomatic EraScript syntax). Optional
+  `StrictFileSeparation` enforces `ERA219`.
+- **`.erc` (`EraFileKind.Config`) — Character & Static Config**: Replaces legacy EraBasic
+  `*.csv` files with declarative `chara`, `trait`, `item`, `flag`, `location`, `base_stat`,
+  `command`, `game`, `defaults`, `include`, `enum`, `const`, `#assert` (game-specific config
+  block kinds & optional CJK aliases can be registered externally via
+  `HostTypeCatalog.RegisterConfigKind` / `RegisterConfigKindAliases`). Domain config blocks &
+  field keys support Chinese and Japanese keywords (halfwidth ASCII punctuation required;
+  fullwidth punctuation reports lexer error `ERA002`), **always
+  compiling to canonical English kinds and field keys** (programming keywords like `defaults`,
+  `include`, `import`, `from`, `enum`, `const`, `true`, `false`, `null` stay English-only).
+  Top-level runtime functions/statements are rejected at compile time (`ERA217`).
+- **`.erk` (`EraFileKind.Kojo`) — Modern EraBasic Text-First Kojo**: Replaces legacy
+  `PRINTFORMW`/`PRINTBUTTON`/`INPUT` boilerplate with sigil-free ALL-CAPS English keyword
+  syntax: `//` comments, `[TALK]`/`[EVENT]` + `KOJO name`, plain narration lines,
+  `speaker(expr): text` & `(expr): text`, `IF`/`ELSEIF`/`ELSE` blocks, `CHOICE` / `? ["id"] label [WHEN:/LOCK:/REASON:]`
+  choices, `DO stmt` / `DO { ... }` EraScript actions, and `RETURN` (dialogue text supports any
+  language). Compiles to canonical hook names (`Talk`/`Event`/`Command` or host-registered hooks
+  via `HostTypeCatalog.RegisterHookAttribute`), with full `ERA206`/`ERA207`/`ERA218` checking and
+  automatic `kojo.<chara_key>.*` localization extraction.
+
 Type annotations are **always optional** (gradual inference + first-class erased generics),
 so scripts get dynamic ergonomics with static type hints and diagnostics.
 

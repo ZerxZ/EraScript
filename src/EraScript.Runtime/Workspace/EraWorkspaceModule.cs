@@ -62,6 +62,37 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
         GetWorkspace(wsId).Options.TreatWarningsAsErrors = treatWarningsAsErrors;
     }
 
+    public void SetStrictRoles(int wsId, bool strictFileSeparation)
+    {
+        GetWorkspace(wsId).Options.StrictFileSeparation = strictFileSeparation;
+    }
+
+    public void UseLuarc(int wsId, string luaRcPath = ".luarc.json") =>
+        GetWorkspace(wsId).UseLuaRc(luaRcPath);
+
+    public void AddLuaLib(int wsId, string pathOrDir) =>
+        GetWorkspace(wsId).AddLuaLibrary(pathOrDir);
+
+    public void UseLuaStdlib(int wsId, string luaTarget = "lua54")
+    {
+        if (!LuaTargetExtensions.TryParse(luaTarget, out var parsed))
+        {
+            throw new ArgumentException($"不支持的 Lua 标准目标 '{luaTarget}'。", nameof(luaTarget));
+        }
+
+        GetWorkspace(wsId).UseLuaStdLib(parsed);
+    }
+
+    public void EmitAnnotations(int wsId, bool enabled = true) =>
+        GetWorkspace(wsId).Options.EmitLuaAnnotations = enabled;
+
+    public void EmitMeta(int wsId, bool emitMetaLua = true, bool emitLuaRc = true)
+    {
+        var opts = GetWorkspace(wsId).Options;
+        opts.EmitMetaLuaFile = emitMetaLua;
+        opts.EmitLuaRcJson = emitLuaRc;
+    }
+
     public void SetTarget(int wsId, string luaTarget)
     {
         if (!LuaTargetExtensions.TryParse(luaTarget, out var parsed))
@@ -74,8 +105,14 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
 
     public void AddBuildFile(int wsId, string filePath) => GetWorkspace(wsId).AddBuildFile(filePath);
 
-    public void AddBuildDir(int wsId, string dirPath, string pattern = "*.ers") =>
+    public void AddBuildDir(int wsId, string dirPath, string pattern = "*") =>
         GetWorkspace(wsId).AddBuildDirectory(dirPath, pattern);
+
+    public void AddConfigDir(int wsId, string dirPath) => GetWorkspace(wsId).AddConfigDirectory(dirPath);
+
+    public void AddScriptDir(int wsId, string dirPath) => GetWorkspace(wsId).AddScriptDirectory(dirPath);
+
+    public void AddKojoDir(int wsId, string dirPath) => GetWorkspace(wsId).AddKojoDirectory(dirPath);
 
     public void AddBuildString(int wsId, string virtualPath, string source) =>
         GetWorkspace(wsId).AddBuildString(virtualPath, source);
@@ -92,6 +129,7 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
             };
 
             if (msg.FilePath is not null) tbl["file"] = msg.FilePath;
+            if (msg.FileKind is { } fk) tbl["file_kind"] = fk.ToString();
             if (msg.Phase is not null) tbl["phase"] = msg.Phase;
             if (msg.LuaCode is not null) tbl["lua_code"] = msg.LuaCode;
             if (msg.Diagnostic is not null)
@@ -126,12 +164,18 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
 
         int errors = result.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
         int warnings = result.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Warning);
+        int configCount = result.Units.Count(u => u.FileKind == Ast.EraFileKind.Config);
+        int kojoCount = result.Units.Count(u => u.FileKind == Ast.EraFileKind.Kojo);
+        int scriptCount = result.Units.Count(u => u.FileKind == Ast.EraFileKind.Script);
 
         var report = new LuaTable
         {
             ["workspace"] = result.WorkspaceName,
             ["success"] = result.Success,
             ["file_count"] = result.Units.Count,
+            ["config_count"] = configCount,
+            ["kojo_count"] = kojoCount,
+            ["script_count"] = scriptCount,
             ["error_count"] = errors,
             ["warning_count"] = warnings,
             ["paratranz_count"] = result.ParaTranzEntries.Count,
@@ -148,6 +192,9 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
 
             report["localization_paths"] = locTable;
         }
+
+        if (result.EmittedMetaLuaPath is not null) report["meta_lua_path"] = result.EmittedMetaLuaPath;
+        if (result.EmittedLuaRcPath is not null) report["luarc_path"] = result.EmittedLuaRcPath;
 
         return report;
     }

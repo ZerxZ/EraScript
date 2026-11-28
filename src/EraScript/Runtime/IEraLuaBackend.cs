@@ -45,6 +45,9 @@ public interface IEraLuaBackend : IDisposable
     /// <summary>读取指定表的字段值。</summary>
     object? GetTableField(object table, object key);
 
+    /// <summary>为指定表绑定或清除元表（供类实例与零反射宿主代理属性双向读写使用）。</summary>
+    void SetMetatable(object table, object? metatable);
+
     /// <summary>按 1-based 数组语义读取表的连续元素列表。</summary>
     IReadOnlyList<object?> ReadArray(object table);
 

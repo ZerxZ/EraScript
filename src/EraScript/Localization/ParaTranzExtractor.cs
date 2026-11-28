@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using EraScript.Ast;
 using EraScript.Diagnostics;
+using EraScript.Semantics;
 
 namespace EraScript.Localization;
 
@@ -19,8 +20,9 @@ public sealed record ParaTranzEntry(
     [property: JsonPropertyName("stage")] int Stage = 0);
 
 /// <summary>
-/// 直接遍历 EraScript AST，100% 精准提取配置文本与台词为 ParaTranz JSON，
-/// 并自动校验命名占位符 <c>{name}</c> 与句内节奏标签 <c>[-]/[&gt;]/[shake]</c> 的完整性。
+/// 直接遍历 EraScript AST（结合可选语义类型信息），100% 精准提取配置文本与角色台词为 ParaTranz JSON，
+/// 避免把普通宿主模块调用（如 <c>Str.upper("...")</c>）误提为台词，
+/// 并自动去重冲突 Key、校验命名占位符 <c>{name}</c> 与句内节奏标签 <c>[-]/[&gt;]/[shake]</c> 的完整性。
 /// </summary>
 public static class ParaTranzExtractor
 {
@@ -35,11 +37,48 @@ public static class ParaTranzExtractor
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    public static (IReadOnlyList<ParaTranzEntry> Entries, IReadOnlyList<EraDiagnostic> Diagnostics) Extract(EraScriptFile file)
+    private sealed class ExtractContext(
+        EraFileKind fileKind,
+        string? kojoChara,
+        TypeCheckResult? typeInfo,
+        HostTypeCatalog? catalog)
     {
-        var entries = new List<ParaTranzEntry>();
-        var diagnostics = new List<EraDiagnostic>();
+        public EraFileKind FileKind { get; } = fileKind;
+        public string? KojoChara { get; } = kojoChara;
+        public TypeCheckResult? TypeInfo { get; } = typeInfo;
+        public HostTypeCatalog? Catalog { get; } = catalog;
+        public List<ParaTranzEntry> Entries { get; } = [];
+        public List<EraDiagnostic> Diagnostics { get; } = [];
+        public Dictionary<string, int> KeyCounts { get; } = new(StringComparer.Ordinal);
+
+        public bool IsLocalizableGlobalFunction(string name) =>
+            Catalog is not null
+                ? Catalog.LocalizationFunctions.Contains(name)
+                : name is "nar" or "toast";
+
+        public string MakeUniqueKey(string baseKey)
+        {
+            if (!KeyCounts.TryGetValue(baseKey, out int count))
+            {
+                KeyCounts[baseKey] = 1;
+                return baseKey;
+            }
+
+            count++;
+            KeyCounts[baseKey] = count;
+            return $"{baseKey}_{count}";
+        }
+    }
+
+    public static (IReadOnlyList<ParaTranzEntry> Entries, IReadOnlyList<EraDiagnostic> Diagnostics) Extract(
+        EraScriptFile file,
+        TypeCheckResult? typeInfo = null,
+        HostTypeCatalog? catalog = null)
+    {
         string fileStem = Path.GetFileNameWithoutExtension(file.FilePath);
+        string? kojoChara = EraFileKindExtensions.InferKojoCharacterKey(file.FilePath);
+        string dialoguePrefix = kojoChara is not null ? $"kojo.{kojoChara}.{fileStem}" : fileStem;
+        var ctx = new ExtractContext(file.FileKind, kojoChara, typeInfo, catalog);
 
         foreach (var decl in file.Declarations)
         {
@@ -52,35 +91,35 @@ public static class ParaTranzExtractor
                     {
                         if (LocalizableConfigFields.Contains(entry.Key) && entry.Value is StringLiteralExpr str)
                         {
-                            string ptKey = $"{cfg.Kind}.{keyBase}.{entry.Key}";
-                            entries.Add(new ParaTranzEntry(
+                            string ptKey = ctx.MakeUniqueKey($"{cfg.Kind}.{keyBase}.{entry.Key}");
+                            ctx.Entries.Add(new ParaTranzEntry(
                                 ptKey,
                                 str.Value,
                                 "",
                                 $"{cfg.Kind}: {keyBase} | field: {entry.Key} | file: {str.Span.FilePath}:{str.Span.Line}"));
-                            ValidateTagsAndPlaceholders(str.Value, str.Span, diagnostics);
+                            ValidateTagsAndPlaceholders(str.Value, str.Span, ctx.Diagnostics);
                         }
                     }
 
                     foreach (var m in cfg.Methods)
                     {
-                        WalkBlock(m.Body, fileStem, $"{keyBase}.{m.Name}", null, entries, diagnostics);
+                        WalkBlock(m.Body, dialoguePrefix, $"{keyBase}.{m.Name}", null, ctx);
                     }
 
                     break;
                 }
 
                 case FunctionDecl fn:
-                    WalkBlock(fn.Body, fileStem, fn.Name, null, entries, diagnostics);
+                    WalkBlock(fn.Body, dialoguePrefix, fn.Name, null, ctx);
                     break;
 
                 case TopLevelStmtDecl top:
-                    WalkStmt(top.Statement, fileStem, "top", null, entries, diagnostics);
+                    WalkStmt(top.Statement, dialoguePrefix, "top", null, ctx);
                     break;
             }
         }
 
-        return (entries, diagnostics);
+        return (ctx.Entries, ctx.Diagnostics);
     }
 
     public static string ToJson(IReadOnlyList<ParaTranzEntry> entries) =>
@@ -91,11 +130,10 @@ public static class ParaTranzExtractor
 
     private static void WalkBlock(
         BlockStmt block,
-        string fileStem,
+        string keyPrefix,
         string funcName,
         string? usingSpeaker,
-        List<ParaTranzEntry> entries,
-        List<EraDiagnostic> diagnostics)
+        ExtractContext ctx)
     {
         string? activeSpeaker = usingSpeaker;
         foreach (var stmt in block.Statements)
@@ -106,81 +144,90 @@ public static class ParaTranzExtractor
                 continue;
             }
 
-            WalkStmt(stmt, fileStem, funcName, activeSpeaker, entries, diagnostics);
+            WalkStmt(stmt, keyPrefix, funcName, activeSpeaker, ctx);
         }
     }
 
     private static void WalkStmt(
         EraStmt stmt,
-        string fileStem,
+        string keyPrefix,
         string funcName,
         string? usingSpeaker,
-        List<ParaTranzEntry> entries,
-        List<EraDiagnostic> diagnostics)
+        ExtractContext ctx)
     {
         switch (stmt)
         {
             case BlockStmt blk:
-                WalkBlock(blk, fileStem, funcName, usingSpeaker, entries, diagnostics);
+                WalkBlock(blk, keyPrefix, funcName, usingSpeaker, ctx);
                 break;
             case IfStmt i:
-                WalkStmt(i.ThenBranch, fileStem, funcName, usingSpeaker, entries, diagnostics);
-                if (i.ElseBranch is not null) WalkStmt(i.ElseBranch, fileStem, funcName, usingSpeaker, entries, diagnostics);
+                WalkStmt(i.ThenBranch, keyPrefix, funcName, usingSpeaker, ctx);
+                if (i.ElseBranch is not null) WalkStmt(i.ElseBranch, keyPrefix, funcName, usingSpeaker, ctx);
                 break;
             case WhileStmt w:
-                WalkBlock(w.Body, fileStem, funcName, usingSpeaker, entries, diagnostics);
+                WalkBlock(w.Body, keyPrefix, funcName, usingSpeaker, ctx);
                 break;
             case ForOfStmt f:
-                WalkBlock(f.Body, fileStem, funcName, usingSpeaker, entries, diagnostics);
+                WalkBlock(f.Body, keyPrefix, funcName, usingSpeaker, ctx);
                 break;
             case ForRangeStmt fr:
-                WalkBlock(fr.Body, fileStem, funcName, usingSpeaker, entries, diagnostics);
+                WalkBlock(fr.Body, keyPrefix, funcName, usingSpeaker, ctx);
+                break;
+            case LuaForNumericStmt lfn:
+                WalkBlock(lfn.Body, keyPrefix, funcName, usingSpeaker, ctx);
+                break;
+            case LuaForInStmt lfi:
+                WalkBlock(lfi.Body, keyPrefix, funcName, usingSpeaker, ctx);
+                break;
+            case RepeatUntilStmt rep:
+                WalkBlock(rep.Body, keyPrefix, funcName, usingSpeaker, ctx);
                 break;
             case DeferStmt d:
-                WalkStmt(d.Body, fileStem, funcName, usingSpeaker, entries, diagnostics);
+                WalkStmt(d.Body, keyPrefix, funcName, usingSpeaker, ctx);
                 break;
             case SwitchStmt sw:
                 foreach (var c in sw.Cases)
                 {
-                    foreach (var cs in c.Statements) WalkStmt(cs, fileStem, funcName, usingSpeaker, entries, diagnostics);
+                    foreach (var cs in c.Statements) WalkStmt(cs, keyPrefix, funcName, usingSpeaker, ctx);
                 }
 
                 break;
             case VarDeclStmt v:
-                WalkExpr(v.Initializer, fileStem, funcName, usingSpeaker, entries, diagnostics);
+                WalkExpr(v.Initializer, keyPrefix, funcName, usingSpeaker, ctx);
                 break;
             case ExprStmt e:
-                WalkExpr(e.Expression, fileStem, funcName, usingSpeaker, entries, diagnostics);
+                WalkExpr(e.Expression, keyPrefix, funcName, usingSpeaker, ctx);
                 break;
         }
     }
 
     private static void WalkExpr(
         EraExpr expr,
-        string fileStem,
+        string keyPrefix,
         string funcName,
         string? usingSpeaker,
-        List<ParaTranzEntry> entries,
-        List<EraDiagnostic> diagnostics)
+        ExtractContext ctx)
     {
         if (expr is CallExpr call)
         {
-            // 1. 角色表情直呼：dmg.smile("...") 或 using dmg; smile("...")
+            // 1. 角色表情直呼：dmg.smile("...")
             if (call.Callee is MemberExpr { Target: IdentExpr speaker } mem &&
                 call.Arguments.Count > 0 &&
-                call.Arguments[0].Value is StringLiteralExpr line)
+                call.Arguments[0].Value is StringLiteralExpr line &&
+                IsCharacterSpeakerTarget(mem.Target, ctx))
             {
-                AddDialogueEntry(fileStem, funcName, speaker.Name, mem.MemberName, line, entries, diagnostics);
+                string resolvedSpeaker = speaker.Name == "self" && ctx.KojoChara is not null ? ctx.KojoChara : speaker.Name;
+                AddDialogueEntry(keyPrefix, funcName, resolvedSpeaker, mem.MemberName, line, ctx);
                 return;
             }
 
-            // 2. 全局演出调用：nar / duel_cutin / toast
-            if (call.Callee is IdentExpr { Name: "nar" or "duel_cutin" or "toast" } fnId)
+            // 2. 全局演出调用（默认 nar / toast，以及宿主外部注册的本地化文本函数）
+            if (call.Callee is IdentExpr fnId && ctx.IsLocalizableGlobalFunction(fnId.Name))
             {
                 var strArg = call.Arguments.Select(a => a.Value).OfType<StringLiteralExpr>().FirstOrDefault();
                 if (strArg is not null)
                 {
-                    AddDialogueEntry(fileStem, funcName, fnId.Name, "default", strArg, entries, diagnostics);
+                    AddDialogueEntry(keyPrefix, funcName, fnId.Name, "default", strArg, ctx);
                 }
 
                 return;
@@ -199,7 +246,7 @@ public static class ParaTranzExtractor
                         {
                             if (kv.Key is "label" or "reason" && kv.Value is StringLiteralExpr choiceText)
                             {
-                                AddDialogueEntry(fileStem, funcName, "choice", kv.Key, choiceText, entries, diagnostics);
+                                AddDialogueEntry(keyPrefix, funcName, "choice", kv.Key, choiceText, ctx);
                             }
                         }
                     }
@@ -212,50 +259,77 @@ public static class ParaTranzExtractor
             if (call.Callee is IdentExpr exprIdent &&
                 usingSpeaker is not null &&
                 call.Arguments.Count > 0 &&
-                call.Arguments[0].Value is StringLiteralExpr usingLine)
+                call.Arguments[0].Value is StringLiteralExpr usingLine &&
+                IsUsingCharacterExpression(exprIdent, ctx))
             {
-                AddDialogueEntry(fileStem, funcName, usingSpeaker, exprIdent.Name, usingLine, entries, diagnostics);
+                string resolvedSpeaker = usingSpeaker == "self" && ctx.KojoChara is not null ? ctx.KojoChara : usingSpeaker;
+                AddDialogueEntry(keyPrefix, funcName, resolvedSpeaker, exprIdent.Name, usingLine, ctx);
             }
         }
     }
 
+    private static bool IsCharacterSpeakerTarget(EraExpr target, ExtractContext ctx)
+    {
+        if (ctx.TypeInfo is null) return true;
+        if (!ctx.TypeInfo.ExprTypes.TryGetValue(target, out var rawType)) return ctx.FileKind == EraFileKind.Kojo;
+
+        var unwrapped = rawType.UnwrapNullable();
+        if (unwrapped is HostObjectType hostObj) return hostObj.IsCharacter;
+        if (unwrapped == EraType.Any) return ctx.FileKind == EraFileKind.Kojo;
+        return false;
+    }
+
+    private static bool IsUsingCharacterExpression(IdentExpr exprIdent, ExtractContext ctx)
+    {
+        if (ctx.TypeInfo is null) return true;
+        return ctx.TypeInfo.UsingBindings.TryGetValue(exprIdent, out var binding) && binding.IsCharacterExpression;
+    }
+
     private static void AddDialogueEntry(
-        string fileStem,
+        string keyPrefix,
         string funcName,
         string speaker,
         string exprName,
         StringLiteralExpr literal,
-        List<ParaTranzEntry> entries,
-        List<EraDiagnostic> diagnostics)
+        ExtractContext ctx)
     {
         string hash = ShortHash($"{speaker}:{exprName}:{literal.Value}");
-        string key = $"{fileStem}.{funcName}.{hash}";
-        string context = $"speaker: {speaker} | expr: {exprName} | func: {funcName} | file: {literal.Span.FilePath}:{literal.Span.Line}";
-        entries.Add(new ParaTranzEntry(key, literal.Value, "", context));
-        ValidateTagsAndPlaceholders(literal.Value, literal.Span, diagnostics);
+        string key = ctx.MakeUniqueKey($"{keyPrefix}.{funcName}.{hash}");
+        string kojoTag = ctx.KojoChara is not null ? $"kojo: {ctx.KojoChara} | " : "";
+        string context = $"{kojoTag}speaker: {speaker} | expr: {exprName} | func: {funcName} | file: {literal.Span.FilePath}:{literal.Span.Line}";
+        ctx.Entries.Add(new ParaTranzEntry(key, literal.Value, "", context));
+        ValidateTagsAndPlaceholders(literal.Value, literal.Span, ctx.Diagnostics);
     }
 
     private static void ValidateTagsAndPlaceholders(string text, SourceSpan span, List<EraDiagnostic> diagnostics)
     {
         int braceDepth = 0;
         int bracketDepth = 0;
+        bool braceUnderflow = false;
+        bool bracketUnderflow = false;
 
         foreach (char c in text)
         {
             if (c == '{') braceDepth++;
-            else if (c == '}') braceDepth--;
+            else if (c == '}')
+            {
+                braceDepth--;
+                if (braceDepth < 0) braceUnderflow = true;
+            }
             else if (c == '[') bracketDepth++;
-            else if (c == ']') bracketDepth--;
-
-            if (braceDepth < 0 || bracketDepth < 0) break;
+            else if (c == ']')
+            {
+                bracketDepth--;
+                if (bracketDepth < 0) bracketUnderflow = true;
+            }
         }
 
-        if (braceDepth != 0)
+        if (braceUnderflow || braceDepth != 0)
         {
             diagnostics.Add(new EraDiagnostic("ERA302", DiagnosticSeverity.Warning, "文本中的命名占位符 '{...}' 括号不匹配。", span));
         }
 
-        if (bracketDepth != 0)
+        if (bracketUnderflow || bracketDepth != 0)
         {
             diagnostics.Add(new EraDiagnostic("ERA303", DiagnosticSeverity.Warning, "文本中的句内演出标签 '[...]' 方括号不匹配。", span));
         }

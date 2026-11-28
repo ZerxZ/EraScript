@@ -1,4 +1,5 @@
 using EraScript.CodeGen;
+using EraScript.Diagnostics;
 using EraScript.Runtime;
 using EraScript.Runtime.Abstractions;
 using EraScript.Runtime.MoonSharp;
@@ -76,12 +77,24 @@ public sealed class MultiBackendAndLuaTargetTests
         using var backend = backendFactory();
         using var engine = new EraEngine(backend);
 
-        // 1. 验证裸机沙箱隔离：任何后端都彻底屏蔽 Lua 内置库（os/io/debug/string/table/math/package 全为 nil）
+        // 1. 验证裸机沙箱隔离：任何后端都彻底屏蔽 Lua 内置库（os/io/debug/string/table/math/package 全为 nil），
+        // 且无法通过字符串元表 getmetatable("") / (""):upper() 绕过沙箱拿回原生 string 库！
         var (_, sandboxRes) = await engine.ExecuteAsync("""
             const leaked = [os, io, debug, string, table, math, package]
-            return leaked.every(x => x is null)
+            const allNil = leaked.every(x => x is null)
+            const strMt = getmetatable("")
+            return allNil && (strMt is null)
             """, "sandbox.ers");
-        Assert.True((bool)sandboxRes[0]!, $"[{label}] 沙箱应屏蔽全部 Lua 内置库");
+        Assert.True((bool)sandboxRes[0]!, $"[{label}] 沙箱应屏蔽全部 Lua 内置库及字符串元表逃逸");
+
+        // NLua 原生 Lua 5.4 中也要确认字符串元表已清空：getmetatable('') 为 nil，且 ('abc').upper 直接报不可索引而非返回 string.upper
+        if (backend is NLuaBackend nluaBackend)
+        {
+            var rawCheck = await nluaBackend.ExecuteLuaAsync("return getmetatable('')", "nlua_mt_check.lua");
+            Assert.Null(rawCheck[0]);
+            await Assert.ThrowsAnyAsync<Exception>(async () =>
+                await nluaBackend.ExecuteLuaAsync("return ('abc').upper", "nlua_str_idx_check.lua"));
+        }
 
         // 2. 启用纯 C# Opt-In CoreStd + 角色对象，跑完整现代 EraScript + Jai 综合测试！
         engine.UseCoreStd(rngSeed: 42);
@@ -210,5 +223,161 @@ public sealed class MultiBackendAndLuaTargetTests
         string emitted = res[0].Read<string>();
         Assert.Contains("continue", emitted);
         Assert.Contains("x += it", emitted);
+    }
+
+    [Theory]
+    [MemberData(nameof(AllBackends))]
+    public async Task SandboxLimits_AbortsInfiniteLoopsAndRecursion_WithExactSourceLine_AcrossAllBackends(
+        string label,
+        Func<IEraLuaBackend> backendFactory)
+    {
+        using var backend = backendFactory();
+        using var engine = new EraEngine(backend)
+            .UseCoreStd()
+            .UseSandboxLimits(new EraSandboxLimits(MaxSteps: 200, ExecutionTimeout: TimeSpan.FromSeconds(2)));
+
+        // 1. 无限 while 循环必须被安全中止并还原出 .ers 精确行号
+        string infiniteLoop = """
+            let i = 0
+            while (true) {
+                i += 1
+            }
+            """;
+
+        var loopEx = await Assert.ThrowsAsync<EraSandboxLimitException>(async () =>
+            await engine.ExecuteAsync(infiniteLoop, "evil_loop.ers"));
+        Assert.Equal(EraSandboxViolationKind.InstructionLimitExceeded, loopEx.Kind);
+        Assert.Equal("evil_loop.ers", loopEx.SourceFile);
+        Assert.True(loopEx.SourceLine >= 2, $"[{label}] 期望还原出循环行号 >= 2，实际 {loopEx.SourceLine}");
+
+        // 2. 无限递归同样在栈溢出前被步数配额安全拦截
+        string infiniteRec = """
+            function boom(n: int): int {
+                return boom(n + 1)
+            }
+            return boom(0)
+            """;
+
+        var recEx = await Assert.ThrowsAsync<EraSandboxLimitException>(async () =>
+            await engine.ExecuteAsync(infiniteRec, "evil_rec.ers"));
+        Assert.Equal(EraSandboxViolationKind.InstructionLimitExceeded, recEx.Kind);
+        Assert.Equal("evil_rec.ers", recEx.SourceFile);
+        Assert.Equal(1, recEx.SourceLine);
+
+        // 3. 拦截之后同一个引擎实例依然健康，可以正常执行合法脚本！
+        var (_, okRes) = await engine.ExecuteAsync("let s = 0; for (1..=5) { s += it } return s", "healthy.ers");
+        Assert.Equal(15.0, okRes[0]);
+    }
+
+    [Fact]
+    public async Task EraRuntime_SandboxLimits_EnforcesMaxStepsAndExecutionTimeout()
+    {
+        using var rt = new EraRuntime()
+            .UseCoreStd()
+            .UseSandboxLimits(new EraSandboxLimits(MaxSteps: 100));
+
+        var stepEx = await Assert.ThrowsAsync<EraSandboxLimitException>(async () =>
+            await rt.ExecuteAsync("""
+                let x = 0
+                while (true) {
+                    x += 1
+                }
+                """, "rt_loop.ers"));
+        Assert.Equal(EraSandboxViolationKind.InstructionLimitExceeded, stepEx.Kind);
+        Assert.Equal("rt_loop.ers", stepEx.SourceFile);
+
+        // 测试基于真实墙钟时间的 ExecutionTimeout
+        rt.UseSandboxLimits(new EraSandboxLimits(ExecutionTimeout: TimeSpan.FromMilliseconds(25)));
+        var timeoutEx = await Assert.ThrowsAsync<EraSandboxLimitException>(async () =>
+            await rt.ExecuteAsync("""
+                let x = 0
+                while (true) {
+                    x += 1
+                }
+                """, "rt_timeout.ers"));
+        Assert.Equal(EraSandboxViolationKind.ExecutionTimeoutExceeded, timeoutEx.Kind);
+        Assert.Equal("rt_timeout.ers", timeoutEx.SourceFile);
+    }
+
+    [Theory]
+    [MemberData(nameof(AllBackends))]
+    public async Task ObjectShorthand_WithUsingAndWithCopy_WorksIdenticallyAcrossAllBackends(
+        string label,
+        Func<IEraLuaBackend> backendFactory)
+    {
+        using var backend = backendFactory();
+        using var engine = new EraEngine(backend).UseCoreStd();
+        engine.SetCharacter("aria", backend.CreateTable(new Dictionary<string, object?>
+        {
+            ["name"] = "艾莉娅",
+            ["call_name"] = "艾莉娅",
+            ["favor"] = 70.0,
+        }));
+
+        string script = """
+            record Order(item: string, price: int, tier: string)
+
+            function summarize(barista: Chara) {
+                using barista
+                const phase_name = "星夜特调"
+                const best_score = 98
+                const tier = "S"
+                const perks = ["星尘滤挂包", "双倍声望印章"]
+                const base = Order("手冲", 120, "A")
+                const patch = { price: 330 }
+                const final_order = base with { ...patch, tier }
+
+                return {
+                    phase: phase_name,
+                    call_name,
+                    favor,
+                    best_score,
+                    tier,
+                    perks,
+                    revenue: final_order.price,
+                    final_tier: final_order.tier,
+                }
+            }
+
+            const report = summarize(aria)
+            return {
+                phase: report.phase,
+                call_name: report.call_name,
+                favor: report.favor,
+                best_score: report.best_score,
+                tier: report.tier,
+                perk_count: report.perks.length,
+                revenue: report.revenue,
+                final_tier: report.final_tier,
+            }
+            """;
+
+        var (compiled, res) = await engine.ExecuteAsync(script, "shorthand_runtime.ers");
+        Assert.True(compiled.Success, $"[{label}] 编译失败: {string.Join("; ", compiled.Diagnostics)}");
+        Assert.DoesNotContain(compiled.Diagnostics, d => d.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning);
+
+        var map = backend.ReadDictionary(res[0]!);
+        Assert.Equal("星夜特调", map["phase"]);
+        Assert.Equal("艾莉娅", map["call_name"]);
+        Assert.Equal(70.0, map["favor"]);
+        Assert.Equal(98.0, map["best_score"]);
+        Assert.Equal("S", map["tier"]);
+        Assert.Equal(2.0, map["perk_count"]);
+        Assert.Equal(330.0, map["revenue"]);
+        Assert.Equal("S", map["final_tier"]);
+
+        // 静态推导同样保留简写属性形状，拼写错误触发 ERA214 警告
+        var typoCheck = engine.Compiler.Compile("""
+            const best_score = 98
+            const tier = "S"
+            const report = { best_score, tier }
+            const bad = report.best_scor
+            """, "shorthand_typo.ers");
+        Assert.True(typoCheck.Success);
+        Assert.Contains(typoCheck.Diagnostics, d =>
+            d.Code == "ERA214" &&
+            d.Severity == DiagnosticSeverity.Warning &&
+            d.Message.Contains("best_scor") &&
+            d.Message.Contains("best_score"));
     }
 }

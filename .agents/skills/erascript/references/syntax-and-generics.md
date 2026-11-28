@@ -85,8 +85,9 @@ All generic parameters are checked at compile time and completely erased in Lua 
   - `switch #complete (e) { case E.A: ... #through; case E.B: ... }` (no implicit fallthrough; `#through` outside `switch` emits `ERA213`).
   - Patterns: literal, `a | b`, ranges `0..50` / `80..=100`, relational `>= 500`, property `{ player_won: true, turns: <= 3 }`, `when` guards, `_` wildcard.
 
-## 5. Declarative Config Blocks & `[Attribute]` Hooks
+## 5. Declarative Config Blocks (`.erc`) & Modern EraBasic Text-First Kojo (`.erk`)
 
+### `.erc` — Character & Static Config (`EraFileKind.Config`)
 ```ers
 defaults { category: "relationship" }
 
@@ -96,10 +97,37 @@ trait lover {
     order: 20
     requires: ["affection"]
 }
-
-[Talk(priority: 250, once: true)]
-function first_meet(dmg: Chara) {
-    dmg.smile("早安，{player}！")
-}
 ```
-Supported config block kinds include `chara`, `trait`, `item`, `flag`, `location`, `base_stat`, `card_pack`, `duel_ruleset`, `game`, and `defaults`. Context keywords (`item`, `flag`, `location`, etc.) remain usable as normal variable/parameter identifiers inside code.
+Supported built-in config block kinds include `chara`, `trait`, `item`, `flag`, `location`, `base_stat`, `command`, `game`, and `defaults`. Game-specific config block kinds (e.g., `card_pack`, `duel_ruleset`) can be registered externally by the host via `HostTypeCatalog.RegisterConfigKind(...)`. Context keywords (`item`, `flag`, `location`, and any registered custom config kind) remain usable as normal variable/parameter identifiers inside `.ers` code.
+
+### `.erk` — Modern EraBasic Text-First Kojo (`EraFileKind.Kojo`)
+```erk
+// Original Modern EraBasic text-first kojo (sigil-free ALL-CAPS keywords; replaces PRINTFORMW / PRINTBUTTON / INPUT)
+[TALK(PRIORITY: 250, ONCE: true)]
+KOJO first_meet
+    DO trans("fade", { time: 1.5, bg: "night_street" })
+    DO bgm("night_theme")
+
+    夜色降临，街道外下起了细雨。
+    alice(surprised): 咦？[-]你这么晚还在这里吗？
+    rival(smirk)：哼，[shake]别浪费时间了。
+    (smile): 一起加油吧，{player}！
+
+    IF alice.traits.lover
+        (blush): 有你在真好！
+
+    CHOICE "solo" 独自迎战
+        DO world.dp += 100
+    CHOICE "coop" 和搭档配合 [LOCK: alice.favor < 50, REASON: "需要好感 >= 50"]
+        alice(happy): 交给我吧！
+
+    DO {
+        const bonus = Math.floor(alice.favor / 5)
+        world.dp += bonus
+    }
+
+    RETURN true
+```
+- `.erk` compiles directly into standard EraScript AST via `ErkKojoParser`, preserving exact `.erk` line numbers for `ERA206` (expression typos), `ERA207` (trait typos), `ERA218` (config blocks disallowed), and `ParaTranzExtractor`.
+- `.erk` uses sigil-free ALL-CAPS English keywords (`KOJO`, `IF`, `ELSEIF`, `ELSE`, `CHOICE` / `?`, `[WHEN:/LOCK:/REASON:]`, `DO stmt`, `DO { ... }`, `RETURN`, `IMPORT`), while dialogue text can be in any language. `.erc` domain config blocks & field keys still accept Chinese and Japanese keywords (syntax separators require ASCII halfwidth `:` / `,`; fullwidth punctuation reports `ERA002` error) and **always compile to canonical English** config kinds (`chara`, `trait`, ...) and field keys (`name`, `call_name`, `bio`, `desc`, ...), while general programming keywords (`defaults`, `include`, `import`, `from`, `enum`, `const`, `true`, `false`, `null`, `#assert`, `#run`) stay English-only. Custom host config blocks, hook attributes, and localizable text globals can be registered externally via `HostTypeCatalog.RegisterConfigKindAliases(...)`, `RegisterHookAttribute(...)`, and `RegisterLocalizationFunction(...)`.
+- `.ers` works completely standalone as a typed Lua superset via `EraRuntime.CreateStandalone()` / `HostTypeCatalog.CreateStandalone()` with zero Era globals. Standard Lua syntax (`local`, `then...end`, `for ... do ... end`, `repeat...until`, `obj:method()`, `..`, `#`, `--`, `~=`, `nil`, `and`/`or`/`not`) is **valid/legal** for migration compatibility but **not recommended** — the compiler emits non-blocking `ERA401` (`Info`) hints recommending idiomatic EraScript syntax.

@@ -77,6 +77,12 @@ public sealed class MoonSharpBackend : IEraLuaBackend
         return UnwrapValue(tbl.Get(WrapValue(key)));
     }
 
+    public void SetMetatable(object table, object? metatable)
+    {
+        var tbl = (Table)table;
+        tbl.MetaTable = metatable as Table;
+    }
+
     public IReadOnlyList<object?> ReadArray(object table)
     {
         if (table is not Table tbl) return [];

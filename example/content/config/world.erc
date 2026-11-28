@@ -1,0 +1,54 @@
+// example/content/config/world.erc
+// 静态配置声明：展示英文关键字与中文领域关键字（素質 / 标识 / 道具 / 地点）统一编译为英文主规范键
+
+const MAX_REPUTATION = 1000
+#assert(MAX_REPUTATION == 1000, "最大声望上限必须为 1000")
+
+game starlight_cafe {
+    name: "星光咖啡馆",
+    version: "0.1.0",
+    starting_coins: 300,
+}
+
+base_stat stamina {
+    name: "体力",
+    max: 1200,
+}
+
+base_stat energy {
+    name: "气力",
+    max: 1200,
+}
+
+trait barista_ace {
+    name: "首席咖啡师",
+    desc: "擅长手冲与拉花，冲泡评分获得额外加成。",
+    order: 10,
+}
+
+素質 常客引力 {
+    名称: "常客引力",
+    描述: "温和亲切的气场，容易让访客放松下来。",
+    排序: 20,
+}
+
+标识 vip_guest {
+    名称: "星光贵宾",
+    描述: "已解锁夜间隐藏特调菜单。",
+}
+
+道具 star_beans {
+    名称: "星尘烘焙豆",
+    描述: "散发淡淡柑橘与焦糖香气的限量咖啡豆。",
+    价格: 120,
+}
+
+地点 counter {
+    名称: "吧台主位",
+    描述: "能闻到现磨咖啡香气的木质长吧台。",
+}
+
+地点 terrace {
+    名称: "露台夜席",
+    描述: "晚风轻拂、抬头即可望见星空的露天座席。",
+}
