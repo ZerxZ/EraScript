@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14</LangVersion>
+    <RootNamespace>EraScript.Runtime.NLua</RootNamespace>
+    <AssemblyName>EraScript.Runtime.NLua</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EraScript\EraScript.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NLua" Version="1.7.9" />
+  </ItemGroup>
+</Project>

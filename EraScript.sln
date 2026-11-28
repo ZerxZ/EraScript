@@ -1,0 +1,64 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{2B49F3B2-0B86-4F0D-919E-17AA4A9B0001}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{2B49F3B2-0B86-4F0D-919E-17AA4A9B0002}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EraScript", "src\EraScript\EraScript.csproj", "{A1100001-5E42-4B60-9A11-000000000001}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EraScript.Generators", "src\EraScript.Generators\EraScript.Generators.csproj", "{A1100002-5E42-4B60-9A11-000000000002}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EraScript.Runtime", "src\EraScript.Runtime\EraScript.Runtime.csproj", "{A1100003-5E42-4B60-9A11-000000000003}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EraScript.Runtime.NLua", "src\EraScript.Runtime.NLua\EraScript.Runtime.NLua.csproj", "{A1100005-5E42-4B60-9A11-000000000005}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EraScript.Runtime.MoonSharp", "src\EraScript.Runtime.MoonSharp\EraScript.Runtime.MoonSharp.csproj", "{A1100006-5E42-4B60-9A11-000000000006}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EraScript.Tests", "tests\EraScript.Tests\EraScript.Tests.csproj", "{A1100004-5E42-4B60-9A11-000000000004}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{A1100001-5E42-4B60-9A11-000000000001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A1100001-5E42-4B60-9A11-000000000001}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A1100001-5E42-4B60-9A11-000000000001}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A1100001-5E42-4B60-9A11-000000000001}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A1100002-5E42-4B60-9A11-000000000002}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A1100002-5E42-4B60-9A11-000000000002}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A1100002-5E42-4B60-9A11-000000000002}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A1100002-5E42-4B60-9A11-000000000002}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A1100003-5E42-4B60-9A11-000000000003}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A1100003-5E42-4B60-9A11-000000000003}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A1100003-5E42-4B60-9A11-000000000003}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A1100003-5E42-4B60-9A11-000000000003}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A1100005-5E42-4B60-9A11-000000000005}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A1100005-5E42-4B60-9A11-000000000005}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A1100005-5E42-4B60-9A11-000000000005}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A1100005-5E42-4B60-9A11-000000000005}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A1100006-5E42-4B60-9A11-000000000006}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A1100006-5E42-4B60-9A11-000000000006}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A1100006-5E42-4B60-9A11-000000000006}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A1100006-5E42-4B60-9A11-000000000006}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A1100004-5E42-4B60-9A11-000000000004}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A1100004-5E42-4B60-9A11-000000000004}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A1100004-5E42-4B60-9A11-000000000004}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A1100004-5E42-4B60-9A11-000000000004}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{A1100001-5E42-4B60-9A11-000000000001} = {2B49F3B2-0B86-4F0D-919E-17AA4A9B0001}
+		{A1100002-5E42-4B60-9A11-000000000002} = {2B49F3B2-0B86-4F0D-919E-17AA4A9B0001}
+		{A1100003-5E42-4B60-9A11-000000000003} = {2B49F3B2-0B86-4F0D-919E-17AA4A9B0001}
+		{A1100005-5E42-4B60-9A11-000000000005} = {2B49F3B2-0B86-4F0D-919E-17AA4A9B0001}
+		{A1100006-5E42-4B60-9A11-000000000006} = {2B49F3B2-0B86-4F0D-919E-17AA4A9B0001}
+		{A1100004-5E42-4B60-9A11-000000000004} = {2B49F3B2-0B86-4F0D-919E-17AA4A9B0002}
+	EndGlobalSection
+EndGlobal

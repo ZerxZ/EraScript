@@ -1,0 +1,1072 @@
+using System.Globalization;
+using EraScript.Ast;
+using EraScript.Diagnostics;
+using EraScript.Lexing;
+using Pidgin;
+using Pidgin.Expression;
+using static Pidgin.Parser;
+using static Pidgin.Parser<EraScript.Lexing.EraToken>;
+
+namespace EraScript.Parsing;
+
+/// <summary>
+/// 基于 <c>Pidgin</c>（Parser Combinators）的 EraScript 语法解析器。
+/// 消费 <see cref="EraLexer"/> 产出的 <see cref="EraToken"/> 序列，构建不可变强类型 AST。
+/// </summary>
+public static class EraParser
+{
+    private static Parser<EraToken, EraToken> Tok(EraTokenKind kind) =>
+        Token(t => t.Kind == kind).Labelled(kind.ToString());
+
+    /// <summary>
+    /// 表达式与参数/变量位允许的标识符（包含仅在顶层配置块或类属性位才作关键字的上下文词，如 item / chara / flag / location）。
+    /// </summary>
+    private static Parser<EraToken, EraToken> ExprIdent =>
+        Token(t => t.Kind is EraTokenKind.Identifier
+            or EraTokenKind.Chara or EraTokenKind.Trait or EraTokenKind.BaseStat
+            or EraTokenKind.Flag or EraTokenKind.Item or EraTokenKind.CardPack
+            or EraTokenKind.Location or EraTokenKind.DuelRuleset or EraTokenKind.Command
+            or EraTokenKind.Game or EraTokenKind.Get or EraTokenKind.Set)
+            .Labelled("identifier");
+
+    private static Parser<EraToken, EraToken> IdentOrKeywordAsName =>
+        Token(t => t.Kind is EraTokenKind.Identifier
+            or EraTokenKind.Chara or EraTokenKind.Trait or EraTokenKind.BaseStat
+            or EraTokenKind.Flag or EraTokenKind.Item or EraTokenKind.CardPack
+            or EraTokenKind.Location or EraTokenKind.DuelRuleset or EraTokenKind.Command
+            or EraTokenKind.Game or EraTokenKind.Get or EraTokenKind.Set
+            or EraTokenKind.From or EraTokenKind.Of or EraTokenKind.Defaults
+            or EraTokenKind.Include or EraTokenKind.When or EraTokenKind.With)
+            .Labelled("identifier");
+
+    private static readonly Parser<EraToken, Unit> OptionalSemi =
+        Tok(EraTokenKind.Semicolon).Optional().IgnoreResult();
+
+    private static readonly Parser<EraToken, EraTypeRef> TypeRefParser = BuildTypeRefParser();
+    private static readonly Parser<EraToken, EraExpr> ExprParser;
+    private static readonly Parser<EraToken, EraStmt> StmtParser;
+    private static readonly Parser<EraToken, BlockStmt> BlockParser;
+    private static readonly Parser<EraToken, IReadOnlyList<EraDecl>> FileDeclsParser;
+
+    static EraParser()
+    {
+        Parser<EraToken, EraExpr>? exprRef = null;
+        Parser<EraToken, EraStmt>? stmtRef = null;
+        Parser<EraToken, BlockStmt>? blockRef = null;
+
+        var lazyExpr = Rec(() => exprRef!);
+        var lazyStmt = Rec(() => stmtRef!);
+        var lazyBlock = Rec(() => blockRef!);
+
+        // 函数/特性参数：支持命名参数 name: expr 或位置参数 expr
+        var callArg = OneOf(
+            Try(IdentOrKeywordAsName.Before(Tok(EraTokenKind.Colon)).Then(lazyExpr,
+                (name, val) => new EraCallArg(name.Text, val, name.Span.Merge(val.Span)))),
+            lazyExpr.Select(val => new EraCallArg(null, val, val.Span)));
+
+        var argList = callArg.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma))
+            .Between(Tok(EraTokenKind.LParen), Tok(EraTokenKind.RParen))
+            .Select(xs => (IReadOnlyList<EraCallArg>)xs.ToArray());
+
+        // 对象字面量条目：{ a: 1, b, ...spread }
+        var objEntry = OneOf(
+            Tok(EraTokenKind.Spread).Then(lazyExpr,
+                (sp, val) => new ObjectEntry(true, null, val, sp.Span.Merge(val.Span))),
+            Try(OneOf(IdentOrKeywordAsName, Tok(EraTokenKind.StringLiteral))
+                .Before(Tok(EraTokenKind.Colon))
+                .Then(lazyExpr, (k, v) => new ObjectEntry(false, k.Text, v, k.Span.Merge(v.Span)))),
+            IdentOrKeywordAsName.Select(k =>
+                new ObjectEntry(false, k.Text, new IdentExpr(k.Text, k.Span), k.Span)));
+
+        var objLiteral = Map(
+            (open, entries, close) => (EraExpr)new ObjectLiteralExpr(entries.ToArray(), open.Span.Merge(close.Span)),
+            Tok(EraTokenKind.LBrace),
+            objEntry.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RBrace));
+
+        // 数组字面量 & 列表推导 [expr for x of xs if cond]
+        var listComp = Try(Map(
+            (open, proj, _, varTok, _, iter, cond, close) => (EraExpr)new ListCompExpr(
+                proj,
+                varTok.Text,
+                iter,
+                cond.GetValueOrDefault(),
+                open.Span.Merge(close.Span)),
+            Tok(EraTokenKind.LBracket),
+            lazyExpr,
+            Tok(EraTokenKind.For),
+            ExprIdent,
+            Tok(EraTokenKind.Of),
+            lazyExpr,
+            Tok(EraTokenKind.If).Then(lazyExpr).Optional(),
+            Tok(EraTokenKind.RBracket)));
+
+        var arrayElement = OneOf(
+            Tok(EraTokenKind.Spread).Then(lazyExpr, (_, e) => new ArrayElement(true, e)),
+            lazyExpr.Select(e => new ArrayElement(false, e)));
+
+        var arrayLiteral = Map(
+            (open, elems, close) => (EraExpr)new ArrayLiteralExpr(elems.ToArray(), open.Span.Merge(close.Span)),
+            Tok(EraTokenKind.LBracket),
+            arrayElement.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RBracket));
+
+        // 参数声明（支持 C# 风格 `int x` 或 TS 风格 `x: int` 或无类型 `x`）
+        var paramParser = BuildParamParser(lazyExpr, allowAccessModifier: false);
+        var ctorParamParser = BuildParamParser(lazyExpr, allowAccessModifier: true);
+
+        // 短箭头函数：x => expr / (a, b) => { ... }
+        var arrowBody = OneOf(
+            lazyBlock.Select(b => (Expr: (EraExpr?)null, Block: (BlockStmt?)b)),
+            lazyExpr.Select(e => (Expr: (EraExpr?)e, Block: (BlockStmt?)null)));
+
+        var singleParamArrow = Try(Map(
+            (id, _, body) => (EraExpr)new ArrowFnExpr(
+                [new EraParam(id.Text, null, null, null, false, id.Span)],
+                body.Expr,
+                body.Block,
+                id.Span),
+            ExprIdent,
+            Tok(EraTokenKind.Arrow),
+            arrowBody));
+
+        var multiParamArrow = Try(Map(
+            (open, ps, _, _, body) => (EraExpr)new ArrowFnExpr(
+                ps.ToArray(),
+                body.Expr,
+                body.Block,
+                open.Span),
+            Tok(EraTokenKind.LParen),
+            paramParser.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RParen),
+            Tok(EraTokenKind.Arrow),
+            arrowBody));
+
+        // if 表达式：if (cond) { ... } else { ... }
+        var ifExpr = Try(Map(
+            (kw, cond, thenBlk, _, elseBlk) => (EraExpr)new IfExpr(cond, thenBlk, elseBlk, kw.Span.Merge(elseBlk.Span)),
+            Tok(EraTokenKind.If),
+            lazyExpr.Between(Tok(EraTokenKind.LParen), Tok(EraTokenKind.RParen)),
+            lazyBlock,
+            Tok(EraTokenKind.Else),
+            lazyBlock));
+
+        // 泛型实参列表：<int, string>
+        var typeArgList = TypeRefParser
+            .SeparatedAtLeastOnce(Tok(EraTokenKind.Comma))
+            .Between(Tok(EraTokenKind.Less), Tok(EraTokenKind.Greater))
+            .Select(xs => (IReadOnlyList<EraTypeRef>)xs.ToArray());
+
+        // 泛型形参列表：<T, U: IComparable>
+        var typeParam = Map(
+            (name, constraint) => new EraTypeParam(name.Text, constraint.GetValueOrDefault(), name.Span),
+            Tok(EraTokenKind.Identifier),
+            Tok(EraTokenKind.Colon).Then(TypeRefParser).Optional());
+
+        var typeParamList = typeParam
+            .SeparatedAtLeastOnce(Tok(EraTokenKind.Comma))
+            .Between(Tok(EraTokenKind.Less), Tok(EraTokenKind.Greater))
+            .Select(xs => (IReadOnlyList<EraTypeParam>)xs.ToArray());
+
+        // new ClassName<T>(args) / new ClassName(args)
+        var newExpr = Map(
+            (kw, typeTok, typeArgs, args) => (EraExpr)new NewExpr(typeTok.Text, args, kw.Span, typeArgs.GetValueOrDefault()),
+            Tok(EraTokenKind.New),
+            Tok(EraTokenKind.Identifier),
+            typeArgList.Optional(),
+            argList);
+
+        // Jai 风格编译期求值表达式：#run expr
+        var comptimeRunExpr = Map(
+            (kw, expr) => (EraExpr)new ComptimeRunExpr(expr, kw.Span.Merge(expr.Span)),
+            Tok(EraTokenKind.HashRun),
+            lazyExpr);
+
+        // 基础原子表达式
+        var primary = OneOf(
+            Tok(EraTokenKind.IntLiteral).Select(t => (EraExpr)new IntLiteralExpr(ParseInt(t.Text), t.Span)),
+            Tok(EraTokenKind.FloatLiteral).Select(t => (EraExpr)new FloatLiteralExpr(double.Parse(t.Text, CultureInfo.InvariantCulture), t.Span)),
+            Tok(EraTokenKind.StringLiteral).Select(t => (EraExpr)new StringLiteralExpr(t.Text, t.Span)),
+            Tok(EraTokenKind.TemplateString).Select(ParseTemplateString),
+            Tok(EraTokenKind.True).Select(t => (EraExpr)new BoolLiteralExpr(true, t.Span)),
+            Tok(EraTokenKind.False).Select(t => (EraExpr)new BoolLiteralExpr(false, t.Span)),
+            Tok(EraTokenKind.Null).Select(t => (EraExpr)new NullLiteralExpr(t.Span)),
+            Tok(EraTokenKind.This).Select(t => (EraExpr)new ThisExpr(t.Span)),
+            comptimeRunExpr,
+            newExpr,
+            ifExpr,
+            singleParamArrow,
+            multiParamArrow,
+            listComp,
+            arrayLiteral,
+            objLiteral,
+            lazyExpr.Between(Tok(EraTokenKind.LParen), Tok(EraTokenKind.RParen)),
+            ExprIdent.Select(t => (EraExpr)new IdentExpr(t.Text, t.Span)));
+
+        // 模式解析（供 C# switch 表达式使用）
+        Parser<EraToken, EraPattern>? patternRef = null;
+        var lazyPattern = Rec(() => patternRef!);
+
+        var patternConst = OneOf(
+            Tok(EraTokenKind.IntLiteral).Select(t => (EraExpr)new IntLiteralExpr(ParseInt(t.Text), t.Span)),
+            Tok(EraTokenKind.FloatLiteral).Select(t => (EraExpr)new FloatLiteralExpr(double.Parse(t.Text, CultureInfo.InvariantCulture), t.Span)),
+            Tok(EraTokenKind.StringLiteral).Select(t => (EraExpr)new StringLiteralExpr(t.Text, t.Span)),
+            Tok(EraTokenKind.True).Select(t => (EraExpr)new BoolLiteralExpr(true, t.Span)),
+            Tok(EraTokenKind.False).Select(t => (EraExpr)new BoolLiteralExpr(false, t.Span)),
+            Tok(EraTokenKind.Null).Select(t => (EraExpr)new NullLiteralExpr(t.Span)),
+            Tok(EraTokenKind.Minus).Then(Tok(EraTokenKind.IntLiteral),
+                (m, t) => (EraExpr)new IntLiteralExpr(-ParseInt(t.Text), m.Span.Merge(t.Span))));
+
+        var relOp = OneOf(
+            Tok(EraTokenKind.LessEqual),
+            Tok(EraTokenKind.GreaterEqual),
+            Tok(EraTokenKind.Less),
+            Tok(EraTokenKind.Greater));
+
+        var propPatternEntry = Map(
+            (name, _, pat) => new PropertyPatternEntry(name.Text, pat, name.Span.Merge(pat.Span)),
+            IdentOrKeywordAsName,
+            Tok(EraTokenKind.Colon),
+            lazyPattern);
+
+        var singlePattern = OneOf(
+            Try(Tok(EraTokenKind.Identifier).Where(t => t.Text == "_"))
+                .Select(t => (EraPattern)new WildcardPattern(t.Span)),
+            Map((op, val) => (EraPattern)new RelationalPattern(op.Text, val, op.Span.Merge(val.Span)), relOp, patternConst),
+            Map((open, entries, close) => (EraPattern)new PropertyPattern(entries.ToArray(), open.Span.Merge(close.Span)),
+                Tok(EraTokenKind.LBrace),
+                propPatternEntry.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+                Tok(EraTokenKind.RBrace)),
+            Try(Map(
+                (start, op, end) => (EraPattern)new RangePattern(start, end, op.Kind == EraTokenKind.RangeInclusive, start.Span.Merge(end.Span)),
+                patternConst,
+                OneOf(Tok(EraTokenKind.Range), Tok(EraTokenKind.RangeInclusive)),
+                patternConst)),
+            Try(Map(
+                (enumTok, _, memTok) => (EraPattern)new EnumPattern(enumTok.Text, memTok.Text, enumTok.Span.Merge(memTok.Span)),
+                Tok(EraTokenKind.Identifier),
+                Tok(EraTokenKind.Dot),
+                IdentOrKeywordAsName)),
+            patternConst.Select(c => (EraPattern)new ConstantPattern(c, c.Span)));
+
+        patternRef = singlePattern.SeparatedAtLeastOnce(Tok(EraTokenKind.Bar)).Select(ps =>
+        {
+            var arr = ps.ToArray();
+            return arr.Length == 1
+                ? arr[0]
+                : (EraPattern)new OrPattern(arr, arr[0].Span.Merge(arr[^1].Span));
+        });
+
+        var switchGuard = OneOf(
+            Try(Tok(EraTokenKind.Identifier).Before(Lookahead(OneOf(Tok(EraTokenKind.Arrow), Tok(EraTokenKind.Colon)))))
+                .Select(id => (EraExpr)new IdentExpr(id.Text, id.Span)),
+            lazyExpr);
+
+        var switchArm = Map(
+            (pat, guard, _, res) => new SwitchArm(pat, guard.GetValueOrDefault(), res, pat.Span.Merge(res.Span)),
+            lazyPattern,
+            Tok(EraTokenKind.When).Then(switchGuard).Optional(),
+            Tok(EraTokenKind.Arrow),
+            lazyExpr);
+
+        // 后缀操作链：.member / ?.member / (args) / ?.(args) / [idx] / [^idx] / [a..b] / switch { ... } / with { ... }
+        var postfixMember = Map(
+            (op, name) => (Func<EraExpr, EraExpr>)(target =>
+                new MemberExpr(target, name.Text, op.Kind == EraTokenKind.QuestionDot, target.Span.Merge(name.Span))),
+            Try(OneOf(Tok(EraTokenKind.Dot), Tok(EraTokenKind.QuestionDot)).Before(Lookahead(IdentOrKeywordAsName))),
+            IdentOrKeywordAsName);
+
+        var postfixOptCall = Map(
+            (_, args) => (Func<EraExpr, EraExpr>)(target => new CallExpr(target, args, true, target.Span)),
+            Try(Tok(EraTokenKind.QuestionDot).Before(Lookahead(Tok(EraTokenKind.LParen)))),
+            argList);
+
+        var postfixGenericCall = Map(
+            (typeArgs, args) => (Func<EraExpr, EraExpr>)(target => new CallExpr(target, args, false, target.Span, typeArgs)),
+            Try(typeArgList.Before(Lookahead(Tok(EraTokenKind.LParen)))),
+            argList);
+
+        var postfixCall = argList.Select(args =>
+            (Func<EraExpr, EraExpr>)(target => new CallExpr(target, args, false, target.Span)));
+
+        var postfixSlice = Try(Map(
+            (open, start, _, end, close) => (Func<EraExpr, EraExpr>)(target =>
+                new SliceExpr(target, start.GetValueOrDefault(), end.GetValueOrDefault(), target.Span.Merge(close.Span))),
+            Tok(EraTokenKind.LBracket),
+            lazyExpr.Optional(),
+            Tok(EraTokenKind.Range),
+            lazyExpr.Optional(),
+            Tok(EraTokenKind.RBracket)));
+
+        var postfixIndex = Map(
+            (open, fromEnd, idx, close) => (Func<EraExpr, EraExpr>)(target =>
+                new IndexExpr(target, idx, fromEnd.HasValue, target.Span.Merge(close.Span))),
+            Tok(EraTokenKind.LBracket),
+            Tok(EraTokenKind.Caret).Optional(),
+            lazyExpr,
+            Tok(EraTokenKind.RBracket));
+
+        var postfixSwitch = Map(
+            (hdr, _, arms, close) => (Func<EraExpr, EraExpr>)(target =>
+                new SwitchExpr(target, arms.ToArray(), target.Span.Merge(close.Span), hdr.HasValue)),
+            Try(Tok(EraTokenKind.Switch)
+                .Then(Tok(EraTokenKind.HashComplete).Optional())
+                .Before(Lookahead(Tok(EraTokenKind.LBrace)))),
+            Tok(EraTokenKind.LBrace),
+            switchArm.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RBrace));
+
+        // record / object 不可变拷贝：r1 with { rank: "S" }（统一使用 : 键值语法）
+        var postfixWith = Map(
+            (kw, _, entries, close) => (Func<EraExpr, EraExpr>)(target =>
+                new WithCopyExpr(target, entries.ToArray(), target.Span.Merge(close.Span))),
+            Tok(EraTokenKind.With),
+            Tok(EraTokenKind.LBrace),
+            objEntry.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RBrace));
+
+        var postfixTerm = primary.Then(
+            OneOf(postfixMember, postfixOptCall, postfixGenericCall, postfixCall, postfixSlice, postfixIndex, postfixSwitch, postfixWith).Many(),
+            (head, ops) =>
+            {
+                var cur = head;
+                foreach (var op in ops)
+                {
+                    cur = op(cur);
+                }
+
+                return cur;
+            });
+
+        // 利用 Pidgin ExpressionParser.Build 构建清晰运算符优先级表
+        static Func<EraExpr, EraExpr, EraExpr> Bin(string op) =>
+            (l, r) => new BinaryExpr(op, l, r, l.Span.Merge(r.Span));
+
+        static Func<EraExpr, EraExpr, EraExpr> CmpBin(string op) =>
+            (l, r) =>
+            {
+                if (l is BinaryExpr prev && prev.Operator is "<" or "<=" or ">" or ">=")
+                {
+                    return new ChainedComparisonExpr([prev.Left, prev.Right, r], [prev.Operator, op], l.Span.Merge(r.Span));
+                }
+
+                if (l is ChainedComparisonExpr chain)
+                {
+                    return new ChainedComparisonExpr(
+                        [.. chain.Operands, r],
+                        [.. chain.Operators, op],
+                        l.Span.Merge(r.Span));
+                }
+
+                return new BinaryExpr(op, l, r, l.Span.Merge(r.Span));
+            };
+
+        var isNullPostfix = OneOf(
+            Try(Tok(EraTokenKind.Is).Then(Tok(EraTokenKind.Not)).Then(Tok(EraTokenKind.Null)))
+                .Select(_ => (Func<EraExpr, EraExpr>)(e => new IsNullExpr(e, true, e.Span))),
+            Try(Tok(EraTokenKind.Is).Then(Tok(EraTokenKind.Null)))
+                .Select(_ => (Func<EraExpr, EraExpr>)(e => new IsNullExpr(e, false, e.Span))));
+
+        var coreExpr = ExpressionParser.Build<EraToken, EraExpr>(
+            postfixTerm,
+            [
+                Operator.PrefixChainable(
+                    Tok(EraTokenKind.Bang).Select(_ => (Func<EraExpr, EraExpr>)(e => new UnaryExpr("!", e, e.Span))),
+                    Tok(EraTokenKind.Minus).Select(_ => (Func<EraExpr, EraExpr>)(e => new UnaryExpr("-", e, e.Span)))),
+                Operator.InfixL(Tok(EraTokenKind.Star).Select(_ => Bin("*")))
+                    .And(Operator.InfixL(Tok(EraTokenKind.Slash).Select(_ => Bin("/"))))
+                    .And(Operator.InfixL(Tok(EraTokenKind.Percent).Select(_ => Bin("%")))),
+                Operator.InfixL(Tok(EraTokenKind.Plus).Select(_ => Bin("+")))
+                    .And(Operator.InfixL(Tok(EraTokenKind.Minus).Select(_ => Bin("-")))),
+                Operator.InfixL(Tok(EraTokenKind.Less).Select(_ => CmpBin("<")))
+                    .And(Operator.InfixL(Tok(EraTokenKind.LessEqual).Select(_ => CmpBin("<="))))
+                    .And(Operator.InfixL(Tok(EraTokenKind.Greater).Select(_ => CmpBin(">"))))
+                    .And(Operator.InfixL(Tok(EraTokenKind.GreaterEqual).Select(_ => CmpBin(">=")))),
+                Operator.Postfix(isNullPostfix),
+                Operator.InfixL(Tok(EraTokenKind.Equal).Select(_ => Bin("==")))
+                    .And(Operator.InfixL(Tok(EraTokenKind.NotEqual).Select(_ => Bin("!="))))
+                    .And(Operator.InfixL(Tok(EraTokenKind.In).Select(_ =>
+                        (Func<EraExpr, EraExpr, EraExpr>)((l, r) => new InExpr(l, r, false, l.Span.Merge(r.Span))))))
+                    .And(Operator.InfixL(Try(Tok(EraTokenKind.Not).Then(Tok(EraTokenKind.In))).Select(_ =>
+                        (Func<EraExpr, EraExpr, EraExpr>)((l, r) => new InExpr(l, r, true, l.Span.Merge(r.Span)))))),
+                Operator.InfixL(Tok(EraTokenKind.And).Select(_ => Bin("&&"))),
+                Operator.InfixL(Tok(EraTokenKind.Or).Select(_ => Bin("||"))),
+                Operator.InfixR(Tok(EraTokenKind.Coalesce).Select(_ => Bin("??"))),
+                Operator.InfixL(Tok(EraTokenKind.Pipe).Select(_ =>
+                    (Func<EraExpr, EraExpr, EraExpr>)((l, r) => new PipeExpr(l, r, l.Span.Merge(r.Span))))),
+            ]);
+
+        // 三元运算符 ?: 与赋值运算符 = / += / -= / *= / /= / ??=
+        var ternaryExpr = coreExpr.Then(
+            Map((t, _, f) => (t, f),
+                Tok(EraTokenKind.Question).Then(lazyExpr),
+                Tok(EraTokenKind.Colon),
+                lazyExpr).Optional(),
+            (cond, branch) => branch.HasValue
+                ? new ConditionalExpr(cond, branch.Value.t, branch.Value.f, cond.Span.Merge(branch.Value.f.Span))
+                : cond);
+
+        var assignOp = OneOf(
+            Tok(EraTokenKind.Assign),
+            Tok(EraTokenKind.PlusAssign),
+            Tok(EraTokenKind.MinusAssign),
+            Tok(EraTokenKind.StarAssign),
+            Tok(EraTokenKind.SlashAssign),
+            Tok(EraTokenKind.CoalesceAssign));
+
+        exprRef = ternaryExpr.Then(
+            assignOp.Then(lazyExpr, (op, val) => (op.Text, val)).Optional(),
+            (lhs, rhs) => rhs.HasValue
+                ? new AssignExpr(rhs.Value.Text, lhs, rhs.Value.val, lhs.Span.Merge(rhs.Value.val.Span))
+                : lhs);
+
+        // ==================== 语句解析 ====================
+
+        blockRef = Map(
+            (open, stmts, close) => new BlockStmt(stmts.ToArray(), open.Span.Merge(close.Span)),
+            Tok(EraTokenKind.LBrace),
+            lazyStmt.Many(),
+            Tok(EraTokenKind.RBrace));
+
+        var varKeyword = OneOf(Tok(EraTokenKind.Let), Tok(EraTokenKind.Const));
+
+        var destructureObjStmt = Try(Map(
+            (kw, _, names, _, _, init, _) => (EraStmt)new DestructureObjectStmt(
+                kw.Kind == EraTokenKind.Const,
+                names.Select(t => t.Text).ToArray(),
+                init,
+                kw.Span.Merge(init.Span)),
+            varKeyword,
+            Tok(EraTokenKind.LBrace),
+            IdentOrKeywordAsName.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RBrace),
+            Tok(EraTokenKind.Assign),
+            lazyExpr,
+            OptionalSemi));
+
+        var destructureArrItem = OneOf(
+            Tok(EraTokenKind.Spread).Then(Tok(EraTokenKind.Identifier), (_, id) => (IsRest: true, Name: id.Text)),
+            Tok(EraTokenKind.Identifier).Select(id => (IsRest: false, Name: id.Text)));
+
+        var destructureArrStmt = Try(Map(
+            (kw, _, items, _, _, init, _) =>
+            {
+                var list = items.ToArray();
+                var names = list.Where(x => !x.IsRest).Select(x => x.Name).ToArray();
+                var rest = list.FirstOrDefault(x => x.IsRest).Name;
+                return (EraStmt)new DestructureArrayStmt(
+                    kw.Kind == EraTokenKind.Const,
+                    names,
+                    rest,
+                    init,
+                    kw.Span.Merge(init.Span));
+            },
+            varKeyword,
+            Tok(EraTokenKind.LBracket),
+            destructureArrItem.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RBracket),
+            Tok(EraTokenKind.Assign),
+            lazyExpr,
+            OptionalSemi));
+
+        var varDeclStmt = Map(
+            (kw, id, typeRef, _, init, _) => (EraStmt)new VarDeclStmt(
+                kw.Kind == EraTokenKind.Const,
+                id.Text,
+                typeRef.GetValueOrDefault(),
+                init,
+                kw.Span.Merge(init.Span)),
+            varKeyword,
+            ExprIdent,
+            Tok(EraTokenKind.Colon).Then(TypeRefParser).Optional(),
+            Tok(EraTokenKind.Assign),
+            lazyExpr,
+            OptionalSemi);
+
+        var ifStmt = Map(
+            (kw, cond, thenBranch, elseBranch) => (EraStmt)new IfStmt(
+                cond,
+                thenBranch,
+                elseBranch.GetValueOrDefault(),
+                kw.Span),
+            Tok(EraTokenKind.If),
+            lazyExpr.Between(Tok(EraTokenKind.LParen), Tok(EraTokenKind.RParen)),
+            lazyStmt,
+            Tok(EraTokenKind.Else).Then(lazyStmt).Optional());
+
+        var whileStmt = Map(
+            (kw, cond, body) => (EraStmt)new WhileStmt(cond, body, kw.Span.Merge(body.Span)),
+            Tok(EraTokenKind.While),
+            lazyExpr.Between(Tok(EraTokenKind.LParen), Tok(EraTokenKind.RParen)),
+            lazyBlock);
+
+        // Jai 增强型 for 循环（统一无冗余 let/const）：
+        // 1) for (0..5) / for (0..=5) / for (< 0..5) / for (i of 0..5)
+        // 2) for (items) / for (< items) / for (x of items) / for (x of < items)
+        var forVarPrefix = Try(ExprIdent.Before(Tok(EraTokenKind.Of)));
+
+        var forRangeHeader = Map(
+            (varOpt, revOpt, startExpr, rangeOp, endExpr) => (varOpt, revOpt, startExpr, rangeOp, endExpr),
+            forVarPrefix.Optional(),
+            Tok(EraTokenKind.Less).Optional(),
+            lazyExpr,
+            OneOf(Tok(EraTokenKind.Range), Tok(EraTokenKind.RangeInclusive)),
+            lazyExpr).Between(Tok(EraTokenKind.LParen), Tok(EraTokenKind.RParen));
+
+        var forRangeStmt = Try(Map(
+            (kw, hdr, body) => (EraStmt)new ForRangeStmt(
+                hdr.varOpt.HasValue ? hdr.varOpt.Value.Text : "it",
+                "it_index",
+                hdr.startExpr,
+                hdr.endExpr,
+                hdr.rangeOp.Kind == EraTokenKind.RangeInclusive,
+                hdr.revOpt.HasValue,
+                body,
+                kw.Span.Merge(body.Span)),
+            Tok(EraTokenKind.For),
+            forRangeHeader,
+            lazyBlock));
+
+        var forOfHeader = Map(
+            (varOpt, revOpt, iter) => (varOpt, revOpt, iter),
+            forVarPrefix.Optional(),
+            Tok(EraTokenKind.Less).Optional(),
+            lazyExpr).Between(Tok(EraTokenKind.LParen), Tok(EraTokenKind.RParen));
+
+        var forOfStmt = Map(
+            (kw, hdr, body) => (EraStmt)new ForOfStmt(
+                hdr.varOpt.HasValue ? hdr.varOpt.Value.Text : "it",
+                "it_index",
+                hdr.iter,
+                hdr.revOpt.HasValue,
+                body,
+                kw.Span.Merge(body.Span)),
+            Tok(EraTokenKind.For),
+            forOfHeader,
+            lazyBlock);
+
+        // Jai 风格 defer 作用域退出清理
+        var deferStmt = Map(
+            (kw, body) => (EraStmt)new DeferStmt(body, kw.Span.Merge(body.Span)),
+            Tok(EraTokenKind.Defer),
+            lazyStmt);
+
+        // Jai 风格 using 作用域成员导入（无缩进嵌套）
+        var usingStmt = Map(
+            (kw, target, _) => (EraStmt)new UsingStmt(target, kw.Span.Merge(target.Span)),
+            Tok(EraTokenKind.Using),
+            lazyExpr,
+            OptionalSemi);
+
+        // Jai 风格 #assert(cond, "msg") 编译期断言
+        var comptimeAssertStmt = Map(
+            (kw, _, cond, msgOpt, _, _) => (EraStmt)new ComptimeAssertStmt(
+                cond,
+                msgOpt.HasValue ? msgOpt.Value.Text : null,
+                kw.Span.Merge(cond.Span)),
+            Tok(EraTokenKind.HashAssert),
+            Tok(EraTokenKind.LParen),
+            lazyExpr,
+            Tok(EraTokenKind.Comma).Then(Tok(EraTokenKind.StringLiteral)).Optional(),
+            Tok(EraTokenKind.RParen),
+            OptionalSemi);
+
+        var returnStmt = Map(
+            (kw, val, _) => (EraStmt)new ReturnStmt(val.GetValueOrDefault(), kw.Span),
+            Tok(EraTokenKind.Return),
+            Try(lazyExpr).Optional(),
+            OptionalSemi);
+
+        // Jai 风格 switch 语句（统一使用 case <pat>: ，无隐式穿透 + 显式 #through + #complete）
+        var switchCaseBranch = Map(
+            (kw, pat, guard, _, stmts) => new SwitchCaseBranch(
+                pat,
+                guard.GetValueOrDefault(),
+                stmts.ToArray(),
+                kw.Span.Merge(pat.Span)),
+            Tok(EraTokenKind.Case),
+            lazyPattern,
+            Tok(EraTokenKind.When).Then(switchGuard).Optional(),
+            Tok(EraTokenKind.Colon),
+            lazyStmt.Many());
+
+        var switchStmt = Map(
+            (kw, completeOpt, subject, _, cases, close) => (EraStmt)new SwitchStmt(
+                subject,
+                completeOpt.HasValue,
+                cases.ToArray(),
+                kw.Span.Merge(close.Span)),
+            Tok(EraTokenKind.Switch),
+            Tok(EraTokenKind.HashComplete).Optional(),
+            lazyExpr.Between(Tok(EraTokenKind.LParen), Tok(EraTokenKind.RParen)),
+            Tok(EraTokenKind.LBrace),
+            switchCaseBranch.Many(),
+            Tok(EraTokenKind.RBrace));
+
+        var throughStmt = Tok(EraTokenKind.HashThrough).Before(OptionalSemi).Select(t => (EraStmt)new ThroughStmt(t.Span));
+
+        var breakStmt = Tok(EraTokenKind.Break).Before(OptionalSemi).Select(t => (EraStmt)new BreakStmt(t.Span));
+        var continueStmt = Tok(EraTokenKind.Continue).Before(OptionalSemi).Select(t => (EraStmt)new ContinueStmt(t.Span));
+        var exprStmt = lazyExpr.Before(OptionalSemi).Select(e => (EraStmt)new ExprStmt(e, e.Span));
+
+        stmtRef = OneOf(
+            destructureObjStmt,
+            destructureArrStmt,
+            varDeclStmt,
+            ifStmt,
+            whileStmt,
+            forRangeStmt,
+            forOfStmt,
+            deferStmt,
+            usingStmt,
+            comptimeAssertStmt,
+            switchStmt,
+            throughStmt,
+            returnStmt,
+            breakStmt,
+            continueStmt,
+            lazyBlock.Select(b => (EraStmt)b),
+            exprStmt);
+
+        // ==================== 顶层声明解析 ====================
+
+        // C# 风格特性：[Talk(priority: 250, once: true)]
+        var attributeItem = Map(
+            (name, args) => new EraAttribute(name.Text, args.GetValueOrDefault([]), name.Span),
+            IdentOrKeywordAsName,
+            argList.Optional());
+
+        var attributeBlock = attributeItem
+            .SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma))
+            .Between(Tok(EraTokenKind.LBracket), Tok(EraTokenKind.RBracket));
+
+        var attributes = Try(attributeBlock).Many()
+            .Select(groups => (IReadOnlyList<EraAttribute>)groups.SelectMany(g => g).ToArray());
+
+        // import { a, b } from "./mod.ers"
+        var importDecl = Map(
+            (kw, _, names, _, _, path, _) => (EraDecl)new ImportDecl(
+                names.Select(t => t.Text).ToArray(),
+                path.Text,
+                kw.Span.Merge(path.Span)),
+            Tok(EraTokenKind.Import),
+            Tok(EraTokenKind.LBrace),
+            Tok(EraTokenKind.Identifier).SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RBrace),
+            Tok(EraTokenKind.From),
+            Tok(EraTokenKind.StringLiteral),
+            OptionalSemi);
+
+        var includeDecl = Map(
+            (kw, path, _) => (EraDecl)new IncludeDecl(path.Text, kw.Span.Merge(path.Span)),
+            Tok(EraTokenKind.Include),
+            Tok(EraTokenKind.StringLiteral),
+            OptionalSemi);
+
+        // 配置条目（允许省略逗号，换行或逗号皆可分隔！）
+        var configEntry = Map(
+            (k, _, v, _) => new ConfigEntry(k.Text, v, k.Span.Merge(v.Span)),
+            OneOf(IdentOrKeywordAsName, Tok(EraTokenKind.StringLiteral)),
+            Tok(EraTokenKind.Colon),
+            lazyExpr,
+            Tok(EraTokenKind.Comma).Optional());
+
+        var configMethod = Try(Map(
+            (name, _, ps, _, ret, body, _) => new FunctionDecl([], false, name.Text, ps.ToArray(), ret.GetValueOrDefault(), body, name.Span.Merge(body.Span)),
+            IdentOrKeywordAsName,
+            Tok(EraTokenKind.LParen),
+            paramParser.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RParen),
+            Tok(EraTokenKind.Colon).Then(TypeRefParser).Optional(),
+            lazyBlock,
+            Tok(EraTokenKind.Comma).Optional()));
+
+        var defaultsDecl = Map(
+            (kw, _, entries, close) => (EraDecl)new DefaultsDecl(entries.ToArray(), kw.Span.Merge(close.Span)),
+            Tok(EraTokenKind.Defaults),
+            Tok(EraTokenKind.LBrace),
+            configEntry.Many(),
+            Tok(EraTokenKind.RBrace));
+
+        var configKind = OneOf(
+            Tok(EraTokenKind.Chara),
+            Tok(EraTokenKind.Trait),
+            Tok(EraTokenKind.BaseStat),
+            Tok(EraTokenKind.Flag),
+            Tok(EraTokenKind.Item),
+            Tok(EraTokenKind.CardPack),
+            Tok(EraTokenKind.Location),
+            Tok(EraTokenKind.DuelRuleset),
+            Tok(EraTokenKind.Command),
+            Tok(EraTokenKind.Game));
+
+        var configItem = OneOf(
+            configMethod.Select(m => (Entry: (ConfigEntry?)null, Method: (FunctionDecl?)m)),
+            configEntry.Select(e => (Entry: (ConfigEntry?)e, Method: (FunctionDecl?)null)));
+
+        var configDecl = Map(
+            (kind, keyOpt, _, items, close) =>
+            {
+                var list = items.ToArray();
+                return (EraDecl)new ConfigDecl(
+                    kind.Text,
+                    keyOpt.HasValue ? keyOpt.Value.Text : null,
+                    list.Where(x => x.Entry is not null).Select(x => x.Entry!).ToArray(),
+                    list.Where(x => x.Method is not null).Select(x => x.Method!).ToArray(),
+                    kind.Span.Merge(close.Span));
+            },
+            configKind,
+            OneOf(IdentOrKeywordAsName, Tok(EraTokenKind.StringLiteral)).Optional(),
+            Tok(EraTokenKind.LBrace),
+            configItem.Many(),
+            Tok(EraTokenKind.RBrace));
+
+        // function / record / class / interface（支持可选泛型参数 <T, U>、[Attribute] 与 export）
+        var funcHeader = Map(
+            (_, name, tps) => (name, tps: tps.GetValueOrDefault()),
+            Tok(EraTokenKind.Function),
+            Tok(EraTokenKind.Identifier),
+            typeParamList.Optional());
+
+        var funcAfterHeader = Map(
+            (hdr, _, ps, _, ret, body) => (Func<IReadOnlyList<EraAttribute>, bool, EraDecl>)((attrs, isExport) =>
+                new FunctionDecl(attrs, isExport, hdr.name.Text, ps.ToArray(), ret.GetValueOrDefault(), body, hdr.name.Span.Merge(body.Span), hdr.tps)),
+            funcHeader,
+            Tok(EraTokenKind.LParen),
+            paramParser.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RParen),
+            Tok(EraTokenKind.Colon).Then(TypeRefParser).Optional(),
+            lazyBlock);
+
+        var recordHeader = Map(
+            (_, name, tps) => (name, tps: tps.GetValueOrDefault()),
+            Tok(EraTokenKind.Record),
+            Tok(EraTokenKind.Identifier),
+            typeParamList.Optional());
+
+        var recordAfterHeader = Map(
+            (hdr, _, fields, _, _) => (Func<IReadOnlyList<EraAttribute>, bool, EraDecl>)((attrs, isExport) =>
+                new RecordDecl(attrs, isExport, hdr.name.Text, fields.ToArray(), hdr.name.Span, hdr.tps)),
+            recordHeader,
+            Tok(EraTokenKind.LParen),
+            paramParser.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RParen),
+            OptionalSemi);
+
+        // Class 成员：get 属性 / 方法 / 字段
+        var accessMod = OneOf(Tok(EraTokenKind.Public), Tok(EraTokenKind.Private)).Optional();
+
+        var classPropMember = Try(Map(
+            (acc, isStatic, _, name, typeRef, exprBody, blkBody, _) => (ClassMember)new ClassPropertyMember(
+                acc.HasValue ? acc.Value.Text : "public",
+                isStatic.HasValue,
+                name.Text,
+                typeRef.GetValueOrDefault(),
+                exprBody.GetValueOrDefault(),
+                blkBody.GetValueOrDefault(),
+                name.Span),
+            accessMod,
+            Tok(EraTokenKind.Static).Optional(),
+            Tok(EraTokenKind.Get),
+            IdentOrKeywordAsName,
+            Tok(EraTokenKind.Colon).Then(TypeRefParser).Optional(),
+            Tok(EraTokenKind.Arrow).Then(lazyExpr).Optional(),
+            lazyBlock.Optional(),
+            OptionalSemi));
+
+        var classMethodHeader = Map(
+            (acc, isStatic, name, tps) => (acc, isStatic, name, tps: tps.GetValueOrDefault()),
+            accessMod,
+            Tok(EraTokenKind.Static).Optional(),
+            OneOf(Tok(EraTokenKind.Constructor), IdentOrKeywordAsName),
+            typeParamList.Optional());
+
+        var classMethodMember = Try(Map(
+            (hdr, _, ps, _, ret, body) => (ClassMember)new ClassMethodMember(
+                hdr.acc.HasValue ? hdr.acc.Value.Text : "public",
+                hdr.isStatic.HasValue,
+                hdr.name.Text,
+                ps.ToArray(),
+                ret.GetValueOrDefault(),
+                body,
+                hdr.name.Span.Merge(body.Span),
+                hdr.tps),
+            classMethodHeader,
+            Tok(EraTokenKind.LParen),
+            paramParser.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RParen),
+            Tok(EraTokenKind.Colon).Then(TypeRefParser).Optional(),
+            lazyBlock));
+
+        var classFieldMember = Map(
+            (acc, isStatic, isReadOnly, name, typeRef, init, _) => (ClassMember)new ClassFieldMember(
+                acc.HasValue ? acc.Value.Text : "public",
+                isStatic.HasValue,
+                isReadOnly.HasValue,
+                name.Text,
+                typeRef.GetValueOrDefault(),
+                init.GetValueOrDefault(),
+                name.Span),
+            accessMod,
+            Tok(EraTokenKind.Static).Optional(),
+            Tok(EraTokenKind.ReadOnly).Optional(),
+            IdentOrKeywordAsName,
+            Tok(EraTokenKind.Colon).Then(TypeRefParser).Optional(),
+            Tok(EraTokenKind.Assign).Then(lazyExpr).Optional(),
+            OptionalSemi);
+
+        var classMember = OneOf(classPropMember, classMethodMember, classFieldMember);
+
+        var primaryCtor = ctorParamParser
+            .SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma))
+            .Between(Tok(EraTokenKind.LParen), Tok(EraTokenKind.RParen));
+
+        var implementsClause = Tok(EraTokenKind.Colon)
+            .Then(TypeRefParser.Separated(Tok(EraTokenKind.Comma)));
+
+        var classHeader = Map(
+            (_, name, tps) => (name, tps: tps.GetValueOrDefault()),
+            Tok(EraTokenKind.Class),
+            Tok(EraTokenKind.Identifier),
+            typeParamList.Optional());
+
+        var classAfterHeader = Map(
+            (hdr, ctor, ifaces, _, members, close) => (Func<IReadOnlyList<EraAttribute>, bool, EraDecl>)((attrs, isExport) =>
+            {
+                var ifaceRefs = ifaces.HasValue ? ifaces.Value.ToArray() : [];
+                var ifaceNames = ifaceRefs.Select(r => r switch
+                {
+                    SimpleTypeRef s => s.Name,
+                    GenericTypeRef g => g.Name,
+                    _ => r.ToString(),
+                }).ToArray();
+
+                return new ClassDecl(
+                    attrs,
+                    isExport,
+                    hdr.name.Text,
+                    ctor.HasValue ? ctor.Value.ToArray() : [],
+                    ifaceNames,
+                    members.ToArray(),
+                    hdr.name.Span.Merge(close.Span),
+                    hdr.tps,
+                    ifaceRefs);
+            }),
+            classHeader,
+            primaryCtor.Optional(),
+            implementsClause.Optional(),
+            Tok(EraTokenKind.LBrace),
+            classMember.Many(),
+            Tok(EraTokenKind.RBrace));
+
+        var ifaceMethodHeader = Map(
+            (name, tps) => (name, tps: tps.GetValueOrDefault()),
+            IdentOrKeywordAsName,
+            typeParamList.Optional());
+
+        var ifaceMethodSig = Map(
+            (hdr, _, ps, _, ret, _) => new InterfaceMethodSig(hdr.name.Text, ps.ToArray(), ret.GetValueOrDefault(), hdr.name.Span, hdr.tps),
+            ifaceMethodHeader,
+            Tok(EraTokenKind.LParen),
+            paramParser.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RParen),
+            Tok(EraTokenKind.Colon).Then(TypeRefParser).Optional(),
+            OptionalSemi);
+
+        var ifaceHeader = Map(
+            (_, name, tps) => (name, tps: tps.GetValueOrDefault()),
+            Tok(EraTokenKind.Interface),
+            Tok(EraTokenKind.Identifier),
+            typeParamList.Optional());
+
+        var ifaceAfterHeader = Map(
+            (hdr, _, sigs, close) => (Func<IReadOnlyList<EraAttribute>, bool, EraDecl>)((_, isExport) =>
+                new InterfaceDecl(isExport, hdr.name.Text, sigs.ToArray(), hdr.name.Span.Merge(close.Span), hdr.tps)),
+            ifaceHeader,
+            Tok(EraTokenKind.LBrace),
+            ifaceMethodSig.Many(),
+            Tok(EraTokenKind.RBrace));
+
+        var enumMember = Map(
+            (name, valOpt) => new EnumMemberDecl(name.Text, valOpt.GetValueOrDefault(), name.Span),
+            IdentOrKeywordAsName,
+            Tok(EraTokenKind.Assign).Then(lazyExpr).Optional());
+
+        var enumAfterHeader = Map(
+            (_, name, _, members, close) => (Func<IReadOnlyList<EraAttribute>, bool, EraDecl>)((_, isExport) =>
+                new EnumDecl(isExport, name.Text, members.ToArray(), name.Span.Merge(close.Span))),
+            Tok(EraTokenKind.Enum),
+            Tok(EraTokenKind.Identifier),
+            Tok(EraTokenKind.LBrace),
+            enumMember.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RBrace));
+
+        var attributedDecl = Try(Map(
+            (attrs, exp, factory) => factory(attrs, exp.HasValue),
+            attributes,
+            Tok(EraTokenKind.Export).Optional(),
+            OneOf(funcAfterHeader, recordAfterHeader, classAfterHeader, ifaceAfterHeader, enumAfterHeader)));
+
+        var exportVarDecl = Try(Map(
+            (exp, v) => (EraDecl)new TopLevelStmtDecl(v, exp.Span.Merge(v.Span), IsExport: true),
+            Tok(EraTokenKind.Export),
+            varDeclStmt));
+
+        var topLevelDecl = OneOf(
+            importDecl,
+            includeDecl,
+            defaultsDecl,
+            configDecl,
+            attributedDecl,
+            exportVarDecl,
+            lazyStmt.Select(s => (EraDecl)new TopLevelStmtDecl(s, s.Span)));
+
+        ExprParser = exprRef;
+        StmtParser = stmtRef;
+        BlockParser = blockRef;
+        FileDeclsParser = topLevelDecl.Many().Before(End).Select(xs => (IReadOnlyList<EraDecl>)xs.ToArray());
+    }
+
+    public static (EraScriptFile? Ast, IReadOnlyList<EraDiagnostic> Diagnostics) Parse(
+        string source,
+        string filePath = "<memory>")
+    {
+        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath);
+        if (lexDiags.Count > 0)
+        {
+            return (null, lexDiags);
+        }
+
+        var result = FileDeclsParser.Parse(tokens);
+        if (!result.Success)
+        {
+            var err = result.Error!;
+            var span = err.Unexpected.HasValue
+                ? err.Unexpected.Value.Span
+                : (tokens.Count > 0 ? tokens[^1].Span : new SourceSpan(filePath, 1, 1, 0));
+
+            string msg = err.RenderErrorMessage();
+            return (null, [new EraDiagnostic("ERA100", DiagnosticSeverity.Error, $"语法错误: {msg}", span)]);
+        }
+
+        return (new EraScriptFile(filePath, result.Value), []);
+    }
+
+    private static Parser<EraToken, EraTypeRef> BuildTypeRefParser()
+    {
+        Parser<EraToken, EraTypeRef>? typeRef = null;
+        var lazyType = Rec(() => typeRef!);
+
+        // 函数类型参数：支持 (x: T, y: int) => R 或 (T, int) => R 或 () => void
+        var fnParamType = OneOf(
+            Try(Tok(EraTokenKind.Identifier).Before(Tok(EraTokenKind.Colon)).Then(lazyType)),
+            lazyType);
+
+        var fnType = Try(Map(
+            (open, ps, _, _, ret) => (EraTypeRef)new FunctionTypeRef(ps.ToArray(), ret, open.Span.Merge(ret.Span)),
+            Tok(EraTokenKind.LParen),
+            fnParamType.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
+            Tok(EraTokenKind.RParen),
+            Tok(EraTokenKind.Arrow),
+            lazyType));
+
+        // 泛型或基础类型：Box<int> / Map<string, Pair<int, string>> / Chara
+        var genericArgs = Try(
+            lazyType.SeparatedAtLeastOnce(Tok(EraTokenKind.Comma))
+                .Between(Tok(EraTokenKind.Less), Tok(EraTokenKind.Greater)));
+
+        var namedType = Map(
+            (id, targs) => targs.HasValue
+                ? (EraTypeRef)new GenericTypeRef(id.Text, targs.Value.ToArray(), id.Span)
+                : new SimpleTypeRef(id.Text, id.Span),
+            Tok(EraTokenKind.Identifier),
+            genericArgs.Optional());
+
+        var baseType = OneOf(fnType, namedType);
+
+        var suffix = OneOf(
+            Tok(EraTokenKind.Question).Select(q => (Func<EraTypeRef, EraTypeRef>)(inner => new NullableTypeRef(inner, inner.Span.Merge(q.Span)))),
+            Try(Tok(EraTokenKind.LBracket).Then(Tok(EraTokenKind.RBracket)))
+                .Select(rb => (Func<EraTypeRef, EraTypeRef>)(inner => new ArrayTypeRef(inner, inner.Span.Merge(rb.Span)))));
+
+        typeRef = baseType.Then(suffix.Many(), (head, ops) =>
+        {
+            var cur = head;
+            foreach (var op in ops) cur = op(cur);
+            return cur;
+        });
+
+        return typeRef;
+    }
+
+    private static Parser<EraToken, EraParam> BuildParamParser(Parser<EraToken, EraExpr> lazyExpr, bool allowAccessModifier)
+    {
+        var access = allowAccessModifier
+            ? OneOf(Tok(EraTokenKind.Public), Tok(EraTokenKind.Private)).Optional()
+            : Return(Maybe.Nothing<EraToken>());
+
+        var ro = allowAccessModifier
+            ? Tok(EraTokenKind.ReadOnly).Optional()
+            : Return(Maybe.Nothing<EraToken>());
+
+        // 统一参数与字段语法（对齐 function / record / class / interface）：
+        // [public|private] [readonly] name[: Type] [= default]
+        return Map(
+            (acc, r, name, typeOpt, defOpt) => new EraParam(
+                name.Text,
+                typeOpt.GetValueOrDefault(),
+                defOpt.GetValueOrDefault(),
+                acc.HasValue ? acc.Value.Text : null,
+                r.HasValue,
+                name.Span),
+            access,
+            ro,
+            ExprIdent,
+            Tok(EraTokenKind.Colon).Then(TypeRefParser).Optional(),
+            Tok(EraTokenKind.Assign).Then(lazyExpr).Optional());
+    }
+
+    private static long ParseInt(string text) =>
+        text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            ? Convert.ToInt64(text[2..], 16)
+            : long.Parse(text, CultureInfo.InvariantCulture);
+
+    private static EraExpr ParseTemplateString(EraToken token)
+    {
+        var parts = new List<TemplatePart>();
+        string raw = token.Text;
+        int pos = 0;
+
+        while (pos < raw.Length)
+        {
+            int idx = raw.IndexOf("${", pos, StringComparison.Ordinal);
+            if (idx < 0)
+            {
+                if (pos < raw.Length) parts.Add(new TemplatePart(false, raw[pos..], null));
+                break;
+            }
+
+            if (idx > pos)
+            {
+                parts.Add(new TemplatePart(false, raw[pos..idx], null));
+            }
+
+            int depth = 1;
+            int cursor = idx + 2;
+            while (cursor < raw.Length && depth > 0)
+            {
+                if (raw[cursor] == '{') depth++;
+                else if (raw[cursor] == '}') depth--;
+                cursor++;
+            }
+
+            string exprSrc = raw[(idx + 2)..(cursor - 1)];
+            var (exprTokens, _) = EraLexer.Tokenize(exprSrc, token.Span.FilePath);
+            var parsed = ExprParser.Before(End).Parse(exprTokens);
+            parts.Add(new TemplatePart(true, exprSrc, parsed.Success ? parsed.Value : new StringLiteralExpr($"${{{exprSrc}}}", token.Span)));
+            pos = cursor;
+        }
+
+        return new TemplateStringExpr(parts, token.Span);
+    }
+}

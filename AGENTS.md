@@ -1,0 +1,23 @@
+# EraScript — 独立仓库开发协作规范
+
+本仓库是 **EraScript（`.ers`）** 语言编译器、Roslyn 源生成器与零 Lua 标准库裸机运行时的独立上游库（供 `EgoPro` 等 .NET / Godot 项目单向引用）。
+
+## 核心铁律
+
+1. **零引擎耦合**：严禁引用 `Godot.*`、`UnityEngine.*` 或特定游戏（如 `EgoPro.*`）业务命名空间，保持纯 .NET 10 / `netstandard2.0` 独立可测试。
+2. **零 Lua 内置库暴露**：`EraRuntime` 默认使用裸机 `LuaState.Create()`，严禁开启 Lua 原生 `os`/`io`/`debug`/`package`/`string`/`table`/`math` 标准库；所有能力通过 C# Opt-In + `[EraModule]` 源生成器注入。
+3. **零反射单点真源**：新增宿主模块或类型绑定优先使用 `EraScript.Generators`（`[EraModule]` / `[EraGlobal]` / `[EraHostType]`），禁止手写重复的 LuaFunction 胶水与类型目录副本。
+4. **0 警告 0 错误**：`Directory.Build.props` 全局开启 `<Nullable>enable</Nullable>` 与 `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`，所有改动必须通过 `dotnet test tests/EraScript.Tests/EraScript.Tests.csproj`。
+
+## 文档索引
+
+- 完整语言、Jai 特性、工作台与本地化规范：[docs/ERASCRIPT_SPEC.md](docs/ERASCRIPT_SPEC.md)
+- C# 与 `.ers` 双向交互指南：[docs/CSHARP_INTEROP.md](docs/CSHARP_INTEROP.md)
+- 多 Lua 标准目标与可插拔 VM 后端指南：[docs/BACKENDS_AND_TARGETS.md](docs/BACKENDS_AND_TARGETS.md)
+- Roslyn 源生成器、工作台与多格式本地化：[docs/GENERATORS_AND_LOCALIZATION.md](docs/GENERATORS_AND_LOCALIZATION.md)
+- 项目库演进路线图（v0.1 → v1.0）：[docs/ROADMAP.md](docs/ROADMAP.md)
+
+## 仓库 Skills
+
+- `.agents/skills/erascript/SKILL.md`：编写 `.ers` 脚本、Roslyn 宿主绑定、`EraWorkspace`、多后端与本地化集成指南。
+- `.agents/skills/erascript-dev/SKILL.md`：维护与扩展 `EraScript` 编译器、类型推导/泛型、多 Lua 目标、源生成器与沙箱 VM 后端。
