@@ -8,7 +8,7 @@ namespace EraScript.Lexing;
 /// <summary>
 /// 基于 <see cref="ReadOnlySpan{T}"/> 的 EraScript 词法分析器，
 /// 一次性吞掉空白与注释（支持 <c>//</c>/<c>/* */</c> 与 Lua <c>--</c>/<c>--[[ ]]</c>）并生成带精确行列范围的 <see cref="EraToken"/> 序列；
-/// 在 <c>.erc</c> 配置文件中支持通用 Era 领域配置块的中文/日语关键字并在词法阶段统一归一化为英文主规范键；
+/// 所有 <c>.ers</c> / <c>.erc</c> 内置关键字统一使用英文规范（字符串文本与注释支持任意 Unicode 语种）；
 /// 语法分隔符统一要求半角 ASCII 标点，误写全角标点直接报词法错误 <c>ERA002</c>。
 /// </summary>
 public static class EraLexer
@@ -56,6 +56,7 @@ public static class EraLexer
             ["constructor"] = EraTokenKind.Constructor,
             ["import"] = EraTokenKind.Import,
             ["export"] = EraTokenKind.Export,
+            ["partial"] = EraTokenKind.Partial,
             ["from"] = EraTokenKind.From,
             ["include"] = EraTokenKind.Include,
             ["defaults"] = EraTokenKind.Defaults,
@@ -68,53 +69,33 @@ public static class EraLexer
             ["defer"] = EraTokenKind.Defer,
             ["using"] = EraTokenKind.Using,
             ["chara"] = EraTokenKind.Chara,
-            ["trait"] = EraTokenKind.Trait,
-            ["base_stat"] = EraTokenKind.BaseStat,
+            ["talent"] = EraTokenKind.Talent,
             ["flag"] = EraTokenKind.Flag,
             ["item"] = EraTokenKind.Item,
             ["location"] = EraTokenKind.Location,
-            ["command"] = EraTokenKind.Command,
             ["game"] = EraTokenKind.Game,
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    /// <summary>
-    /// <c>.erc</c> 通用 Era 领域配置块的中文/日语关键字映射（编译归一化为英文主规范键；
-    /// 通用编程关键字 <c>defaults/include/import/from/enum/const/true/false/null</c> 统一使用英文，
-    /// 特定游戏配置块及其别名通过 <c>HostTypeCatalog.RegisterConfigKindAliases</c> 由外部按需注册）。
-    /// </summary>
-    private static readonly FrozenDictionary<string, (EraTokenKind Kind, string Canonical)> ConfigCjkKeywords =
-        new Dictionary<string, (EraTokenKind, string)>(StringComparer.Ordinal)
+    private static readonly FrozenDictionary<string, EraTokenKind> Directives =
+        new Dictionary<string, EraTokenKind>(StringComparer.Ordinal)
         {
-            // 中文关键字（.erc 通用 Era 角色与配置）
-            ["角色"] = (EraTokenKind.Chara, "chara"),
-            ["素質"] = (EraTokenKind.Trait, "trait"),
-            ["素质"] = (EraTokenKind.Trait, "trait"),
-            ["特质"] = (EraTokenKind.Trait, "trait"),
-            ["基础"] = (EraTokenKind.BaseStat, "base_stat"),
-            ["基礎"] = (EraTokenKind.BaseStat, "base_stat"),
-            ["基础属性"] = (EraTokenKind.BaseStat, "base_stat"),
-            ["标识"] = (EraTokenKind.Flag, "flag"),
-            ["道具"] = (EraTokenKind.Item, "item"),
-            ["物品"] = (EraTokenKind.Item, "item"),
-            ["地点"] = (EraTokenKind.Location, "location"),
-            ["场所"] = (EraTokenKind.Location, "location"),
-            ["位置"] = (EraTokenKind.Location, "location"),
-            ["指令"] = (EraTokenKind.Command, "command"),
-            ["命令"] = (EraTokenKind.Command, "command"),
-            ["游戏"] = (EraTokenKind.Game, "game"),
-            ["游戏配置"] = (EraTokenKind.Game, "game"),
-
-            // 日语关键字（.erc 汎用 Era キャラクター・設定）
-            ["キャラ"] = (EraTokenKind.Chara, "chara"),
-            ["キャラクター"] = (EraTokenKind.Chara, "chara"),
-            ["才能"] = (EraTokenKind.Trait, "trait"),
-            ["フラグ"] = (EraTokenKind.Flag, "flag"),
-            ["アイテム"] = (EraTokenKind.Item, "item"),
-            ["場所"] = (EraTokenKind.Location, "location"),
-            ["ロケーション"] = (EraTokenKind.Location, "location"),
-            ["コマンド"] = (EraTokenKind.Command, "command"),
-            ["ゲーム"] = (EraTokenKind.Game, "game"),
+            ["assert"] = EraTokenKind.HashAssert,
+            ["run"] = EraTokenKind.HashRun,
+            ["complete"] = EraTokenKind.HashComplete,
+            ["through"] = EraTokenKind.HashThrough,
         }.ToFrozenDictionary(StringComparer.Ordinal);
+
+    /// <summary>词法分析器内置关键字单点真源表（供 TextMate / LSP 等工具链直接消费，杜绝漂移）。</summary>
+    public static IReadOnlyDictionary<string, EraTokenKind> KeywordKinds => Keywords;
+
+    /// <summary>词法分析器内置编译期指令（不含 <c>#</c> 前缀，如 <c>assert</c> / <c>run</c> / <c>complete</c> / <c>through</c>）。</summary>
+    public static IReadOnlyDictionary<string, EraTokenKind> DirectiveKinds => Directives;
+
+    /// <summary>内置 <c>.erc</c> 静态配置块关键字集合（单点真源）。</summary>
+    public static IReadOnlyList<string> BuiltInConfigKinds { get; } =
+    [
+        "game", "chara", "talent", "flag", "item", "location",
+    ];
 
     public static (IReadOnlyList<EraToken> Tokens, IReadOnlyList<EraDiagnostic> Diagnostics) Tokenize(
         string source,
@@ -281,7 +262,7 @@ public static class EraLexer
                 continue;
             }
 
-            // 标识符与关键字（支持 UTF-8 字母与下划线；.erc 额外支持通用 Era 领域与宿主注册的中文/日语配置块关键字）
+            // 标识符与关键字（内置关键字统一英文规范；外部宿主仍可按需通过 RegisterConfigKindAliases 扩展自定义配置块）
             if (c == '_' || char.IsLetter(c))
             {
                 int start = i;
@@ -293,20 +274,12 @@ public static class EraLexer
                 }
 
                 string ident = source.Substring(start, i - start);
-                if (isConfigFile)
+                if (isConfigFile &&
+                    customConfigKindAliases is not null &&
+                    customConfigKindAliases.TryGetValue(ident, out var canonicalCustom))
                 {
-                    if (ConfigCjkKeywords.TryGetValue(ident, out var cjk))
-                    {
-                        tokens.Add(new EraToken(cjk.Kind, cjk.Canonical, new SourceSpan(filePath, line, startCol, ident.Length)));
-                        continue;
-                    }
-
-                    if (customConfigKindAliases is not null &&
-                        customConfigKindAliases.TryGetValue(ident, out var canonicalCustom))
-                    {
-                        tokens.Add(new EraToken(EraTokenKind.CustomConfigKind, canonicalCustom, new SourceSpan(filePath, line, startCol, ident.Length)));
-                        continue;
-                    }
+                    tokens.Add(new EraToken(EraTokenKind.CustomConfigKind, canonicalCustom, new SourceSpan(filePath, line, startCol, ident.Length)));
+                    continue;
                 }
 
                 var kind = Keywords.GetValueOrDefault(ident, EraTokenKind.Identifier);
@@ -330,14 +303,7 @@ public static class EraLexer
                 }
 
                 string dirName = probe > i + 1 ? source.Substring(i + 1, probe - (i + 1)) : "";
-                EraTokenKind? dirKind = dirName switch
-                {
-                    "assert" => EraTokenKind.HashAssert,
-                    "run" => EraTokenKind.HashRun,
-                    "complete" => EraTokenKind.HashComplete,
-                    "through" => EraTokenKind.HashThrough,
-                    _ => null,
-                };
+                EraTokenKind? dirKind = Directives.TryGetValue(dirName, out var foundDir) ? foundDir : null;
 
                 if (dirKind is { } dk)
                 {
@@ -442,6 +408,7 @@ public static class EraLexer
                 ',' => EraTokenKind.Comma,
                 '.' => EraTokenKind.Dot,
                 ';' => EraTokenKind.Semicolon,
+                '@' => EraTokenKind.At,
                 _ => null,
             };
 
@@ -465,6 +432,7 @@ public static class EraLexer
                 '［' or '【' => '[',
                 '］' or '】' => ']',
                 '“' or '”' => '"',
+                '＠' => '@',
                 _ => null,
             };
 

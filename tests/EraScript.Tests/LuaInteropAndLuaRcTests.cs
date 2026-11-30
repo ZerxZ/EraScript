@@ -19,7 +19,7 @@ public sealed class LuaInteropAndLuaRcTests
         var catalog = HostTypeCatalog.CreateStandalone();
         catalog.LoadLuaSource("""
             ---@meta
-            ---@alias TraitKey "starlight" | "veteran"
+            ---@alias TalentKey "starlight" | "veteran"
             ---@alias ExprKey "calm" | "wink"
 
             ---@class CardInfo
@@ -42,7 +42,7 @@ public sealed class LuaInteropAndLuaRcTests
             function first_item(items) end
             """, "meta/cards.meta.lua");
 
-        Assert.Contains("starlight", catalog.TraitKeys);
+        Assert.Contains("starlight", catalog.TalentKeys);
         Assert.Contains("wink", catalog.DefaultExpressions);
 
         var compiler = new EraCompiler(catalog);
@@ -200,10 +200,10 @@ public sealed class LuaInteropAndLuaRcTests
                 }
                 """);
 
-            // 3) 写一份 .ers 脚本，同时消费 lua_libs 中的 AudioApi、Lua 内置 string 库与泛型/记录
+            // 3) 写一份 .ers 脚本，同时消费 lua_libs 中的 AudioApi、Lua 内置 string 库与 record
             await File.WriteAllTextAsync(Path.Combine(srcDir, "score.ers"), """
                 export enum Rank { B, A, S }
-                export record ScoreCard<T>(owner: string, value: T)
+                export record ScoreCard(owner: string, value: int)
 
                 export function format_score(name: string, raw: float): string {
                     const floored = math.floor(raw)
@@ -232,7 +232,7 @@ public sealed class LuaInteropAndLuaRcTests
             // 验证编译出的 .lua 产物内联了 EmmyLua / LuaLS 注解且用了 Lua 5.4 <const>
             string emittedLua = report.Units[0].CompileResult.LuaCode;
             Assert.Contains("---@enum Rank", emittedLua);
-            Assert.Contains("---@class ScoreCard<T>", emittedLua);
+            Assert.Contains("---@class ScoreCard", emittedLua);
             Assert.Contains("---@param name string", emittedLua);
             Assert.Contains("---@param raw number", emittedLua);
             Assert.Contains("---@return string", emittedLua);
@@ -270,7 +270,7 @@ public sealed class LuaInteropAndLuaRcTests
                 get_val(): int
             }
 
-            record Box<T>(value: T)
+            record ValBox(value: IValued)
 
             class Counter(public count = 10) : IValued {
                 public get_val(): int {
@@ -278,20 +278,19 @@ public sealed class LuaInteropAndLuaRcTests
                 }
             }
 
-            function add_box<T: IValued>(b: Box<T>, extra: int): int {
+            function add_box(b: ValBox, extra: int): int {
                 return b.value.get_val() + extra
             }
 
-            return add_box(Box(new Counter(30)), 12)
+            return add_box(ValBox(new Counter(30)), 12)
             """;
 
         var compiler = new EraCompiler(HostTypeCatalog.CreateStandalone());
         var compiled54 = compiler.Compile(source, "annotated.ers", emitOptions: EraEmitOptions.ForTarget(LuaTarget.Lua54, emitLuaAnnotations: true));
         Assert.True(compiled54.Success, string.Join("; ", compiled54.Diagnostics));
         Assert.Contains("---@class IValued", compiled54.LuaCode);
-        Assert.Contains("---@class Box<T>", compiled54.LuaCode);
+        Assert.Contains("---@class ValBox", compiled54.LuaCode);
         Assert.Contains("---@class Counter : IValued", compiled54.LuaCode);
-        Assert.Contains("---@generic T : IValued", compiled54.LuaCode);
         Assert.Contains("---@return integer", compiled54.LuaCode);
 
         // 带内联 EmmyLua/LuaLS 注解的产物在 3 大 Lua 后端均 100% 正常运行
@@ -311,6 +310,154 @@ public sealed class LuaInteropAndLuaRcTests
             await engine.ExecuteAsync("const _init = 1", "init.ers");
             var res = await engine.Backend.ExecuteLuaAsync(c.LuaCode, "annotated.ers");
             Assert.Equal(42.0, Convert.ToDouble(res[0]));
+        }
+    }
+
+    [Fact]
+    public async Task LuaAndErs_FullBidirectionalMixedScenario_WorksAcrossAllThreeBackends()
+    {
+        const string legacyPricingLua = """
+            ---@class LegacyPricing
+            local M = {}
+
+            ---@type number
+            M.TAX_RATE = 0.1
+
+            ---@param subtotal number
+            ---@param rate number
+            ---@return number
+            function M.calc_discount(subtotal, rate)
+                return subtotal * (1.0 - rate)
+            end
+
+            ---@param prefix string
+            ---@param tier string
+            ---@return string
+            function M.format_tag(prefix, tier)
+                return prefix .. "[" .. tier .. "]"
+            end
+
+            return M
+            """;
+
+        const string plainUtilsLua = """
+            local M = {}
+            M.JOIN_SEP = " | "
+            function M.round_int(v)
+                return v - (v % 1)
+            end
+            function M.join_two(a, b)
+                return a .. M.JOIN_SEP .. b
+            end
+            return M
+            """;
+
+        const string hybridErs = """
+            export record ScoreBundle(count: int, total: int)
+
+            export function sum_legacy_scores(scores: int[]): ScoreBundle {
+                local acc = 0
+                for i = 1, #scores do
+                    local v = scores[i - 1]
+                    if v > 0 then
+                        acc = acc + v
+                    end
+                end
+                return ScoreBundle(scores.length, acc)
+            }
+            """;
+
+        const string orderServiceErs = """
+            import { calc_discount, format_tag, TAX_RATE } from "../lua/legacy_pricing.lua"
+            import { round_int, join_two } from "../lua/plain_utils.lua"
+            import { sum_legacy_scores } from "./hybrid_migration.ers"
+
+            export enum OrderStatus { Pending = 0, Paid = 1 }
+
+            export record Receipt(tag: string, payload: string, final_price: float, status: OrderStatus, summary: string)
+
+            export class LoyaltyCard(public readonly owner: string, public points: int = 0) {
+                public add_points(delta: int): int {
+                    this.points += delta
+                    return this.points
+                }
+            }
+
+            export function build_receipt(customer: string, scores: int[], rate: float): Receipt {
+                const bundle = sum_legacy_scores(scores)
+                const discounted = calc_discount(bundle.total, rate)
+                const final_price = round_int(discounted * (1.0 + TAX_RATE))
+                const tag = format_tag("CAFE", final_price >= 200 ? "VIP" : "STD")
+                const summary = join_two(customer, `${bundle.count}项:${final_price}`)
+                return Receipt(tag, customer, final_price, OrderStatus.Paid, summary)
+            }
+            """;
+
+        const string consumerLua = """
+            local order_service = __era_import("./order_service.ers")
+            local r = order_service.build_receipt("星野", { 120, 90, 90 }, 0.2)
+            local card = order_service.LoyaltyCard.new("星野", 120)
+            local pts = card:add_points(40)
+            return {
+                tag = r.tag,
+                final_price = r.final_price,
+                is_paid = (r.status == order_service.OrderStatus.Paid),
+                summary = r.summary,
+                points = pts,
+            }
+            """;
+
+        // 1. 静态检查：验证从 .lua 导入不存在符号报 ERA221、传错参数类型报 ERA204
+        var checkCatalog = HostTypeCatalog.CreateStandalone()
+            .LoadLuaSource(legacyPricingLua, "lua/legacy_pricing.lua")
+            .LoadLuaSource(plainUtilsLua, "lua/plain_utils.lua");
+        var compiler = new EraCompiler(checkCatalog);
+
+        var badImport = compiler.Compile("import { not_exists } from \"../lua/legacy_pricing.lua\"", "bad_imp.ers");
+        Assert.False(badImport.Success);
+        Assert.Contains(badImport.Diagnostics, d => d.Code == "ERA221");
+
+        var badArg = compiler.Compile("""
+            import { calc_discount } from "../lua/legacy_pricing.lua"
+            const x = calc_discount("wrong", 0.2)
+            """, "bad_arg.ers");
+        Assert.False(badArg.Success);
+        Assert.Contains(badArg.Diagnostics, d => d.Code == "ERA204");
+
+        // 2. 跨 LuaCSharp / NLua (5.4) / MoonSharp (5.1) 三后端完整双向运行：
+        //    consumer.lua -> order_service.ers -> legacy_pricing.lua + plain_utils.lua + hybrid_migration.ers
+        var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["../lua/legacy_pricing.lua"] = legacyPricingLua,
+            ["../lua/plain_utils.lua"] = plainUtilsLua,
+            ["./hybrid_migration.ers"] = hybridErs,
+            ["./order_service.ers"] = orderServiceErs,
+        };
+
+        Func<IEraLuaBackend>[] factories =
+        [
+            () => new LuaCSharpBackend(LuaTarget.Lua52),
+            () => new NLuaBackend(LuaTarget.Lua54),
+            () => new MoonSharpBackend(LuaTarget.Lua51),
+        ];
+
+        foreach (var makeBackend in factories)
+        {
+            using var engine = EraEngine.CreateStandalone(makeBackend());
+            engine.Compiler.Catalog
+                .LoadLuaSource(legacyPricingLua, "lua/legacy_pricing.lua")
+                .LoadLuaSource(plainUtilsLua, "lua/plain_utils.lua");
+            engine.UseModuleResolver(p => files.GetValueOrDefault(p));
+
+            await engine.ExecuteAsync("const _boot = 1", "boot.ers");
+            var res = await engine.Backend.ExecuteLuaAsync(consumerLua, "report_consumer.lua");
+            var map = engine.Backend.ReadDictionary(res[0]!);
+
+            Assert.Equal("CAFE[VIP]", map["tag"]);
+            Assert.Equal(264.0, Convert.ToDouble(map["final_price"]));
+            Assert.Equal(true, map["is_paid"]);
+            Assert.Equal("星野 | 3项:264", map["summary"]);
+            Assert.Equal(160.0, Convert.ToDouble(map["points"]));
         }
     }
 }

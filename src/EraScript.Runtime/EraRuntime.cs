@@ -1,5 +1,7 @@
 using System.Globalization;
 using EraScript.CodeGen;
+using EraScript.Diagnostics;
+using EraScript.FileSystem;
 using EraScript.Runtime.Abstractions;
 using EraScript.Runtime.CoreStd;
 using EraScript.Runtime.Workspace;
@@ -29,11 +31,15 @@ public sealed class EraRuntime : IDisposable
     private readonly Dictionary<string, EraSourceMap> _sourceMaps = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LuaValue> _moduleCache = new(StringComparer.Ordinal);
     private readonly EraSandboxGuard _sandboxGuard = new();
+    private readonly Stack<string> _executingFileStack = new();
+    private EraBuildDslGlobals? _buildDsl;
+    private IEraFileSystem? _fileSystem;
     private Func<string, string?>? _moduleResolver;
     private Func<EraSayRequest, CancellationToken, ValueTask>? _sayHandler;
 
     public LuaState State => _state;
     public EraCompiler Compiler => _compiler;
+    public IEraFileSystem? FileSystem => _fileSystem;
     public EraHookRegistry Hooks { get; } = new();
     public EraConfigRegistry Configs { get; } = new();
     public List<EraSayRequest> SayHistory { get; } = [];
@@ -68,15 +74,126 @@ public sealed class EraRuntime : IDisposable
     }
 
     /// <summary>
-    /// 按需启用 Jai 风格编译工作台元编程模块（<c>Workspace</c>），
-    /// 允许 <c>build.ers</c> 脚本自行创建工作台、拦截编译消息并动态注入源码。
+    /// 按需启用编译工作台元编程模块：同时提供命令式 <c>Workspace.*</c> 与 Xmake 风格声明式全局 DSL
+    /// （<c>set_project</c>/<c>target</c>/<c>option</c>/<c>rule</c>/<c>add_files</c>/<c>remove_files</c>/<c>add_rules</c>/<c>on_file_parsed</c>/<c>build_all</c> 等）。
     /// </summary>
-    public EraRuntime UseWorkspace(string? baseDirectory = null)
+    public EraRuntime UseWorkspace(
+        string? baseDirectory = null,
+        IReadOnlyDictionary<string, object?>? optionOverrides = null)
     {
         var mod = new EraWorkspaceModule(_state, baseDirectory);
         mod.InstallToLua(_state);
         EraWorkspaceModule.RegisterToCatalog(_compiler.Catalog);
+
+        var dsl = new EraBuildDslGlobals(
+            _state,
+            baseDirectory,
+            optionOverrides,
+            scriptRunner: async (src, path, ct) =>
+            {
+                await ExecuteAsync(src, path, throwOnCompileErrors: true, ct);
+            });
+        dsl.InstallToLua(_state);
+        EraBuildDslGlobals.InstallConstantsToLua(_state);
+        EraBuildDslGlobals.RegisterToCatalog(_compiler.Catalog);
+        EraBuildDslGlobals.RegisterConstantsToCatalog(_compiler.Catalog);
+        _buildDsl = dsl;
         return this;
+    }
+
+    /// <summary>
+    /// 执行磁盘上的 Xmake 风格 <c>build.ers</c> 构建脚本：
+    /// 若脚本为纯声明式（未在末尾手动写 <c>return build_all()</c> / 汇总报表模板），自动调用 <c>build_all()</c> 并返回完整结构化构建报告！
+    /// 若脚本已显式返回报表对象，则兼容直接返回其结果。
+    /// </summary>
+    public async ValueTask<(EraCompileResult CompileResult, LuaTable Report)> RunBuildScriptAsync(
+        string buildScriptPath,
+        string? outputDirectory = null,
+        IReadOnlyDictionary<string, object?>? optionOverrides = null,
+        CancellationToken ct = default)
+    {
+        string fullPath = Path.GetFullPath(buildScriptPath);
+        if (_buildDsl is null)
+        {
+            UseWorkspace(Path.GetDirectoryName(fullPath), optionOverrides);
+        }
+
+        string source = await File.ReadAllTextAsync(fullPath, ct);
+        return await RunBuildSourceAsync(source, Path.GetFileName(fullPath), outputDirectory, ct);
+    }
+
+    /// <summary>
+    /// 执行内存中的 Xmake 风格 <c>build.ers</c> 构建脚本，未显式返回报告时自动执行 <c>build_all()</c>。
+    /// </summary>
+    public async ValueTask<(EraCompileResult CompileResult, LuaTable Report)> RunBuildSourceAsync(
+        string buildSource,
+        string filePath = "build.ers",
+        string? outputDirectory = null,
+        CancellationToken ct = default)
+    {
+        if (_buildDsl is null)
+        {
+            UseWorkspace(Environment.CurrentDirectory);
+        }
+
+        if (!string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            SetGlobal("OUTPUT_DIR", outputDirectory);
+        }
+
+        var (compiled, results) = await ExecuteAsync(buildSource, filePath, throwOnCompileErrors: true, ct);
+        if (results.Length > 0 && results[0].TryRead<LuaTable>(out var explicitReport) &&
+            explicitReport["success"].Type != LuaValueType.Nil)
+        {
+            return (compiled, explicitReport);
+        }
+
+        var autoReport = await _buildDsl!.BuildAllAsync(ct);
+        return (compiled, autoReport);
+    }
+
+    /// <summary>
+    /// 绑定沙箱虚拟文件系统（<see cref="IEraFileSystem"/>）：
+    /// 启用后，运行期所有 <c>import</c>/<c>include</c> 与编译期路径校验均严格限制在虚拟文件系统及显式挂载的外部模块（<c>@alias/...</c>）范围内，
+    /// 任何路径穿越（<c>../</c> 逃逸）、绝对 OS 路径或符号链接逃逸均直接触发 <see cref="EraSecurityException"/>（<c>ERA226</c>）。
+    /// </summary>
+    public EraRuntime UseFileSystem(IEraFileSystem fileSystem)
+    {
+        _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
+        return this;
+    }
+
+    /// <summary>
+    /// 将指定物理目录作为只读沙箱工作区根目录绑定到运行时，并可选通过回调挂载外部只读模块（如 <c>vfs.MountExternalDirectory("shared", dir)</c>）。
+    /// </summary>
+    public EraRuntime UseWorkspaceDirectory(
+        string workspaceRoot,
+        Action<EraVirtualFileSystem>? configure = null,
+        EraFileSystemOptions? options = null)
+    {
+        var vfs = EraVirtualFileSystem.CreateSandboxedDirectory(workspaceRoot, readOnly: true, options);
+        configure?.Invoke(vfs);
+        _fileSystem = vfs;
+        return this;
+    }
+
+    /// <summary>
+    /// 通过已绑定的沙箱虚拟文件系统读取并执行指定虚拟路径脚本（自动校验工作区边界与文件大小上限）。
+    /// </summary>
+    public async ValueTask<(EraCompileResult CompileResult, LuaValue[] ReturnValues)> ExecuteFileAsync(
+        string virtualPath,
+        bool throwOnCompileErrors = true,
+        CancellationToken ct = default,
+        bool strictFileSeparation = false)
+    {
+        if (_fileSystem is null)
+        {
+            throw new InvalidOperationException("ExecuteFileAsync 需要先调用 UseFileSystem(...) 或 UseWorkspaceDirectory(...) 绑定虚拟文件系统。");
+        }
+
+        string normalized = _fileSystem.NormalizePath(virtualPath);
+        string source = await _fileSystem.ReadAllTextAsync(normalized, ct);
+        return await ExecuteAsync(source, normalized, throwOnCompileErrors, ct, strictFileSeparation);
     }
 
     /// <summary>
@@ -85,6 +202,16 @@ public sealed class EraRuntime : IDisposable
     public EraRuntime UseModuleResolver(Func<string, string?> resolver)
     {
         _moduleResolver = resolver;
+        return this;
+    }
+
+    /// <summary>
+    /// 预注册已由 <see cref="EraScript.Workspace.EraWorkspace"/> 编译好的模块导出表，
+    /// 使运行期 <c>import { ... } from "path"</c> 直接命中编译缓存（无需二次重编，且完整保留跨文件 <c>partial</c> 与源代码生成器产物）。
+    /// </summary>
+    public EraRuntime RegisterModule(string modulePath, LuaValue exports)
+    {
+        _moduleCache[modulePath] = exports;
         return this;
     }
 
@@ -98,12 +225,119 @@ public sealed class EraRuntime : IDisposable
         return this;
     }
 
+    private EraFlowController? _flow;
+
+    public EraFlowController? Flow => _flow;
+
+    /// <summary>
+    /// 启用一等交互挂起与阶段切换原语（向脚本暴露强类型 <c>Flow.suspend</c> / <c>Flow.transition</c> / <c>Flow.current_stage</c>）。
+    /// </summary>
+    public EraRuntime UseFlow(EraFlowController? controller = null)
+    {
+        _flow = controller ?? new EraFlowController();
+        var flowTbl = new LuaTable();
+        flowTbl["suspend"] = new LuaFunction(async (ctx, ct) =>
+        {
+            string kind = ctx.HasArgument(0) ? FormatLuaValue(ctx.GetArgument(0)) : "input";
+            string prompt = ctx.HasArgument(1) && ctx.GetArgument(1).Type != LuaValueType.Nil
+                ? FormatLuaValue(ctx.GetArgument(1))
+                : "";
+            var choices = new List<string>();
+            if (ctx.HasArgument(2) && ctx.GetArgument(2).TryRead<LuaTable>(out var choiceTbl))
+            {
+                int len = choiceTbl.ArrayLength;
+                for (int i = 1; i <= len; i++)
+                {
+                    choices.Add(FormatLuaValue(choiceTbl[i]));
+                }
+            }
+
+            var req = new EraInteractionRequest(kind, prompt, choices);
+            var resp = await _flow.SuspendAsync(req, ct);
+            return ctx.Return(resp.Value);
+        });
+
+        flowTbl["transition"] = new LuaFunction((ctx, _) =>
+        {
+            string stage = ctx.HasArgument(0) ? FormatLuaValue(ctx.GetArgument(0)) : "";
+            object? payload = null;
+            if (ctx.HasArgument(1) && ctx.GetArgument(1).Type != LuaValueType.Nil)
+            {
+                var arg = ctx.GetArgument(1);
+                payload = arg.Type switch
+                {
+                    LuaValueType.String => arg.Read<string>(),
+                    LuaValueType.Boolean => arg.Read<bool>(),
+                    LuaValueType.Number => arg.Read<double>(),
+                    LuaValueType.Table => arg.Read<LuaTable>(),
+                    _ => arg.ToString(),
+                };
+            }
+            _flow.RequestTransition(stage, payload);
+            return new(ctx.Return());
+        });
+
+        flowTbl["current_stage"] = new LuaFunction((ctx, _) =>
+            new(ctx.Return(_flow.CurrentStage)));
+
+        _state.Environment["Flow"] = flowTbl;
+        EraFlowController.RegisterFlowCatalog(_compiler.Catalog);
+        return this;
+    }
+
+    /// <summary>
+    /// 启动受控阶段状态机循环（配合脚本侧 <c>Flow.transition(nextStage)</c> 使用）。
+    /// </summary>
+    public ValueTask<IReadOnlyList<string>> RunStageLoopAsync(
+        string initialStage,
+        Func<string, object?, CancellationToken, ValueTask<bool>> stageExecutor,
+        object? initialPayload = null,
+        int maxTransitions = 10_000,
+        CancellationToken ct = default)
+    {
+        if (_flow is null) UseFlow();
+        return _flow!.RunStageLoopAsync(initialStage, stageExecutor, initialPayload, maxTransitions, ct);
+    }
+
     /// <summary>
     /// 配置沙箱执行配额（最大步数预算与单次执行超时），防止不受信任脚本通过死循环或无限递归卡死宿主线程。
     /// </summary>
     public EraRuntime UseSandboxLimits(EraSandboxLimits limits)
     {
         _sandboxGuard.Configure(limits);
+        return this;
+    }
+
+    /// <summary>
+    /// 配置编译器提示与非阻塞告警开关（如关闭 <c>ERA401</c> Lua 兼容写法提示、<c>ERA214</c> 属性拼写提示等）。
+    /// </summary>
+    public EraRuntime ConfigureDiagnostics(Action<EraDiagnosticOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        configure(_compiler.DiagnosticOptions);
+        return this;
+    }
+
+    /// <summary>
+    /// 快速关闭非阻塞提示：不传参时一键关闭全部非阻塞提示（Info/Lua 兼容/拼写/本地化提示）；传入诊断码时仅屏蔽指定代码（Error 始终保留）。
+    /// </summary>
+    public EraRuntime SuppressHints(params string[] codes)
+    {
+        if (codes.Length == 0)
+        {
+            _compiler.DiagnosticOptions = EraDiagnosticOptions.Quiet();
+        }
+        else
+        {
+            foreach (string code in codes)
+            {
+                if (!string.IsNullOrWhiteSpace(code))
+                {
+                    _compiler.DiagnosticOptions.SuppressedCodes.Add(code.Trim());
+                }
+            }
+        }
+
         return this;
     }
 
@@ -193,7 +427,9 @@ public sealed class EraRuntime : IDisposable
             eraSource,
             filePath,
             emitOptions: EraEmitOptions.ForTarget(LuaTarget.Lua52, emitSandboxGuard: _sandboxGuard.IsEnabled),
-            strictFileSeparation: strictFileSeparation);
+            strictFileSeparation: strictFileSeparation,
+            fileSystem: _fileSystem,
+            enforceWorkspaceBoundary: _fileSystem is not null);
         if (!compiled.Success)
         {
             if (throwOnCompileErrors)
@@ -210,15 +446,32 @@ public sealed class EraRuntime : IDisposable
         }
 
         _sandboxGuard.BeginExecution(filePath, ct);
+        _executingFileStack.Push(filePath);
 
         try
         {
             var results = await _state.DoStringAsync(compiled.LuaCode, chunkName: filePath, ct);
             return (compiled, results);
         }
+        catch (EraStageTransitionException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (_flow?.TryConsumeTransition(ex) is { } transition)
+        {
+            throw new EraStageTransitionException(transition);
+        }
         catch (EraSandboxLimitException)
         {
             throw;
+        }
+        catch (EraSecurityException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex.InnerException is EraSecurityException secEx)
+        {
+            throw secEx;
         }
         catch (Exception ex) when (_sandboxGuard.LastViolation is { } violation)
         {
@@ -227,6 +480,10 @@ public sealed class EraRuntime : IDisposable
         catch (LuaRuntimeException ex)
         {
             throw RemapRuntimeException(filePath, ex);
+        }
+        finally
+        {
+            if (_executingFileStack.Count > 0) _executingFileStack.Pop();
         }
     }
 
@@ -242,6 +499,14 @@ public sealed class EraRuntime : IDisposable
         try
         {
             return await _state.CallAsync(function, args ?? [], ct);
+        }
+        catch (EraStageTransitionException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (_flow?.TryConsumeTransition(ex) is { } transition)
+        {
+            throw new EraStageTransitionException(transition);
         }
         catch (LuaRuntimeException ex)
         {
@@ -271,7 +536,10 @@ public sealed class EraRuntime : IDisposable
 
     private void InstallRuntimeIntrinsics()
     {
-        // 沙箱执行步数/超时守卫（仅在启用 UseSandboxLimits 时由编译器在循环与函数入口插桩调用）
+        // 1. 复用最小安全表原语（setmetatable / getmetatable / type / next），零 Lua 标准库暴露
+        LuaCSharpBackend.InstallMinimalSafePrimitives(_state);
+
+        // 2. 安装 C# 宿主桥接原语（与 EraRuntimeBootstrap.HostBridgeIntrinsicNames 保持 1:1 单点真源对齐）
         _state.Environment["__era_tick"] = new LuaFunction((ctx, _) =>
         {
             int line = ctx.HasArgument(0) ? (int)ctx.GetArgument<double>(0) : 1;
@@ -279,237 +547,13 @@ public sealed class EraRuntime : IDisposable
             return new(ctx.Return());
         });
 
-        // 最小安全 setmetatable：仅为编译器生成的 class 实例设置元表，不暴露完整 Lua base 库
-        _state.Environment["setmetatable"] = new LuaFunction((ctx, _) =>
+        _state.Environment["__era_panic"] = new LuaFunction((ctx, _) =>
         {
-            var table = ctx.GetArgument<LuaTable>(0);
-            table.Metatable = ctx.HasArgument(1) ? ctx.GetArgument<LuaTable>(1) : null;
-            return new(ctx.Return(table));
+            string msg = ctx.HasArgument(0) ? FormatLuaValue(ctx.GetArgument(0)) : "EraScript runtime panic";
+            throw new InvalidOperationException(msg);
         });
 
-        // ?. 安全属性读取
-        _state.Environment["__era_opt"] = new LuaFunction(async (ctx, ct) =>
-        {
-            var obj = ctx.ArgumentCount > 0 ? ctx.GetArgument(0) : LuaValue.Nil;
-            if (obj.Type == LuaValueType.Nil) return ctx.Return(LuaValue.Nil);
-            var key = ctx.GetArgument(1);
-            var value = await ctx.State.GetTableAsync(obj, key, ct);
-            return ctx.Return(value);
-        });
-
-        // ?.(...) 安全调用
-        _state.Environment["__era_opt_call"] = new LuaFunction(async (ctx, ct) =>
-        {
-            var fn = ctx.ArgumentCount > 0 ? ctx.GetArgument(0) : LuaValue.Nil;
-            if (fn.Type == LuaValueType.Nil) return ctx.Return(LuaValue.Nil);
-
-            var args = new LuaValue[Math.Max(0, ctx.ArgumentCount - 1)];
-            for (int i = 1; i < ctx.ArgumentCount; i++)
-            {
-                args[i - 1] = ctx.GetArgument(i);
-            }
-
-            var res = await ctx.State.CallAsync(fn, args, ct);
-            return res.Length > 0 ? ctx.Return(res[0]) : ctx.Return(LuaValue.Nil);
-        });
-
-        // ?? 空值合并：严格仅当左侧为 nil 时回退，false 不会被覆盖！
-        _state.Environment["__era_coalesce"] = new LuaFunction((ctx, _) =>
-        {
-            var a = ctx.ArgumentCount > 0 ? ctx.GetArgument(0) : LuaValue.Nil;
-            var b = ctx.ArgumentCount > 1 ? ctx.GetArgument(1) : LuaValue.Nil;
-            return new(ctx.Return(a.Type == LuaValueType.Nil ? b : a));
-        });
-
-        // record / object 不可变浅拷贝覆盖：src with { a = 1, b = 2 }
-        _state.Environment["__era_with"] = new LuaFunction((ctx, _) =>
-        {
-            var src = ctx.GetArgument<LuaTable>(0);
-            var overrides = ctx.GetArgument<LuaTable>(1);
-
-            var copy = new LuaTable { Metatable = src.Metatable };
-            foreach (var kv in src)
-            {
-                copy[kv.Key] = kv.Value;
-            }
-
-            foreach (var kv in overrides)
-            {
-                copy[kv.Key] = kv.Value;
-            }
-
-            return new(ctx.Return(copy));
-        });
-
-        // 数组展开 [...a, x, ...b]
-        _state.Environment["__era_spread_array"] = new LuaFunction((ctx, _) =>
-        {
-            var parts = ctx.GetArgument<LuaTable>(0);
-            var result = new LuaTable();
-            int outIdx = 1;
-            int partsLen = parts.ArrayLength;
-
-            for (int i = 1; i <= partsLen; i++)
-            {
-                if (!parts[i].TryRead<LuaTable>(out var part)) continue;
-                bool isSpread = part["__spread"].TryRead<bool>(out var sp) && sp;
-                var val = part["value"];
-
-                if (isSpread)
-                {
-                    if (val.TryRead<LuaTable>(out var sub))
-                    {
-                        int subLen = sub.ArrayLength;
-                        for (int j = 1; j <= subLen; j++)
-                        {
-                            result[outIdx++] = sub[j];
-                        }
-                    }
-                }
-                else
-                {
-                    result[outIdx++] = val;
-                }
-            }
-
-            return new(ctx.Return(result));
-        });
-
-        // 对象展开 { ...baseObj, k: v }
-        _state.Environment["__era_spread_obj"] = new LuaFunction((ctx, _) =>
-        {
-            var items = ctx.GetArgument<LuaTable>(0);
-            var result = new LuaTable();
-            int len = items.ArrayLength;
-
-            for (int i = 1; i <= len; i++)
-            {
-                if (!items[i].TryRead<LuaTable>(out var item)) continue;
-                bool isSpread = item["__spread"].TryRead<bool>(out var sp) && sp;
-                var val = item["value"];
-
-                if (isSpread)
-                {
-                    if (val.TryRead<LuaTable>(out var sub))
-                    {
-                        foreach (var kv in sub)
-                        {
-                            result[kv.Key] = kv.Value;
-                        }
-                    }
-                }
-                else
-                {
-                    var key = item["key"];
-                    if (key.Type != LuaValueType.Nil)
-                    {
-                        result[key] = val;
-                    }
-                }
-            }
-
-            return new(ctx.Return(result));
-        });
-
-        // 0-based 半开区间切片 [start..end]
-        _state.Environment["__era_slice"] = new LuaFunction((ctx, _) =>
-        {
-            var arr = ctx.GetArgument<LuaTable>(0);
-            int arrLen = arr.ArrayLength;
-            int start = (int)ctx.GetArgument<double>(1);
-            int end = ctx.HasArgument(2) ? (int)ctx.GetArgument<double>(2) : arrLen;
-
-            start = Math.Clamp(start, 0, arrLen);
-            end = Math.Clamp(end, start, arrLen);
-
-            var result = new LuaTable();
-            int outIdx = 1;
-            for (int i = start; i < end; i++)
-            {
-                result[outIdx++] = arr[i + 1];
-            }
-
-            return new(ctx.Return(result));
-        });
-
-        // C# 倒数索引 arr[^n]
-        _state.Environment["__era_index_end"] = new LuaFunction((ctx, _) =>
-        {
-            var arr = ctx.GetArgument<LuaTable>(0);
-            int fromEnd = (int)ctx.GetArgument<double>(1);
-            int luaIndex = arr.ArrayLength - fromEnd + 1;
-            if (luaIndex < 1 || luaIndex > arr.ArrayLength)
-            {
-                return new(ctx.Return(LuaValue.Nil));
-            }
-
-            return new(ctx.Return(arr[luaIndex]));
-        });
-
-        // in / not in 成员测试
-        _state.Environment["__era_in"] = new LuaFunction((ctx, _) =>
-        {
-            var item = ctx.GetArgument(0);
-            var collection = ctx.GetArgument(1);
-
-            if (collection.TryRead<LuaTable>(out var tbl))
-            {
-                int len = tbl.ArrayLength;
-                for (int i = 1; i <= len; i++)
-                {
-                    if (tbl[i].Equals(item))
-                    {
-                        return new(ctx.Return(true));
-                    }
-                }
-
-                if (item.Type != LuaValueType.Nil && tbl[item].Type != LuaValueType.Nil)
-                {
-                    return new(ctx.Return(true));
-                }
-
-                return new(ctx.Return(false));
-            }
-
-            if (collection.TryRead<string>(out var str) && item.TryRead<string>(out var sub))
-            {
-                return new(ctx.Return(str.Contains(sub, StringComparison.Ordinal)));
-            }
-
-            return new(ctx.Return(false));
-        });
-
-        // 零依赖无状态迭代器，用于 for (let x of xs) 与列表推导
-        var tableIterFn = new LuaFunction((ctx, _) =>
-        {
-            if (!ctx.GetArgument(0).TryRead<LuaTable>(out var tbl))
-            {
-                return new(ctx.Return(LuaValue.Nil));
-            }
-
-            int nextIdx = (int)ctx.GetArgument<double>(1) + 1;
-            if (nextIdx > tbl.ArrayLength)
-            {
-                return new(ctx.Return(LuaValue.Nil));
-            }
-
-            return new(ctx.Return(nextIdx, tbl[nextIdx]));
-        });
-
-        var emptyIterFn = new LuaFunction((ctx, _) => new(ctx.Return(LuaValue.Nil)));
-
-        _state.Environment["__era_iter"] = new LuaFunction((ctx, _) =>
-        {
-            var collection = ctx.ArgumentCount > 0 ? ctx.GetArgument(0) : LuaValue.Nil;
-            if (collection.TryRead<LuaTable>(out var tbl))
-            {
-                return new(ctx.Return(tableIterFn, tbl, 0));
-            }
-
-            return new(ctx.Return(emptyIterFn, LuaValue.Nil, 0));
-        });
-
-        // .length 通用求长
+        // .length 通用求长（UTF-8 Rune 安全）
         _state.Environment["__era_len"] = new LuaFunction((ctx, _) =>
         {
             var val = ctx.ArgumentCount > 0 ? ctx.GetArgument(0) : LuaValue.Nil;
@@ -533,172 +577,12 @@ public sealed class EraRuntime : IDisposable
             return new(ctx.Return(FormatLuaValue(val)));
         });
 
-        // 数组集合方法（全部支持异步回调！）
-        _state.Environment["__era_push"] = new LuaFunction((ctx, _) =>
+        // 字符串子串包含测试（供 PureLuaIntrinsicsChunk 中的 __era_in 复用）
+        _state.Environment["__era_str_contains"] = new LuaFunction((ctx, _) =>
         {
-            var arr = ctx.GetArgument<LuaTable>(0);
-            var item = ctx.GetArgument(1);
-            int next = arr.ArrayLength + 1;
-            arr[next] = item;
-            return new(ctx.Return(next));
-        });
-
-        _state.Environment["__era_filter"] = new LuaFunction(async (ctx, ct) =>
-        {
-            var arr = ctx.GetArgument<LuaTable>(0);
-            var fn = ctx.GetArgument<LuaFunction>(1);
-            var result = new LuaTable();
-            int len = arr.ArrayLength;
-            int outIdx = 1;
-
-            for (int i = 1; i <= len; i++)
-            {
-                var item = arr[i];
-                var res = await ctx.State.CallAsync(fn, [item, i - 1], ct);
-                if (res.Length > 0 && res[0].ToBoolean())
-                {
-                    result[outIdx++] = item;
-                }
-            }
-
-            return ctx.Return(result);
-        });
-
-        _state.Environment["__era_map"] = new LuaFunction(async (ctx, ct) =>
-        {
-            var arr = ctx.GetArgument<LuaTable>(0);
-            var fn = ctx.GetArgument<LuaFunction>(1);
-            var result = new LuaTable();
-            int len = arr.ArrayLength;
-
-            for (int i = 1; i <= len; i++)
-            {
-                var res = await ctx.State.CallAsync(fn, [arr[i], i - 1], ct);
-                result[i] = res.Length > 0 ? res[0] : LuaValue.Nil;
-            }
-
-            return ctx.Return(result);
-        });
-
-        _state.Environment["__era_find"] = new LuaFunction(async (ctx, ct) =>
-        {
-            var arr = ctx.GetArgument<LuaTable>(0);
-            var fn = ctx.GetArgument<LuaFunction>(1);
-            int len = arr.ArrayLength;
-
-            for (int i = 1; i <= len; i++)
-            {
-                var item = arr[i];
-                var res = await ctx.State.CallAsync(fn, [item, i - 1], ct);
-                if (res.Length > 0 && res[0].ToBoolean())
-                {
-                    return ctx.Return(item);
-                }
-            }
-
-            return ctx.Return(LuaValue.Nil);
-        });
-
-        _state.Environment["__era_some"] = new LuaFunction(async (ctx, ct) =>
-        {
-            var arr = ctx.GetArgument<LuaTable>(0);
-            var fn = ctx.GetArgument<LuaFunction>(1);
-            int len = arr.ArrayLength;
-
-            for (int i = 1; i <= len; i++)
-            {
-                var res = await ctx.State.CallAsync(fn, [arr[i], i - 1], ct);
-                if (res.Length > 0 && res[0].ToBoolean())
-                {
-                    return ctx.Return(true);
-                }
-            }
-
-            return ctx.Return(false);
-        });
-
-        _state.Environment["__era_every"] = new LuaFunction(async (ctx, ct) =>
-        {
-            var arr = ctx.GetArgument<LuaTable>(0);
-            var fn = ctx.GetArgument<LuaFunction>(1);
-            int len = arr.ArrayLength;
-
-            for (int i = 1; i <= len; i++)
-            {
-                var res = await ctx.State.CallAsync(fn, [arr[i], i - 1], ct);
-                if (res.Length == 0 || !res[0].ToBoolean())
-                {
-                    return ctx.Return(false);
-                }
-            }
-
-            return ctx.Return(true);
-        });
-
-        _state.Environment["__era_count"] = new LuaFunction(async (ctx, ct) =>
-        {
-            var arr = ctx.GetArgument<LuaTable>(0);
-            int len = arr.ArrayLength;
-            if (!ctx.HasArgument(1))
-            {
-                return ctx.Return(len);
-            }
-
-            var fn = ctx.GetArgument<LuaFunction>(1);
-            int count = 0;
-            for (int i = 1; i <= len; i++)
-            {
-                var res = await ctx.State.CallAsync(fn, [arr[i], i - 1], ct);
-                if (res.Length > 0 && res[0].ToBoolean())
-                {
-                    count++;
-                }
-            }
-
-            return ctx.Return(count);
-        });
-
-        _state.Environment["__era_sort_by"] = new LuaFunction(async (ctx, ct) =>
-        {
-            var arr = ctx.GetArgument<LuaTable>(0);
-            var keyFn = ctx.GetArgument<LuaFunction>(1);
-            int len = arr.ArrayLength;
-
-            var items = new List<(LuaValue Value, LuaValue Key, int OriginalIndex)>(len);
-            for (int i = 1; i <= len; i++)
-            {
-                var item = arr[i];
-                var res = await ctx.State.CallAsync(keyFn, [item], ct);
-                items.Add((item, res.Length > 0 ? res[0] : LuaValue.Nil, i));
-            }
-
-            items.Sort((a, b) =>
-            {
-                int cmp = CompareLuaValues(a.Key, b.Key);
-                return cmp != 0 ? cmp : a.OriginalIndex.CompareTo(b.OriginalIndex);
-            });
-
-            var result = new LuaTable();
-            for (int i = 0; i < items.Count; i++)
-            {
-                result[i + 1] = items[i].Value;
-            }
-
-            return ctx.Return(result);
-        });
-
-        _state.Environment["__era_take"] = new LuaFunction((ctx, _) =>
-        {
-            var arr = ctx.GetArgument<LuaTable>(0);
-            int n = Math.Max(0, (int)ctx.GetArgument<double>(1));
-            int count = Math.Min(n, arr.ArrayLength);
-            var result = new LuaTable();
-            for (int i = 1; i <= count; i++)
-            {
-                result[i] = arr[i];
-            }
-
-            return new(ctx.Return(result));
+            string haystack = ctx.ArgumentCount > 0 ? FormatLuaValue(ctx.GetArgument(0)) : string.Empty;
+            string needle = ctx.ArgumentCount > 1 ? FormatLuaValue(ctx.GetArgument(1)) : string.Empty;
+            return new(ctx.Return(haystack.Contains(needle, StringComparison.Ordinal)));
         });
 
         // 角色表情直呼：dmg.smile("...", opts) -> __era_say(dmg, "smile", "...", opts)
@@ -731,61 +615,159 @@ public sealed class EraRuntime : IDisposable
             return new(ctx.Return());
         });
 
-        // 声明式配置注册
+        // 声明式配置注册（同步回填强类型配置表 Game / Flags / Items / Locations / Charas / Talents）
         _state.Environment["__era_register_config"] = new LuaFunction((ctx, _) =>
         {
             string kind = ctx.GetArgument<string>(0);
-            string? key = ctx.HasArgument(1) ? ctx.GetArgument<string>(1) : null;
+            string? key = ctx.HasArgument(1) && ctx.GetArgument(1).Type != LuaValueType.Nil
+                ? ctx.GetArgument<string>(1)
+                : null;
             var data = ctx.GetArgument<LuaTable>(2);
 
             Configs.Register(kind, key, data);
+            HydrateTypedConfigGlobal(kind, key, data);
             return new(ctx.Return());
         });
 
-        // 模块导入（带缓存）
+        // 模块导入（带缓存 + 沙箱虚拟文件系统边界隔离）
         _state.Environment["__era_import"] = new LuaFunction(async (ctx, ct) =>
         {
             string modulePath = ctx.GetArgument<string>(0);
-            if (_moduleCache.TryGetValue(modulePath, out var cached))
+            string? currentFile = _executingFileStack.Count > 0 ? _executingFileStack.Peek() : null;
+            string cacheKey = modulePath;
+            string? source;
+
+            if (_fileSystem is not null)
             {
-                return ctx.Return(cached);
+                string? resolved = _fileSystem.ResolveImportPath(modulePath, currentFile);
+                if (resolved is null)
+                {
+                    if (_moduleCache.TryGetValue(modulePath, out var preCached))
+                    {
+                        return ctx.Return(preCached);
+                    }
+
+                    throw new FileNotFoundException($"虚拟文件系统找不到模块 '{modulePath}'。");
+                }
+
+                cacheKey = resolved;
+                if (_moduleCache.TryGetValue(cacheKey, out var cachedVfs))
+                {
+                    return ctx.Return(cachedVfs);
+                }
+
+                source = await _fileSystem.ReadAllTextAsync(resolved, ct);
+            }
+            else
+            {
+                if (_moduleCache.TryGetValue(modulePath, out var cached))
+                {
+                    return ctx.Return(cached);
+                }
+
+                if (_moduleResolver is null)
+                {
+                    throw new InvalidOperationException($"无法解析模块 '{modulePath}'：未配置 FileSystem 或 ModuleResolver。");
+                }
+
+                source = _moduleResolver(modulePath);
+                if (source is null)
+                {
+                    throw new FileNotFoundException($"找不到 EraScript 模块 '{modulePath}'。");
+                }
             }
 
-            if (_moduleResolver is null)
+            LuaValue exported;
+            if (cacheKey.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidOperationException($"无法解析模块 '{modulePath}'：未配置 ModuleResolver。");
+                var rawLuaResults = await _state.DoStringAsync(source, chunkName: cacheKey, ct);
+                exported = rawLuaResults.Length > 0 ? rawLuaResults[0] : new LuaTable();
+            }
+            else
+            {
+                var (_, results) = await ExecuteAsync(source, cacheKey, throwOnCompileErrors: true, ct);
+                exported = results.Length > 0 ? results[0] : new LuaTable();
             }
 
-            string? source = _moduleResolver(modulePath);
-            if (source is null)
-            {
-                throw new FileNotFoundException($"找不到 EraScript 模块 '{modulePath}'。");
-            }
-
-            var (_, results) = await ExecuteAsync(source, modulePath, throwOnCompileErrors: true, ct);
-            var exported = results.Length > 0 ? results[0] : new LuaTable();
-            _moduleCache[modulePath] = exported;
+            _moduleCache[cacheKey] = exported;
             return ctx.Return(exported);
         });
 
-        // 脚本包含
+        // 脚本包含（同步接入虚拟文件系统沙箱隔离）
         _state.Environment["__era_include"] = new LuaFunction(async (ctx, ct) =>
         {
             string path = ctx.GetArgument<string>(0);
-            if (_moduleResolver is null)
+            string? currentFile = _executingFileStack.Count > 0 ? _executingFileStack.Peek() : null;
+            string effectivePath = path;
+            string? source;
+
+            if (_fileSystem is not null)
             {
-                throw new InvalidOperationException($"无法解析 include '{path}'：未配置 ModuleResolver。");
+                string? resolved = _fileSystem.ResolveImportPath(path, currentFile);
+                if (resolved is null)
+                {
+                    throw new FileNotFoundException($"虚拟文件系统找不到 include 文件 '{path}'。");
+                }
+
+                effectivePath = resolved;
+                source = await _fileSystem.ReadAllTextAsync(resolved, ct);
+            }
+            else
+            {
+                if (_moduleResolver is null)
+                {
+                    throw new InvalidOperationException($"无法解析 include '{path}'：未配置 FileSystem 或 ModuleResolver。");
+                }
+
+                source = _moduleResolver(path);
+                if (source is null)
+                {
+                    throw new FileNotFoundException($"找不到 EraScript 文件 '{path}'。");
+                }
             }
 
-            string? source = _moduleResolver(path);
-            if (source is null)
-            {
-                throw new FileNotFoundException($"找不到 EraScript 文件 '{path}'。");
-            }
-
-            await ExecuteAsync(source, path, throwOnCompileErrors: true, ct);
+            await ExecuteAsync(source, effectivePath, throwOnCompileErrors: true, ct);
             return ctx.Return();
         });
+
+        // 3. 直接执行 EraRuntimeBootstrap 单源纯 Lua 原语脚本（彻底消除双份维护风险，同时在 LuaCSharp 中原生支持异步回调挂起）
+        _state.DoStringAsync(EraRuntimeBootstrap.PureLuaIntrinsicsChunk, "<era_bootstrap>.lua")
+            .AsTask()
+            .GetAwaiter()
+            .GetResult();
+    }
+
+    private void HydrateTypedConfigGlobal(string kind, string? key, LuaTable data)
+    {
+        string kindLower = kind.ToLowerInvariant();
+        if (kindLower == "game" && string.IsNullOrWhiteSpace(key))
+        {
+            if (_state.Environment["Game"].TryRead<LuaTable>(out var existing))
+            {
+                foreach (var kv in data)
+                {
+                    existing[kv.Key] = kv.Value;
+                }
+            }
+            else
+            {
+                _state.Environment["Game"] = data;
+            }
+
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(key)) return;
+        string? registryName = HostTypeCatalog.MapConfigKindToRegistryName(kindLower);
+        if (registryName is null) return;
+
+        if (!_state.Environment[registryName].TryRead<LuaTable>(out var reg))
+        {
+            reg = new LuaTable();
+            _state.Environment[registryName] = reg;
+        }
+
+        reg[key] = data;
     }
 
     private static string FormatLuaValue(LuaValue val) => val.Type switch
@@ -805,21 +787,6 @@ public sealed class EraRuntime : IDisposable
         }
 
         return d.ToString("G", CultureInfo.InvariantCulture);
-    }
-
-    private static int CompareLuaValues(LuaValue a, LuaValue b)
-    {
-        if (a.TryRead<double>(out var da) && b.TryRead<double>(out var db))
-        {
-            return da.CompareTo(db);
-        }
-
-        if (a.TryRead<string>(out var sa) && b.TryRead<string>(out var sb))
-        {
-            return string.CompareOrdinal(sa, sb);
-        }
-
-        return string.CompareOrdinal(FormatLuaValue(a), FormatLuaValue(b));
     }
 
     public void Dispose()

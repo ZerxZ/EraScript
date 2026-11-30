@@ -106,8 +106,8 @@ public sealed class TypeCheckerTests
 
         string badTrait = """
             function check(c: Chara) {
-                const ok = c.traits.spellcaster
-                const bad = c.traits.unknown_trait_xyz
+                const ok = c.talents.spellcaster
+                const bad = c.talents.unknown_talent_xyz
             }
             """;
         var r2 = _compiler.Compile(badTrait, "bad_trait.ers");

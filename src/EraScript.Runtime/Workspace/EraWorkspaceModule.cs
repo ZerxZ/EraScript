@@ -30,14 +30,7 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
     public void Define(int wsId, string key, LuaValue value)
     {
         var ws = GetWorkspace(wsId);
-        object? clrVal = value.Type switch
-        {
-            LuaValueType.Boolean => value.Read<bool>(),
-            LuaValueType.String => value.Read<string>(),
-            LuaValueType.Number => ConvertNumber(value.Read<double>()),
-            _ => null,
-        };
-        ws.Define(key, clrVal);
+        ws.Define(key, ConvertLuaValue(value));
     }
 
     public void SetOutput(int wsId, string outputDir, bool emitLua = true)
@@ -65,6 +58,23 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
     public void SetStrictRoles(int wsId, bool strictFileSeparation)
     {
         GetWorkspace(wsId).Options.StrictFileSeparation = strictFileSeparation;
+    }
+
+    public void SetHints(int wsId, bool enabled)
+    {
+        var d = GetWorkspace(wsId).Options.Diagnostics;
+        d.EnableInfoHints = enabled;
+        d.EnableLuaCompatHints = enabled;
+        d.EnableUnknownFieldWarnings = enabled;
+        d.EnableLocalizationWarnings = enabled;
+    }
+
+    public void SuppressDiagnostic(int wsId, string code)
+    {
+        if (!string.IsNullOrWhiteSpace(code))
+        {
+            GetWorkspace(wsId).Options.Diagnostics.SuppressedCodes.Add(code.Trim());
+        }
     }
 
     public void UseLuarc(int wsId, string luaRcPath = ".luarc.json") =>
@@ -108,6 +118,8 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
     public void AddBuildDir(int wsId, string dirPath, string pattern = "*") =>
         GetWorkspace(wsId).AddBuildDirectory(dirPath, pattern);
 
+    public void AddDataDir(int wsId, string dirPath) => GetWorkspace(wsId).AddDataDirectory(dirPath);
+
     public void AddConfigDir(int wsId, string dirPath) => GetWorkspace(wsId).AddConfigDirectory(dirPath);
 
     public void AddScriptDir(int wsId, string dirPath) => GetWorkspace(wsId).AddScriptDirectory(dirPath);
@@ -122,29 +134,7 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
         var ws = GetWorkspace(wsId);
         ws.OnMessageAsync(async (msg, ct) =>
         {
-            var tbl = new LuaTable
-            {
-                ["kind"] = msg.Kind.ToString(),
-                ["workspace"] = msg.WorkspaceName,
-            };
-
-            if (msg.FilePath is not null) tbl["file"] = msg.FilePath;
-            if (msg.FileKind is { } fk) tbl["file_kind"] = fk.ToString();
-            if (msg.Phase is not null) tbl["phase"] = msg.Phase;
-            if (msg.LuaCode is not null) tbl["lua_code"] = msg.LuaCode;
-            if (msg.Diagnostic is not null)
-            {
-                tbl["code"] = msg.Diagnostic.Code;
-                tbl["severity"] = msg.Diagnostic.Severity.ToString();
-                tbl["message"] = msg.Diagnostic.Message;
-            }
-
-            if (msg.ParaTranzEntries is not null)
-            {
-                tbl["paratranz_count"] = msg.ParaTranzEntries.Count;
-            }
-
-            await state.CallAsync(callback, [tbl], ct);
+            await state.CallAsync(callback, [ToMessageTable(msg)], ct);
         });
     }
 
@@ -152,7 +142,51 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
     {
         var ws = GetWorkspace(wsId);
         var result = await ws.BuildAsync(ct);
+        return ToReportTable(result);
+    }
 
+    private EraWorkspace GetWorkspace(int wsId) =>
+        _workspaces.TryGetValue(wsId, out var ws)
+            ? ws
+            : throw new KeyNotFoundException($"找不到 EraScript 工作台句柄: {wsId}");
+
+    internal static object? ConvertLuaValue(LuaValue value) => value.Type switch
+    {
+        LuaValueType.Boolean => value.Read<bool>(),
+        LuaValueType.String => value.Read<string>(),
+        LuaValueType.Number => ConvertNumber(value.Read<double>()),
+        _ => null,
+    };
+
+    internal static LuaTable ToMessageTable(EraWorkspaceMessage msg)
+    {
+        var tbl = new LuaTable
+        {
+            ["kind"] = msg.Kind.ToString(),
+            ["workspace"] = msg.WorkspaceName,
+        };
+
+        if (msg.FilePath is not null) tbl["file"] = msg.FilePath;
+        if (msg.FileKind is { } fk) tbl["file_kind"] = fk.ToString();
+        if (msg.Phase is not null) tbl["phase"] = msg.Phase;
+        if (msg.LuaCode is not null) tbl["lua_code"] = msg.LuaCode;
+        if (msg.Diagnostic is not null)
+        {
+            tbl["code"] = msg.Diagnostic.Code;
+            tbl["severity"] = msg.Diagnostic.Severity.ToString();
+            tbl["message"] = msg.Diagnostic.Message;
+        }
+
+        if (msg.ParaTranzEntries is not null)
+        {
+            tbl["paratranz_count"] = msg.ParaTranzEntries.Count;
+        }
+
+        return tbl;
+    }
+
+    internal static LuaTable ToReportTable(EraWorkspaceBuildResult result)
+    {
         var luaByFile = new LuaTable();
         foreach (var unit in result.Units)
         {
@@ -167,6 +201,22 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
         int configCount = result.Units.Count(u => u.FileKind == Ast.EraFileKind.Config);
         int kojoCount = result.Units.Count(u => u.FileKind == Ast.EraFileKind.Kojo);
         int scriptCount = result.Units.Count(u => u.FileKind == Ast.EraFileKind.Script);
+        int parsedCount = result.Messages.Count(m => m.Kind == EraWorkspaceMessageKind.FileParsed);
+
+        var diagTable = new LuaTable();
+        int diagIdx = 1;
+        foreach (var d in result.Diagnostics)
+        {
+            diagTable[diagIdx++] = $"{d.Span.FilePath} [{d.Code}] {d.Severity}: {d.Message}";
+        }
+
+        var genFilesTable = new LuaTable();
+        int genIdx = 1;
+        var generatedSources = result.GeneratedSources ?? [];
+        foreach (var g in generatedSources)
+        {
+            genFilesTable[genIdx++] = g.VirtualPath;
+        }
 
         var report = new LuaTable
         {
@@ -176,8 +226,12 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
             ["config_count"] = configCount,
             ["kojo_count"] = kojoCount,
             ["script_count"] = scriptCount,
+            ["parsed_count"] = parsedCount,
+            ["generated_count"] = generatedSources.Count,
+            ["generated_files"] = genFilesTable,
             ["error_count"] = errors,
             ["warning_count"] = warnings,
+            ["diagnostics"] = diagTable,
             ["paratranz_count"] = result.ParaTranzEntries.Count,
             ["lua_by_file"] = luaByFile,
         };
@@ -198,11 +252,6 @@ public sealed partial class EraWorkspaceModule(LuaState state, string? baseDirec
 
         return report;
     }
-
-    private EraWorkspace GetWorkspace(int wsId) =>
-        _workspaces.TryGetValue(wsId, out var ws)
-            ? ws
-            : throw new KeyNotFoundException($"找不到 EraScript 工作台句柄: {wsId}");
 
     private static object ConvertNumber(double d) =>
         !double.IsNaN(d) && !double.IsInfinity(d) && Math.Truncate(d) == d && Math.Abs(d) < 1e15

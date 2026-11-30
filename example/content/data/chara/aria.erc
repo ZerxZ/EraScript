@@ -1,0 +1,18 @@
+// example/content/data/chara/aria.erc
+// Xmake 风格角色实体对象声明：通过 includes 继承公共默认配置，支持 bool / graded / enum 三形态素質
+
+includes("../base_defaults.erc")
+
+chara("aria")
+    set_id(1001)
+    set_name("艾莉娅")
+    set_call_name("艾莉娅")
+    set_color("#60a5fa")
+    set_kojo_style("cheerful")
+    set_bio("星光咖啡馆的首席咖啡师，元气又细心。")
+    add_talents("barista_ace", "gentle")
+    set_talent("bravery", 1)
+    set_talent("element", "light")
+    set_skills({ speech: 2, cooking: 3 })
+    set_relations({ leo: 130 })
+    set_favor(45)

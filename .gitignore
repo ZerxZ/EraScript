@@ -1,5 +1,6 @@
 # ==================== External Reference Repositories ====================
 .external/
+node_modules/
 
 # ==================== .NET / C# Build Artifacts ====================
 [Bb]in/
@@ -30,6 +31,13 @@ coverage/
 *.coveragexml
 *.nupkg
 *.snupkg
+*.vsix
+tooling/vscode-erascript/server/
+tooling/vscode-erascript/out/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 *.vsidx
 *.cache
 *.tmp
@@ -63,6 +71,8 @@ project.fragment.lock.json
 
 # ==================== Local / Generated Outputs ====================
 *.generated.lua
+*.g.ers
+*.g.erc
 *.meta.lua
 *.paratranz.json
 *.godot.csv
@@ -70,6 +80,13 @@ project.fragment.lock.json
 .env
 .env.local
 .env.*.local
+
+# ==================== Steam Workshop / Mod Local Artifacts ====================
+mods_local/
+workshop_staging/
+*.eramod
+*.vdf
+steam_appid.txt
 
 # ==================== OS Files ====================
 .DS_Store

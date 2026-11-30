@@ -8,6 +8,56 @@ namespace EraScript.Runtime.Abstractions;
 /// </summary>
 public static class EraRuntimeBootstrap
 {
+    /// <summary>
+    /// 由 <see cref="PureLuaIntrinsicsChunk"/> 统一定义的纯 Lua 语言原语清单（单点真源）。
+    /// 所有后端（<c>EraRuntime</c> / <c>LuaCSharpBackend</c> / <c>NLuaBackend</c> / <c>MoonSharpBackend</c>）全部共享此清单。
+    /// </summary>
+    public static IReadOnlyList<string> PureLuaIntrinsicNames { get; } =
+    [
+        "__era_opt",
+        "__era_opt_call",
+        "__era_coalesce",
+        "__era_with",
+        "__era_spread_array",
+        "__era_spread_obj",
+        "__era_slice",
+        "__era_index_end",
+        "__era_in",
+        "__era_iter",
+        "__era_push",
+        "__era_filter",
+        "__era_map",
+        "__era_find",
+        "__era_some",
+        "__era_every",
+        "__era_count",
+        "__era_sort_by",
+        "__era_take",
+    ];
+
+    /// <summary>
+    /// 需由各宿主运行时（<c>EraRuntime</c> / <c>EraEngine</c>）直接绑定的 C# 桥接原语清单。
+    /// </summary>
+    public static IReadOnlyList<string> HostBridgeIntrinsicNames { get; } =
+    [
+        "__era_tick",
+        "__era_panic",
+        "__era_str",
+        "__era_str_contains",
+        "__era_len",
+        "__era_say",
+        "__era_register_hook",
+        "__era_register_config",
+        "__era_import",
+        "__era_include",
+    ];
+
+    /// <summary>
+    /// 全部运行期 <c>__era_*</c> 原语总清单（纯 Lua 原语 + C# 宿主桥接原语）。
+    /// </summary>
+    public static IReadOnlyList<string> AllIntrinsicNames { get; } =
+        [.. PureLuaIntrinsicNames, .. HostBridgeIntrinsicNames];
+
     public const string PureLuaIntrinsicsChunk = """
         function __era_opt(obj, key)
           if obj == nil then return nil end
@@ -91,6 +141,7 @@ public static class EraRuntimeBootstrap
         end
 
         function __era_slice(arr, startZero, endExcl)
+          if arr == nil then return {} end
           local len = #arr
           local s = startZero or 0
           local e = endExcl
@@ -109,6 +160,7 @@ public static class EraRuntimeBootstrap
         end
 
         function __era_index_end(arr, fromEnd)
+          if arr == nil then return nil end
           local idx = #arr - fromEnd + 1
           if idx < 1 or idx > #arr then return nil end
           return arr[idx]
@@ -201,6 +253,15 @@ public static class EraRuntimeBootstrap
           return c
         end
 
+        local function __era_key_gt(a, b)
+          local ta = type(a)
+          local tb = type(b)
+          if ta == tb and (ta == "number" or ta == "string") then
+            return a > b
+          end
+          return __era_str(a) > __era_str(b)
+        end
+
         function __era_sort_by(arr, keyFn)
           local n = #arr
           local copy = {}
@@ -214,7 +275,7 @@ public static class EraRuntimeBootstrap
             local v = copy[i]
             local k = keys[i]
             local j = i - 1
-            while j >= 1 and keys[j] > k do
+            while j >= 1 and __era_key_gt(keys[j], k) do
               copy[j + 1] = copy[j]
               keys[j + 1] = keys[j]
               j = j - 1
@@ -226,6 +287,7 @@ public static class EraRuntimeBootstrap
         end
 
         function __era_take(arr, n)
+          if arr == nil or n == nil or n <= 0 then return {} end
           local out = {}
           local limit = #arr
           if n < limit then limit = n end
@@ -233,6 +295,173 @@ public static class EraRuntimeBootstrap
             out[i] = arr[i]
           end
           return out
+        end
+
+        -- 内置零标准库 StringBuilder（分治归并 O(N log N) 拼接 + 缓存 + 缩进辅助，跨所有 Lua VM 后端一致可用）
+        StringBuilder = {}
+        StringBuilder.__index = StringBuilder
+
+        local function __sb_join_parts(parts, count)
+          if count <= 0 then return "" end
+          if count == 1 then return parts[1] end
+          local cur = {}
+          for i = 1, count do cur[i] = parts[i] end
+          local n = count
+          while n > 1 do
+            local nxt = {}
+            local m = 0
+            local i = 1
+            while i <= n do
+              m = m + 1
+              if i + 1 <= n then
+                nxt[m] = cur[i] .. cur[i + 1]
+              else
+                nxt[m] = cur[i]
+              end
+              i = i + 2
+            end
+            cur = nxt
+            n = m
+          end
+          return cur[1]
+        end
+
+        function StringBuilder.new(initial)
+          local self = setmetatable({
+            __type = "StringBuilder",
+            _parts = {},
+            _n = 0,
+            length = 0,
+            is_empty = true,
+            indent_level = 0,
+          }, StringBuilder)
+          if initial ~= nil then
+            self:append(initial)
+          end
+          return self
+        end
+
+        function StringBuilder:append(val)
+          if val == nil then return self end
+          local s = __era_str(val)
+          if s == "" then return self end
+          local n = self._n + 1
+          self._parts[n] = s
+          self._n = n
+          self.length = self.length + __era_len(s)
+          self.is_empty = self.length == 0
+          return self
+        end
+
+        function StringBuilder:append_line(val)
+          if val ~= nil then
+            self:append(val)
+          end
+          return self:append("\n")
+        end
+
+        function StringBuilder:append_join(sep, items)
+          if items == nil then return self end
+          local sepStr = sep ~= nil and __era_str(sep) or ""
+          for i = 1, #items do
+            if i > 1 and sepStr ~= "" then
+              self:append(sepStr)
+            end
+            self:append(items[i])
+          end
+          return self
+        end
+
+        function StringBuilder:append_lines(items)
+          if items == nil then return self end
+          for i = 1, #items do
+            self:append_line(items[i])
+          end
+          return self
+        end
+
+        function StringBuilder:indent(delta)
+          local d = delta
+          if d == nil then d = 1 end
+          self.indent_level = self.indent_level + d
+          if self.indent_level < 0 then self.indent_level = 0 end
+          return self
+        end
+
+        function StringBuilder:dedent(delta)
+          local d = delta
+          if d == nil then d = 1 end
+          return self:indent(-d)
+        end
+
+        function StringBuilder:append_indent(val)
+          for i = 1, self.indent_level do
+            self:append("    ")
+          end
+          if val ~= nil then
+            self:append(val)
+          end
+          return self
+        end
+
+        function StringBuilder:append_indent_line(val)
+          self:append_indent(val)
+          return self:append("\n")
+        end
+
+        function StringBuilder:clear()
+          self._parts = {}
+          self._n = 0
+          self.length = 0
+          self.is_empty = true
+          self.indent_level = 0
+          return self
+        end
+
+        function StringBuilder:to_string()
+          if self._n == 0 then return "" end
+          if self._n == 1 then return self._parts[1] end
+          local joined = __sb_join_parts(self._parts, self._n)
+          self._parts = { joined }
+          self._n = 1
+          return joined
+        end
+
+        -- 一等 Result<T, E> 原型与 Ok(v) / Err(e) 构造器（零 Lua 标准库依赖）
+        local __EraResult = {}
+        __EraResult.__index = __EraResult
+
+        function __EraResult:unwrap()
+          if self.is_ok then return self.value end
+          __era_panic("Result.unwrap() called on Err: " .. __era_str(self.error))
+        end
+
+        function __EraResult:unwrap_or(fallback)
+          if self.is_ok then return self.value end
+          return fallback
+        end
+
+        function __EraResult:map(fn)
+          if not self.is_ok then return self end
+          return Ok(fn(self.value))
+        end
+
+        function __EraResult:map_err(fn)
+          if self.is_ok then return self end
+          return Err(fn(self.error))
+        end
+
+        function __EraResult:and_then(fn)
+          if not self.is_ok then return self end
+          return fn(self.value)
+        end
+
+        function Ok(value)
+          return setmetatable({ __type = "Result", is_ok = true, is_err = false, value = value, error = nil }, __EraResult)
+        end
+
+        function Err(err)
+          return setmetatable({ __type = "Result", is_ok = false, is_err = true, value = nil, error = err }, __EraResult)
         end
         """;
 }

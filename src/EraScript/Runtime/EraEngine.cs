@@ -46,7 +46,9 @@ public sealed class EraEngine : IDisposable
     private readonly Dictionary<string, object?> _moduleCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<EraEngineHookRecord>> _hooks = new(StringComparer.Ordinal);
     private readonly List<EraEngineConfigRecord> _configs = [];
+    private readonly Dictionary<string, object> _configRegistries = new(StringComparer.Ordinal);
     private readonly EraSandboxGuard _sandboxGuard = new();
+    private EraFlowController? _flow;
     private Func<string, string?>? _moduleResolver;
     private Func<EraEngineSayRecord, CancellationToken, ValueTask>? _sayHandler;
     private bool _bootstrapped;
@@ -130,6 +132,82 @@ public sealed class EraEngine : IDisposable
         _backend.SetGlobal("Rng", rng);
 
         RegisterCoreStdCatalog(_compiler.Catalog);
+        return this;
+    }
+
+    /// <summary>
+    /// 配置编译器提示与非阻塞告警开关（如关闭 <c>ERA401</c> Lua 兼容写法提示、<c>ERA214</c> 属性拼写提示等）。
+    /// </summary>
+    public EraFlowController? Flow => _flow;
+
+    /// <summary>
+    /// 启用后端无关的一等交互挂起与阶段切换原语（暴露强类型 <c>Flow.suspend</c> / <c>Flow.transition</c> / <c>Flow.current_stage</c>）。
+    /// </summary>
+    public EraEngine UseFlow(EraFlowController? controller = null)
+    {
+        _flow = controller ?? new EraFlowController();
+        var flowTbl = _backend.CreateTable();
+        _backend.SetTableField(flowTbl, "suspend", (Func<object?[], CancellationToken, ValueTask<object?>>)(async (args, ct) =>
+        {
+            string kind = ToStr(args, 0);
+            string prompt = args.Length > 1 && args[1] is not null ? ToStr(args, 1) : "";
+            var choices = args.Length > 2 && args[2] is not null
+                ? _backend.ReadArray(args[2]!).Select(FormatValue).ToArray()
+                : Array.Empty<string>();
+            var resp = await _flow.SuspendAsync(new EraInteractionRequest(kind, prompt, choices), ct);
+            return resp.Value;
+        }));
+        _backend.SetTableField(flowTbl, "transition", WrapSync(args =>
+        {
+            string stage = ToStr(args, 0);
+            object? payload = args.Length > 1 ? args[1] : null;
+            _flow.RequestTransition(stage, payload);
+            return null;
+        }));
+        _backend.SetTableField(flowTbl, "current_stage", WrapSync(_ => _flow.CurrentStage));
+        _backend.SetGlobal("Flow", flowTbl);
+        EraFlowController.RegisterFlowCatalog(_compiler.Catalog);
+        return this;
+    }
+
+    public ValueTask<IReadOnlyList<string>> RunStageLoopAsync(
+        string initialStage,
+        Func<string, object?, CancellationToken, ValueTask<bool>> stageExecutor,
+        object? initialPayload = null,
+        int maxTransitions = 10_000,
+        CancellationToken ct = default)
+    {
+        if (_flow is null) UseFlow();
+        return _flow!.RunStageLoopAsync(initialStage, stageExecutor, initialPayload, maxTransitions, ct);
+    }
+
+    public EraEngine ConfigureDiagnostics(Action<EraDiagnosticOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        configure(_compiler.DiagnosticOptions);
+        return this;
+    }
+
+    /// <summary>
+    /// 快速关闭非阻塞提示：不传参时一键关闭全部非阻塞提示；传入诊断码时仅屏蔽指定代码（Error 始终保留）。
+    /// </summary>
+    public EraEngine SuppressHints(params string[] codes)
+    {
+        if (codes.Length == 0)
+        {
+            _compiler.DiagnosticOptions = EraDiagnosticOptions.Quiet();
+        }
+        else
+        {
+            foreach (string code in codes)
+            {
+                if (!string.IsNullOrWhiteSpace(code))
+                {
+                    _compiler.DiagnosticOptions.SuppressedCodes.Add(code.Trim());
+                }
+            }
+        }
+
         return this;
     }
 
@@ -229,6 +307,14 @@ public sealed class EraEngine : IDisposable
             var results = await _backend.ExecuteLuaAsync(compiled.LuaCode, filePath, ct);
             return (compiled, results);
         }
+        catch (EraStageTransitionException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (_flow?.TryConsumeTransition(ex) is { } transition)
+        {
+            throw new EraStageTransitionException(transition);
+        }
         catch (EraSandboxLimitException)
         {
             throw;
@@ -298,6 +384,12 @@ public sealed class EraEngine : IDisposable
             return 0.0;
         }));
 
+        _backend.RegisterFunction("__era_panic", WrapSync(args =>
+        {
+            string msg = args.Length > 0 ? ToStr(args, 0) : "EraScript runtime panic";
+            throw new InvalidOperationException(msg);
+        }));
+
         _backend.RegisterFunction("__era_say", async (args, ct) =>
         {
             var req = new EraEngineSayRecord(
@@ -351,6 +443,7 @@ public sealed class EraEngine : IDisposable
             string? key = args.Length > 1 && args[1] is string ks ? ks : null;
             object data = args.Length > 2 && args[2] is not null ? args[2]! : _backend.CreateTable();
             _configs.Add(new EraEngineConfigRecord(kind, key, data));
+            HydrateTypedConfigGlobal(kind, key, data);
             return null;
         }));
 
@@ -360,8 +453,18 @@ public sealed class EraEngine : IDisposable
             if (_moduleCache.TryGetValue(modulePath, out var cached)) return cached;
             if (_moduleResolver is null) throw new InvalidOperationException($"无法解析模块 '{modulePath}'：未配置 ModuleResolver。");
             string? src = _moduleResolver(modulePath) ?? throw new FileNotFoundException($"找不到 EraScript 模块 '{modulePath}'。");
-            var (_, results) = await ExecuteAsync(src, modulePath, throwOnCompileErrors: true, ct);
-            object? exported = results.Length > 0 ? results[0] : _backend.CreateTable();
+            object? exported;
+            if (modulePath.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
+            {
+                var rawLuaResults = await _backend.ExecuteLuaAsync(src, modulePath, ct);
+                exported = rawLuaResults.Length > 0 ? rawLuaResults[0] : _backend.CreateTable();
+            }
+            else
+            {
+                var (_, results) = await ExecuteAsync(src, modulePath, throwOnCompileErrors: true, ct);
+                exported = results.Length > 0 ? results[0] : _backend.CreateTable();
+            }
+
             _moduleCache[modulePath] = exported;
             return exported;
         });
@@ -452,6 +555,29 @@ public sealed class EraEngine : IDisposable
         IFormattable fmt => fmt.ToString(null, CultureInfo.InvariantCulture),
         _ => val.ToString() ?? "",
     };
+
+    private void HydrateTypedConfigGlobal(string kind, string? key, object data)
+    {
+        string kindLower = kind.ToLowerInvariant();
+        if (kindLower == "game" && string.IsNullOrWhiteSpace(key))
+        {
+            _backend.SetGlobal("Game", data);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(key)) return;
+        string? registryName = HostTypeCatalog.MapConfigKindToRegistryName(kindLower);
+        if (registryName is null) return;
+
+        if (!_configRegistries.TryGetValue(registryName, out var reg))
+        {
+            reg = _backend.CreateTable();
+            _configRegistries[registryName] = reg;
+            _backend.SetGlobal(registryName, reg);
+        }
+
+        _backend.SetTableField(reg, key, data);
+    }
 
     public void Dispose() => _backend.Dispose();
 }

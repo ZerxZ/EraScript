@@ -1,0 +1,244 @@
+using System.Globalization;
+using System.Text;
+using EraScript.Ast;
+using EraScript.Parsing;
+using EraScript.Semantics;
+
+namespace EraScript.Visual;
+
+/// <summary>
+/// <c>.erc</c> 角色与静态数据文件的双向可视化表单编解码器（支持 AST ↔ 表单卡片模型无损互转）。
+/// </summary>
+public static class ErcVisualCodec
+{
+    public static ErcVisualDocument FromSource(string source, string filePath, HostTypeCatalog? catalog = null)
+    {
+        var doc = new ErcVisualDocument
+        {
+            FilePath = filePath.Replace('\\', '/'),
+        };
+
+        // 收集顶部注释
+        foreach (string raw in source.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+        {
+            string t = raw.Trim();
+            if (string.IsNullOrEmpty(t)) continue;
+            if (t.StartsWith("//", StringComparison.Ordinal)) doc.HeaderComments.Add(t[2..].TrimStart());
+            else break;
+        }
+
+        var compiler = new EraCompiler(catalog ?? HostTypeCatalog.CreateDefault());
+        var compiled = compiler.Compile(source, filePath, useCache: false);
+
+        foreach (var d in compiled.Diagnostics)
+        {
+            doc.Diagnostics.Add(new VisualDiagnosticDto
+            {
+                Code = d.Code,
+                Severity = d.Severity.ToString(),
+                Message = d.Message,
+                Line = d.Span.Line,
+                Column = d.Span.Column,
+            });
+        }
+
+        EraScriptFile? ast = compiled.Ast;
+        if (ast is null)
+        {
+            (ast, _) = EraParser.Parse(source, filePath, catalog);
+        }
+
+        if (ast is null) return doc;
+
+        int blockSeq = 0;
+        foreach (var decl in ast.Declarations)
+        {
+            switch (decl)
+            {
+                case IncludeDecl inc:
+                    doc.Includes.Add(inc.Path);
+                    break;
+
+                case TopLevelStmtDecl { Statement: VarDeclStmt { IsConst: true } v }:
+                    doc.Constants.Add(new ErcConstantItem
+                    {
+                        Name = v.Name,
+                        ValueExpr = FormatExpr(v.Initializer),
+                        Line = v.Span.Line,
+                    });
+                    break;
+
+                case TopLevelStmtDecl { Statement: ComptimeAssertStmt a }:
+                    doc.Asserts.Add(new ErcAssertItem
+                    {
+                        ConditionExpr = FormatExpr(a.Condition),
+                        Message = a.Message,
+                        Line = a.Span.Line,
+                    });
+                    break;
+
+                case DefaultsDecl def:
+                    foreach (var entry in def.Entries)
+                    {
+                        doc.Defaults.Add(ConvertEntry(entry));
+                    }
+
+                    break;
+
+                case ConfigDecl cfg:
+                {
+                    var blk = new ErcDataBlock
+                    {
+                        Id = $"erc_{++blockSeq}",
+                        Kind = cfg.Kind,
+                        Key = cfg.Key ?? "",
+                        Line = cfg.Span.Line,
+                    };
+                    foreach (var entry in cfg.Entries)
+                    {
+                        blk.Fields.Add(ConvertEntry(entry));
+                    }
+
+                    doc.Blocks.Add(blk);
+                    break;
+                }
+            }
+        }
+
+        return doc;
+    }
+
+    public static string ToSource(ErcVisualDocument doc)
+    {
+        var sb = new StringBuilder();
+
+        foreach (string c in doc.HeaderComments)
+        {
+            sb.Append("// ").AppendLine(c);
+        }
+
+        if (doc.HeaderComments.Count > 0) sb.AppendLine();
+
+        foreach (string inc in doc.Includes)
+        {
+            sb.Append("include ").AppendLine(Quote(inc));
+        }
+
+        if (doc.Includes.Count > 0) sb.AppendLine();
+
+        foreach (var cst in doc.Constants)
+        {
+            sb.Append("const ").Append(cst.Name).Append(" = ").AppendLine(cst.ValueExpr);
+        }
+
+        foreach (var a in doc.Asserts)
+        {
+            sb.Append("#assert(").Append(a.ConditionExpr);
+            if (!string.IsNullOrWhiteSpace(a.Message))
+            {
+                sb.Append(", ").Append(Quote(a.Message!));
+            }
+
+            sb.AppendLine(")");
+        }
+
+        if (doc.Constants.Count > 0 || doc.Asserts.Count > 0) sb.AppendLine();
+
+        if (doc.Defaults.Count > 0)
+        {
+            sb.AppendLine("defaults {");
+            foreach (var f in doc.Defaults)
+            {
+                sb.Append("    ").Append(f.Key).Append(": ").Append(FormatFieldValue(f)).AppendLine(",");
+            }
+
+            sb.AppendLine("}");
+            sb.AppendLine();
+        }
+
+        for (int i = 0; i < doc.Blocks.Count; i++)
+        {
+            var blk = doc.Blocks[i];
+            if (i > 0) sb.AppendLine();
+
+            sb.Append(blk.Kind);
+            if (!string.IsNullOrWhiteSpace(blk.Key))
+            {
+                sb.Append(' ').Append(FormatKeyIdentifierOrString(blk.Key));
+            }
+
+            sb.AppendLine(" {");
+            foreach (var f in blk.Fields)
+            {
+                sb.Append("    ").Append(f.Key).Append(": ").Append(FormatFieldValue(f)).AppendLine(",");
+            }
+
+            sb.AppendLine("}");
+        }
+
+        return sb.ToString().TrimEnd() + "\n";
+    }
+
+    private static ErcFieldItem ConvertEntry(ConfigEntry entry)
+    {
+        return entry.Value switch
+        {
+            StringLiteralExpr s => new ErcFieldItem { Key = entry.Key, ValueType = "string", StringValue = s.Value },
+            IntLiteralExpr i => new ErcFieldItem { Key = entry.Key, ValueType = "number", NumberValue = i.Value },
+            FloatLiteralExpr f => new ErcFieldItem { Key = entry.Key, ValueType = "number", NumberValue = f.Value },
+            BoolLiteralExpr b => new ErcFieldItem { Key = entry.Key, ValueType = "bool", BoolValue = b.Value },
+            ArrayLiteralExpr arr when arr.Elements.All(e => !e.IsSpread && e.Expression is StringLiteralExpr) =>
+                new ErcFieldItem
+                {
+                    Key = entry.Key,
+                    ValueType = "string_array",
+                    ArrayValues = arr.Elements.Select(e => ((StringLiteralExpr)e.Expression).Value).ToList(),
+                },
+            _ => new ErcFieldItem { Key = entry.Key, ValueType = "expr", RawExpr = FormatExpr(entry.Value) },
+        };
+    }
+
+    private static string FormatFieldValue(ErcFieldItem f) => f.ValueType switch
+    {
+        "string" => Quote(f.StringValue ?? ""),
+        "number" => FormatNumber(f.NumberValue ?? 0),
+        "bool" => (f.BoolValue ?? false) ? "true" : "false",
+        "string_array" => $"[{string.Join(", ", (f.ArrayValues ?? []).Select(Quote))}]",
+        _ => string.IsNullOrWhiteSpace(f.RawExpr) ? "null" : f.RawExpr!,
+    };
+
+    private static string FormatExpr(EraExpr expr) => expr switch
+    {
+        StringLiteralExpr s => Quote(s.Value),
+        IntLiteralExpr i => i.Value.ToString(CultureInfo.InvariantCulture),
+        FloatLiteralExpr f => FormatNumber(f.Value),
+        BoolLiteralExpr b => b.Value ? "true" : "false",
+        NullLiteralExpr => "null",
+        IdentExpr id => id.Name,
+        UnaryExpr u => $"{u.Operator}{FormatExpr(u.Operand)}",
+        BinaryExpr b => $"{FormatExpr(b.Left)} {b.Operator} {FormatExpr(b.Right)}",
+        ArrayLiteralExpr arr => $"[{string.Join(", ", arr.Elements.Select(e => e.IsSpread ? $"...{FormatExpr(e.Expression)}" : FormatExpr(e.Expression)))}]",
+        ObjectLiteralExpr obj => $"{{ {string.Join(", ", obj.Entries.Select(e => e.IsSpread ? $"...{FormatExpr(e.Value)}" : $"{e.Key}: {FormatExpr(e.Value)}"))} }}",
+        _ => "null",
+    };
+
+    private static string FormatNumber(double d)
+    {
+        if (!double.IsNaN(d) && !double.IsInfinity(d) && Math.Truncate(d) == d && Math.Abs(d) < 1e15)
+        {
+            return ((long)d).ToString(CultureInfo.InvariantCulture);
+        }
+
+        return d.ToString("G", CultureInfo.InvariantCulture);
+    }
+
+    private static string FormatKeyIdentifierOrString(string key)
+    {
+        bool simple = key.Length > 0 && (char.IsLetter(key[0]) || key[0] == '_') &&
+                      key.All(c => char.IsLetterOrDigit(c) || c == '_');
+        return simple ? key : Quote(key);
+    }
+
+    private static string Quote(string s) =>
+        "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "").Replace("\t", "\\t") + "\"";
+}

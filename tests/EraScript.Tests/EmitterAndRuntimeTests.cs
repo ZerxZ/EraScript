@@ -213,12 +213,12 @@ public sealed class EmitterAndRuntimeTests
         });
 
         string code = """
-            [Talk(priority: 100)]
+            @Talk(priority: 100)
             function low_priority_talk() {
                 record_step("low")
             }
 
-            [Talk(priority: 250, once: true)]
+            @Talk(priority: 250, once: true)
             function high_priority_event() {
                 record_step("high:before_ask")
                 const choice = ask("要接受挑战吗？")
@@ -273,5 +273,60 @@ public sealed class EmitterAndRuntimeTests
             await rt.ExecuteAsync(buggy, "buggy_script.ers"));
 
         Assert.Contains("buggy_script.ers:4", ex.Message);
+    }
+
+    [Fact]
+    public void Compiler_HandlesLongElseIfChain_WithoutStackOverflow()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("export function dispatch(x: int): int {");
+        for (int i = 0; i < 400; i++)
+        {
+            sb.AppendLine(i == 0 ? $"    if (x == {i}) {{" : $"    }} else if (x == {i}) {{");
+            sb.AppendLine($"        return {i * 2}");
+        }
+
+        sb.AppendLine("    } else {");
+        sb.AppendLine("        return -1");
+        sb.AppendLine("    }");
+        sb.AppendLine("}");
+
+        var compiler = new EraCompiler(EraScript.Semantics.HostTypeCatalog.CreateStandalone());
+        var result = compiler.Compile(sb.ToString(), "long_chain.ers");
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+        Assert.Contains("elseif (x == 399) then", result.LuaCode);
+    }
+
+    [Fact]
+    public async Task LuaEmitter_LoopWithContinueAndTrailingReturn_ExecutesCleanlyInLua54()
+    {
+        const string code = """
+            function find_first_even(): int {
+                let i: int = 0
+                while (i < 5) {
+                    i += 1
+                    if (i % 2 != 0) {
+                        continue
+                    }
+                    let matched: int = i
+                    return matched
+                }
+                return -1
+            }
+
+            let 累加: string = "a"
+            for (角色_ID of 1..4) {
+                累加 += `${角色_ID}`
+            }
+            export let out_even: int = find_first_even()
+            export let out_str: string = 累加
+            """;
+
+        var rt = EraRuntime.CreateStandalone();
+        var exec = await rt.ExecuteAsync(code, "loop_ret.ers", throwOnCompileErrors: true);
+        Assert.True(exec.CompileResult.Success, string.Join("\n", exec.CompileResult.Diagnostics));
+        var exports = exec.ReturnValues[0].Read<LuaTable>();
+        Assert.Equal(2, exports["out_even"].Read<int>());
+        Assert.Equal("a123", exports["out_str"].Read<string>());
     }
 }

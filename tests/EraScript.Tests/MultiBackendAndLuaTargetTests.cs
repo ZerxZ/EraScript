@@ -4,6 +4,7 @@ using EraScript.Runtime;
 using EraScript.Runtime.Abstractions;
 using EraScript.Runtime.MoonSharp;
 using EraScript.Runtime.NLua;
+using EraScript.Runtime.NuLua;
 using Xunit;
 
 namespace EraScript.Tests;
@@ -66,6 +67,8 @@ public sealed class MultiBackendAndLuaTargetTests
         yield return ["NLua (C Lua 5.4)", (Func<IEraLuaBackend>)(() => new NLuaBackend(LuaTarget.Lua54))];
         yield return ["MoonSharp (Lua 5.2)", (Func<IEraLuaBackend>)(() => new MoonSharpBackend(LuaTarget.Lua52))];
         yield return ["MoonSharp (Lua 5.1 mode)", (Func<IEraLuaBackend>)(() => new MoonSharpBackend(LuaTarget.Lua51))];
+        yield return ["NuLua (C Lua 5.4)", (Func<IEraLuaBackend>)(() => NuLuaBackend.CreateLua54())];
+        yield return ["NuLua (Luau)", (Func<IEraLuaBackend>)(() => NuLuaBackend.CreateLuau())];
     }
 
     [Theory]
@@ -78,19 +81,25 @@ public sealed class MultiBackendAndLuaTargetTests
         using var engine = new EraEngine(backend);
 
         // 1. 验证裸机沙箱隔离：任何后端都彻底屏蔽 Lua 内置库（os/io/debug/string/table/math/package 全为 nil），
-        // 且无法通过字符串元表 getmetatable("") / (""):upper() 绕过沙箱拿回原生 string 库！
+        // 且编译期 ERA223 直接禁止 getmetatable，底层 VM 也防止通过字符串元表逃逸！
+        var mtCompile = engine.Compiler.Compile("return getmetatable(\"\")", "mt_blocked.ers");
+        Assert.False(mtCompile.Success);
+        Assert.Contains(mtCompile.Diagnostics, d => d.Code == "ERA223");
+
         var (_, sandboxRes) = await engine.ExecuteAsync("""
             const leaked = [os, io, debug, string, table, math, package]
-            const allNil = leaked.every(x => x is null)
-            const strMt = getmetatable("")
-            return allNil && (strMt is null)
+            return leaked.every(x => x is null)
             """, "sandbox.ers");
-        Assert.True((bool)sandboxRes[0]!, $"[{label}] 沙箱应屏蔽全部 Lua 内置库及字符串元表逃逸");
+        Assert.True((bool)sandboxRes[0]!, $"[{label}] 沙箱应屏蔽全部 Lua 内置库");
 
-        // NLua 原生 Lua 5.4 中也要确认字符串元表已清空：getmetatable('') 为 nil，且 ('abc').upper 直接报不可索引而非返回 string.upper
+        // 原生 Lua VM 层确认字符串元表受保护（为 nil 或已被 Luau 锁定为不可写，且无法访问 string.upper）
+        var rawCheck = await backend.ExecuteLuaAsync("return getmetatable('')", "raw_mt_check.lua");
+        Assert.True(
+            rawCheck[0] is null || rawCheck[0] is false || rawCheck[0] is string,
+            $"[{label}] 字符串元表不应暴露可写 table，实际: {rawCheck[0]}");
+
         if (backend is NLuaBackend nluaBackend)
         {
-            var rawCheck = await nluaBackend.ExecuteLuaAsync("return getmetatable('')", "nlua_mt_check.lua");
             Assert.Null(rawCheck[0]);
             await Assert.ThrowsAnyAsync<Exception>(async () =>
                 await nluaBackend.ExecuteLuaAsync("return ('abc').upper", "nlua_str_idx_check.lua"));

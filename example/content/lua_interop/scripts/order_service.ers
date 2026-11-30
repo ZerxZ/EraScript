@@ -1,0 +1,47 @@
+// example/content/lua_interop/scripts/order_service.ers
+// 场景 ④：现代 .ers 主模块 —— 同时 import 有注解 .lua、无注解 .lua 与混合迁移 .ers，
+// 并 export 带内联 EmmyLua 注解的 enum / record / class / function 供原生 Lua 反向调用！
+
+import { calc_discount, format_tag, TAX_RATE } from "../lua/legacy_pricing.lua"
+import { round_int, join_two } from "../lua/plain_utils.lua"
+import { sum_legacy_scores } from "./hybrid_migration.ers"
+
+export enum OrderStatus {
+    Pending = 0,
+    Paid = 1,
+    Refunded = 2,
+}
+
+export record Receipt(
+    tag: string,
+    payload: string,
+    final_price: float,
+    status: OrderStatus,
+    summary: string)
+
+export class LoyaltyCard(public readonly owner: string, public points: int = 0) {
+    public add_points(delta: int): int {
+        this.points += delta
+        return this.points
+    }
+
+    public badge(): string {
+        return this.points >= 150 ? "GOLD" : "SILVER"
+    }
+}
+
+export function build_receipt(
+    customer: string,
+    item_scores: int[],
+    discount_rate: float): Receipt {
+    const bundle = sum_legacy_scores(item_scores)
+    const discounted = calc_discount(bundle.total, discount_rate)
+    const taxed = discounted * (1.0 + TAX_RATE)
+    const final_price = round_int(taxed)
+
+    const tier = final_price >= 200 ? "VIP" : "STD"
+    const tag = format_tag("CAFE", tier)
+    const summary = join_two(customer, `${bundle.count}项合计:${final_price}`)
+
+    return Receipt(tag, customer, final_price, OrderStatus.Paid, summary)
+}

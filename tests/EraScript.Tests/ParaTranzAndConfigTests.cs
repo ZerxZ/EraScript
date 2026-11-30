@@ -9,20 +9,21 @@ namespace EraScript.Tests;
 public sealed class ParaTranzAndConfigTests
 {
     [Fact]
-    public async Task DefaultsAndCharaConfig_MergesAddTraits_And_RegistersIntoConfigRegistry()
+    public async Task DefaultsAndCharaConfig_MergesAddTalents_And_RegistersIntoConfigRegistry()
     {
         using var rt = new EraRuntime().UseCoreStd();
+        rt.Compiler.Catalog.AddTalents("DUELIST", "SPELLCASTER", "DARK_MAGICIAN");
 
         string code = """
             defaults {
                 starting_lp: 8000,
-                traits: ["DUELIST"]
+                talents: ["DUELIST"]
             }
 
             chara "dark_magician_girl" {
                 id: 101,
                 name: "黑魔导女孩",
-                add_traits: ["SPELLCASTER", "DARK_MAGICIAN"],
+                add_talents: ["SPELLCASTER", "DARK_MAGICIAN"],
                 greeting: "师父叫我来帮忙啦！"
             }
             """;
@@ -35,11 +36,11 @@ public sealed class ParaTranzAndConfigTests
         Assert.Equal(8000, entry.Data["starting_lp"].Read<double>());
         Assert.Equal("黑魔导女孩", entry.Data["name"].Read<string>());
 
-        var traits = entry.Data["traits"].Read<LuaTable>();
-        Assert.Equal(3, traits.ArrayLength);
-        Assert.Equal("DUELIST", traits[1].Read<string>());
-        Assert.Equal("SPELLCASTER", traits[2].Read<string>());
-        Assert.Equal("DARK_MAGICIAN", traits[3].Read<string>());
+        var talents = entry.Data["talents"].Read<LuaTable>();
+        Assert.Equal(3, talents.ArrayLength);
+        Assert.Equal("DUELIST", talents[1].Read<string>());
+        Assert.Equal("SPELLCASTER", talents[2].Read<string>());
+        Assert.Equal("DARK_MAGICIAN", talents[3].Read<string>());
     }
 
     [Fact]
@@ -52,7 +53,7 @@ public sealed class ParaTranzAndConfigTests
                 desc: "活泼开朗的魔导少女。"
             }
 
-            [Talk(priority: 200)]
+            @Talk(priority: 200)
             function morning_talk(dmg: Chara) {
                 dmg.smile("早安，{player_name}！[shake]今天也要加油[/shake]哦！")
                 nar("系统提示：获得 {dp} DP。")
@@ -91,6 +92,7 @@ public sealed class ParaTranzAndConfigTests
     public void ParaTranzExtractor_IgnoresNonCharacterModuleCalls_And_DeduplicatesRepeatedKeys()
     {
         using var rt = new EraRuntime().UseCoreStd();
+        rt.Compiler.Catalog.AddTalents("DUELIST", "SPELLCASTER", "DARK_MAGICIAN");
         string code = """
             class Logger {
                 public log(msg: string) {}
@@ -122,17 +124,17 @@ public sealed class ParaTranzAndConfigTests
         var compiler = new EraCompiler();
         string code = """
             function check(dmg: Chara): bool {
-                return dmg.traits.custom_star_trait
+                return dmg.talents.custom_star_talent
             }
             """;
 
-        // 1. 首次编译：custom_star_trait 未注册，报错 ERA207
+        // 1. 首次编译：custom_star_talent 未注册，报错 ERA207
         var first = compiler.Compile(code, "cache_test.ers", useCache: true);
         Assert.False(first.Success);
         Assert.Contains(first.Diagnostics, d => d.Code == "ERA207");
 
         // 2. 动态向 Catalog 添加素質后再次编译同一份源码：必须感知 Catalog 版本变化而非命中过期缓存
-        compiler.Catalog.AddTraits("custom_star_trait");
+        compiler.Catalog.AddTalents("custom_star_talent");
         var second = compiler.Compile(code, "cache_test.ers", useCache: true);
         Assert.True(second.Success, string.Join("; ", second.Diagnostics));
     }

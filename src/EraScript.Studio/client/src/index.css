@@ -1,0 +1,31 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+/* 细微滚动条与代码字体 */
+.font-mono-code {
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
+}
+
+.flow-canvas-bg {
+  background-image: radial-gradient(color-mix(in oklab, var(--border) 65%, transparent) 1px, transparent 0);
+  background-size: 20px 20px;
+}
+
+.stage-bg-cafe {
+  background:
+    radial-gradient(circle at 75% 20%, rgba(251, 191, 36, 0.25), transparent 45%),
+    linear-gradient(160deg, #271e36 0%, #3a2638 55%, #161424 100%);
+}
+
+.stage-bg-night {
+  background:
+    radial-gradient(circle at 25% 18%, rgba(99, 102, 241, 0.28), transparent 45%),
+    linear-gradient(170deg, #0c1430 0%, #162144 55%, #0a0d1a 100%);
+}

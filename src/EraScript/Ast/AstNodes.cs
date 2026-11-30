@@ -11,7 +11,8 @@ public sealed record EraScriptFile(
     EraFileKind FileKind = EraFileKind.Script);
 
 /// <summary>
-/// C# 风格特性声明，例如 <c>[Talk(priority: 250, once: true)]</c> 或 <c>[Duel("summon")]</c>。
+/// 声明式特性节点（<c>.ers</c> 中采用 <c>@Talk(priority: 250, once: true)</c> / <c>@Duel("summon")</c>，
+/// <c>.erk</c> 口上中采用 <c>[TALK(PRIORITY: 250, ONCE: true)]</c>）。
 /// </summary>
 public sealed record EraAttribute(
     string Name,
@@ -46,7 +47,8 @@ public sealed record EraParam(
     EraExpr? DefaultValue,
     string? AccessModifier,
     bool IsReadOnly,
-    SourceSpan Span);
+    SourceSpan Span,
+    bool IsParams = false);
 
 // ==================== 顶层声明节点 ====================
 
@@ -134,7 +136,8 @@ public sealed record ClassDecl(
     IReadOnlyList<ClassMember> Members,
     SourceSpan Span,
     IReadOnlyList<EraTypeParam>? TypeParameters = null,
-    IReadOnlyList<EraTypeRef>? ImplementedInterfaceRefs = null) : EraDecl(Span);
+    IReadOnlyList<EraTypeRef>? ImplementedInterfaceRefs = null,
+    bool IsPartial = false) : EraDecl(Span);
 
 public sealed record InterfaceMethodSig(
     string Name,
@@ -148,7 +151,8 @@ public sealed record InterfaceDecl(
     string Name,
     IReadOnlyList<InterfaceMethodSig> Methods,
     SourceSpan Span,
-    IReadOnlyList<EraTypeParam>? TypeParameters = null) : EraDecl(Span);
+    IReadOnlyList<EraTypeParam>? TypeParameters = null,
+    bool IsPartial = false) : EraDecl(Span);
 
 public sealed record EnumMemberDecl(
     string Name,
@@ -159,7 +163,8 @@ public sealed record EnumDecl(
     bool IsExport,
     string Name,
     IReadOnlyList<EnumMemberDecl> Members,
-    SourceSpan Span) : EraDecl(Span);
+    SourceSpan Span,
+    bool IsPartial = false) : EraDecl(Span);
 
 public sealed record TopLevelStmtDecl(
     EraStmt Statement,
@@ -180,7 +185,8 @@ public sealed record VarDeclStmt(
     EraTypeRef? Type,
     EraExpr Initializer,
     SourceSpan Span,
-    bool IsLuaStyle = false) : EraStmt(Span);
+    bool IsLuaStyle = false,
+    bool IsStatic = false) : EraStmt(Span);
 
 public sealed record DestructureObjectStmt(
     bool IsConst,

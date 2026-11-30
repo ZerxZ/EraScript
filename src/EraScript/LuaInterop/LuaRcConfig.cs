@@ -1,6 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using EraScript.CodeGen;
+using EraScript.Diagnostics;
 using EraScript.Semantics;
 
 namespace EraScript.LuaInterop;
@@ -19,6 +20,7 @@ public sealed class LuaRcConfig
     public List<string> WorkspaceLibrary { get; } = [];
     public HashSet<string> WorkspaceIgnoreDir { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> DiagnosticsGlobals { get; } = [];
+    public List<string> DiagnosticsDisable { get; } = [];
 
     private static readonly JsonDocumentOptions ReadOptions = new()
     {
@@ -77,10 +79,15 @@ public sealed class LuaRcConfig
             foreach (string ig in ignores) cfg.WorkspaceIgnoreDir.Add(ig.Trim('/', '\\'));
         }
 
-        // 5. diagnostics.globals
+        // 5. diagnostics.globals & diagnostics.disable（支持通过 .luarc.json 声明关闭 ERA401/ERA214 等提示）
         if (TryGetStringArray(root, "diagnostics", "globals", out var globals))
         {
             cfg.DiagnosticsGlobals.AddRange(globals);
+        }
+
+        if (TryGetStringArray(root, "diagnostics", "disable", out var disabled))
+        {
+            cfg.DiagnosticsDisable.AddRange(disabled);
         }
 
         return cfg;
@@ -123,6 +130,31 @@ public sealed class LuaRcConfig
             if (!string.IsNullOrWhiteSpace(g) && !catalog.Globals.ContainsKey(g))
             {
                 catalog.RegisterGlobal(g, EraType.Any);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 将 <c>.luarc.json</c> 中的 <c>diagnostics.disable</c> 同步至 <see cref="EraDiagnosticOptions"/>
+    ///（例如 <c>["ERA401", "ERA214"]</c> 或 <c>["hints"]</c> 关闭全部非阻塞提示）。
+    /// </summary>
+    public void ApplyDiagnosticsTo(EraDiagnosticOptions options)
+    {
+        foreach (string item in DiagnosticsDisable)
+        {
+            if (string.IsNullOrWhiteSpace(item)) continue;
+            if (item.Equals("hints", StringComparison.OrdinalIgnoreCase) ||
+                item.Equals("info", StringComparison.OrdinalIgnoreCase) ||
+                item.Equals("all-hints", StringComparison.OrdinalIgnoreCase))
+            {
+                options.EnableInfoHints = false;
+                options.EnableLuaCompatHints = false;
+                options.EnableUnknownFieldWarnings = false;
+                options.EnableLocalizationWarnings = false;
+            }
+            else
+            {
+                options.SuppressedCodes.Add(item.Trim());
             }
         }
     }

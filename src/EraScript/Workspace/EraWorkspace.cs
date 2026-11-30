@@ -1,6 +1,7 @@
 using EraScript.Ast;
 using EraScript.CodeGen;
 using EraScript.Diagnostics;
+using EraScript.FileSystem;
 using EraScript.Localization;
 using EraScript.LuaInterop;
 using EraScript.Parsing;
@@ -16,6 +17,7 @@ public enum EraWorkspaceMessageKind
     PhaseChanged,
     FileAdded,
     FileParsed,
+    SourceGenerated,
     TypeChecked,
     CodeEmitted,
     ParaTranzExtracted,
@@ -47,6 +49,8 @@ public sealed class EraWorkspaceOptions
     public string? OutputDirectory { get; set; }
     public LuaTarget TargetLua { get; set; } = LuaTarget.Lua52;
     public bool EmitLuaFiles { get; set; }
+    /// <summary>构建时将源代码生成器产出的 <c>.g.ers</c>/<c>.g.erc</c> 源码同步落盘到 <c>OutputDirectory/generated/</c> 便于审查与调试。</summary>
+    public bool EmitGeneratedSources { get; set; } = true;
     /// <summary>在生成的 <c>.lua</c> 文件中直接内联 EmmyLua / LuaLS 类型注解（<c>---@class</c>/<c>---@param</c>/<c>---@return</c>）。</summary>
     public bool EmitLuaAnnotations { get; set; }
     /// <summary>构建完成后自动输出 <c>meta/&lt;workspace&gt;.meta.lua</c>（标准 <c>---@meta</c> Lua 声明，替代 <c>.d.ers</c>）。</summary>
@@ -59,12 +63,23 @@ public sealed class EraWorkspaceOptions
     public string SourceLocale { get; set; } = "zh_CN";
     public string TargetLocale { get; set; } = "en";
     public bool TreatWarningsAsErrors { get; set; }
+    /// <summary>诊断与非阻塞提示过滤配置（支持关闭 <c>ERA401</c>/<c>ERA214</c>/<c>ERA301</c> 等提示）。</summary>
+    public EraDiagnosticOptions Diagnostics { get; set; } = new();
     /// <summary>
     /// 启用后，<c>.ers</c> 文件也严格禁止混写配置块与口上钩子（报 <c>ERA219</c>）；
     /// <c>.erc</c>（<c>ERA217</c>）与 <c>.erk</c>（<c>ERA218</c>）的边界约束始终生效。
     /// </summary>
     public bool StrictFileSeparation { get; set; }
     public HostTypeCatalog? Catalog { get; set; }
+    /// <summary>
+    /// 沙箱虚拟文件系统（可选）。若未显式指定且配置了 <see cref="BaseDirectory"/>，
+    /// 工作台会自动为 <see cref="BaseDirectory"/> 构建只读牢笼 <see cref="EraVirtualFileSystem"/>，防止恶意路径逃逸。
+    /// </summary>
+    public IEraFileSystem? FileSystem { get; set; }
+    /// <summary>
+    /// 是否强制将所有 <c>import</c>/<c>include</c> 限制在工作区及显式挂载的外部模块（<c>@alias/...</c>）范围内（默认 <c>true</c>）。
+    /// </summary>
+    public bool EnforceWorkspaceImportBoundary { get; set; } = true;
     public Dictionary<string, object?> ComptimeDefines { get; } = new(StringComparer.Ordinal);
 }
 
@@ -91,7 +106,56 @@ public sealed record EraWorkspaceBuildResult(
     IReadOnlyList<EraWorkspaceMessage> Messages,
     IReadOnlyDictionary<LocalizationFormat, string> ExportedLocalizationPaths,
     string? EmittedMetaLuaPath = null,
-    string? EmittedLuaRcPath = null);
+    string? EmittedLuaRcPath = null,
+    IReadOnlyList<EraGeneratedSource>? GeneratedSources = null);
+
+/// <summary>
+/// 工作台全量静态校验与覆盖率诊断报告（由 <see cref="EraWorkspace.CheckAsync"/> 生成，不落盘任何构建产物）。
+/// </summary>
+public sealed record EraWorkspaceCheckReport(
+    string WorkspaceName,
+    bool Success,
+    long ElapsedMs,
+    int TotalFiles,
+    int PassedFiles,
+    int FailedFiles,
+    int ConfigFileCount,
+    int ScriptFileCount,
+    int KojoFileCount,
+    int ErrorCount,
+    int WarningCount,
+    int InfoCount,
+    int ExportedSymbolCount,
+    IReadOnlyDictionary<string, int> DiagnosticsByCode,
+    IReadOnlyDictionary<string, int> RegisteredConfigCounts,
+    IReadOnlyList<string> FailedFilePaths,
+    IReadOnlyList<EraDiagnostic> Diagnostics)
+{
+    public double PassRate => TotalFiles == 0 ? 1.0 : (double)PassedFiles / TotalFiles;
+
+    public string FormatSummary()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"[EraWorkspace.Check] {WorkspaceName}: {(Success ? "PASS" : "FAIL")} ({PassedFiles}/{TotalFiles} passed, {PassRate:P1}, {ElapsedMs} ms)");
+        sb.AppendLine($"  Files: .erc={ConfigFileCount}, .ers={ScriptFileCount}, .erk={KojoFileCount} | Exports={ExportedSymbolCount}");
+        sb.AppendLine($"  Diagnostics: Errors={ErrorCount}, Warnings={WarningCount}, Info={InfoCount}");
+        if (DiagnosticsByCode.Count > 0)
+        {
+            var top = DiagnosticsByCode
+                .OrderByDescending(kv => kv.Value)
+                .ThenBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => $"{kv.Key}={kv.Value}");
+            sb.AppendLine($"  ByCode: {string.Join(", ", top)}");
+        }
+
+        if (FailedFilePaths.Count > 0)
+        {
+            sb.AppendLine($"  FailedFiles: {string.Join(", ", FailedFilePaths.Take(10))}{(FailedFilePaths.Count > 10 ? $" (+{FailedFilePaths.Count - 10} more)" : "")}");
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+}
 
 /// <summary>
 /// 借鉴 Jai 语言 <c>compiler_create_workspace</c> 的编译工作台：
@@ -100,7 +164,24 @@ public sealed record EraWorkspaceBuildResult(
 /// </summary>
 public sealed class EraWorkspace
 {
-    private sealed record BuildInput(string VirtualPath, string Source, EraFileKind FileKind);
+    private sealed record BuildInput(string VirtualPath, string Source, EraFileKind FileKind, string? BaseRelativePath = null);
+
+    private sealed class DelegateSourceGenerator(string name, Func<EraGeneratorContext, CancellationToken, ValueTask> run)
+        : IAsyncEraSourceGenerator
+    {
+        public string Name => name;
+        public ValueTask ExecuteAsync(EraGeneratorContext context, CancellationToken ct = default) => run(context, ct);
+    }
+
+    private sealed class SyncSourceGeneratorAdapter(IEraSourceGenerator inner) : IAsyncEraSourceGenerator
+    {
+        public string Name => inner.Name;
+        public ValueTask ExecuteAsync(EraGeneratorContext context, CancellationToken ct = default)
+        {
+            inner.Execute(context);
+            return ValueTask.CompletedTask;
+        }
+    }
 
     private readonly Queue<BuildInput> _pendingConfigs = new();
     private readonly Queue<BuildInput> _pendingScripts = new();
@@ -108,6 +189,8 @@ public sealed class EraWorkspace
     private readonly HashSet<string> _queuedPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Action<EraWorkspaceMessage>> _syncListeners = [];
     private readonly List<Func<EraWorkspaceMessage, CancellationToken, ValueTask>> _asyncListeners = [];
+    private readonly List<IAsyncEraSourceGenerator> _generators = [];
+    private EraVirtualFileSystem? _autoVirtualFs;
 
     public string Name { get; }
     public EraWorkspaceOptions Options { get; }
@@ -117,11 +200,70 @@ public sealed class EraWorkspace
     {
         Name = name;
         Options = options ?? new EraWorkspaceOptions();
-        Compiler = new EraCompiler(Options.Catalog ?? HostTypeCatalog.CreateDefault());
+        Compiler = new EraCompiler(Options.Catalog ?? HostTypeCatalog.CreateDefault())
+        {
+            DiagnosticOptions = Options.Diagnostics,
+        };
     }
 
     public static EraWorkspace Create(string name, EraWorkspaceOptions? options = null) =>
         new(name, options);
+
+    /// <summary>为当前工作台绑定自定义沙箱虚拟文件系统（例如纯内存 VFS 或带外部模块挂载的 <see cref="EraVirtualFileSystem"/>）。</summary>
+    public EraWorkspace UseFileSystem(IEraFileSystem fileSystem)
+    {
+        Options.FileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
+        _autoVirtualFs = fileSystem as EraVirtualFileSystem;
+        return this;
+    }
+
+    /// <summary>显式挂载一个外部只读模块目录到 <c>@alias/...</c> 命名空间（未挂载的外部路径默认受 <c>ERA226</c> 拦截）。</summary>
+    public EraWorkspace MountExternalModule(string alias, string physicalDirectory)
+    {
+        var vfs = EnsureCompositeVirtualFileSystem();
+        vfs.MountExternalDirectory(alias, physicalDirectory);
+        return this;
+    }
+
+    /// <summary>显式挂载一个外部只读虚拟文件系统到 <c>@alias/...</c> 命名空间。</summary>
+    public EraWorkspace MountExternalModule(string alias, IEraFileSystem externalFileSystem)
+    {
+        var vfs = EnsureCompositeVirtualFileSystem();
+        vfs.MountExternal(alias, externalFileSystem);
+        return this;
+    }
+
+    /// <summary>获取当前生效的虚拟文件系统（若配置了 <see cref="EraWorkspaceOptions.BaseDirectory"/> 自动构建沙箱牢笼）。</summary>
+    public IEraFileSystem? GetEffectiveFileSystem()
+    {
+        if (Options.FileSystem is not null) return Options.FileSystem;
+        if (_autoVirtualFs is null && !string.IsNullOrWhiteSpace(Options.BaseDirectory) && Directory.Exists(Options.BaseDirectory))
+        {
+            _autoVirtualFs = EraVirtualFileSystem.CreateSandboxedDirectory(Options.BaseDirectory, readOnly: true);
+        }
+
+        return _autoVirtualFs;
+    }
+
+    private EraVirtualFileSystem EnsureCompositeVirtualFileSystem()
+    {
+        if (Options.FileSystem is EraVirtualFileSystem existing) return existing;
+        if (_autoVirtualFs is not null)
+        {
+            Options.FileSystem = _autoVirtualFs;
+            return _autoVirtualFs;
+        }
+
+        var vfs = Options.FileSystem is not null
+            ? new EraVirtualFileSystem(Options.FileSystem)
+            : !string.IsNullOrWhiteSpace(Options.BaseDirectory) && Directory.Exists(Options.BaseDirectory)
+                ? EraVirtualFileSystem.CreateSandboxedDirectory(Options.BaseDirectory, readOnly: true)
+                : EraVirtualFileSystem.CreateInMemory(readOnly: false);
+
+        _autoVirtualFs = vfs;
+        Options.FileSystem = vfs;
+        return vfs;
+    }
 
     /// <summary>
     /// 定义编译期常量（供工作台内所有 `.ers` 的 <c>#assert</c> 与 <c>#run</c> 直接访问）。
@@ -146,6 +288,7 @@ public sealed class EraWorkspace
         }
 
         rc.ApplyTo(Compiler.Catalog, loadStdLib);
+        rc.ApplyDiagnosticsTo(Options.Diagnostics);
         return this;
     }
 
@@ -177,6 +320,41 @@ public sealed class EraWorkspace
     }
 
     /// <summary>
+    /// 注册 EraScript 源代码生成器（纯 C# 零反射），可在编译流水线中扫描 AST 并产出 <c>partial class</c> / 常量等源码。
+    /// </summary>
+    public EraWorkspace AddGenerator(IEraSourceGenerator generator)
+    {
+        ArgumentNullException.ThrowIfNull(generator);
+        _generators.Add(new SyncSourceGeneratorAdapter(generator));
+        return this;
+    }
+
+    public EraWorkspace AddGenerator(IAsyncEraSourceGenerator generator)
+    {
+        ArgumentNullException.ThrowIfNull(generator);
+        _generators.Add(generator);
+        return this;
+    }
+
+    public EraWorkspace AddGenerator(string name, Action<EraGeneratorContext> execute)
+    {
+        ArgumentNullException.ThrowIfNull(execute);
+        _generators.Add(new DelegateSourceGenerator(name, (ctx, _) =>
+        {
+            execute(ctx);
+            return ValueTask.CompletedTask;
+        }));
+        return this;
+    }
+
+    public EraWorkspace AddAsyncGenerator(string name, Func<EraGeneratorContext, CancellationToken, ValueTask> execute)
+    {
+        ArgumentNullException.ThrowIfNull(execute);
+        _generators.Add(new DelegateSourceGenerator(name, execute));
+        return this;
+    }
+
+    /// <summary>
     /// 订阅工作台编译消息流（对齐 Jai <c>compiler_begin_intercept</c>）。
     /// 回调内可调用 <see cref="AddBuildString"/> 动态向当前工作台追加新的 `.ers` 代码！
     /// </summary>
@@ -200,10 +378,18 @@ public sealed class EraWorkspace
     /// </summary>
     public EraWorkspace AddBuildFile(string filePath, string? virtualPath = null)
     {
+        if (Options.FileSystem is not null && !Path.IsPathRooted(filePath))
+        {
+            string normalized = Options.FileSystem.NormalizePath(filePath);
+            string vfsSource = Options.FileSystem.ReadAllText(normalized);
+            return AddBuildString(virtualPath ?? normalized, vfsSource);
+        }
+
         string resolved = ResolvePath(filePath);
         string source = File.ReadAllText(resolved);
-        string vpath = virtualPath ?? ComputeVirtualPath(resolved);
-        return AddBuildString(vpath, source);
+        string baseRel = ComputeVirtualPath(resolved);
+        string vpath = virtualPath ?? baseRel;
+        return AddBuildStringCore(vpath, source, baseRel);
     }
 
     /// <summary>
@@ -212,6 +398,29 @@ public sealed class EraWorkspace
     /// </summary>
     public EraWorkspace AddBuildDirectory(string directoryPath, string? searchPattern = null, bool recursive = true)
     {
+        if (Options.FileSystem is not null && !Path.IsPathRooted(directoryPath))
+        {
+            string vdir = Options.FileSystem.NormalizePath(directoryPath);
+            if (!Options.FileSystem.DirectoryExists(vdir))
+            {
+                throw new DirectoryNotFoundException($"工作台 '{Name}' 在虚拟文件系统中找不到源码目录: {vdir}");
+            }
+
+            string pattern = string.IsNullOrWhiteSpace(searchPattern) ? "*" : searchPattern;
+            foreach (string vfile in Options.FileSystem.EnumerateFiles(vdir, pattern, recursive))
+            {
+                if ((string.IsNullOrWhiteSpace(searchPattern) || searchPattern == "*") &&
+                    !EraFileKindExtensions.IsSupportedExtension(vfile))
+                {
+                    continue;
+                }
+
+                AddBuildString(vfile, Options.FileSystem.ReadAllText(vfile));
+            }
+
+            return this;
+        }
+
         string resolvedDir = ResolvePath(directoryPath);
         if (!Directory.Exists(resolvedDir))
         {
@@ -241,9 +450,13 @@ public sealed class EraWorkspace
         return this;
     }
 
-    /// <summary>仅扫描角色与静态配置目录（<c>*.erc</c>）。</summary>
-    public EraWorkspace AddConfigDirectory(string directoryPath, bool recursive = true) =>
+    /// <summary>仅扫描角色与静态数据目录（<c>*.erc</c>）。</summary>
+    public EraWorkspace AddDataDirectory(string directoryPath, bool recursive = true) =>
         AddBuildDirectory(directoryPath, "*.erc", recursive);
+
+    /// <summary>仅扫描角色与静态数据目录（<c>*.erc</c>，<see cref="AddDataDirectory"/> 的兼容别名）。</summary>
+    public EraWorkspace AddConfigDirectory(string directoryPath, bool recursive = true) =>
+        AddDataDirectory(directoryPath, recursive);
 
     /// <summary>仅扫描通用逻辑脚本目录（<c>*.ers</c>）。</summary>
     public EraWorkspace AddScriptDirectory(string directoryPath, bool recursive = true) =>
@@ -257,13 +470,16 @@ public sealed class EraWorkspace
     /// 直接向工作台注入内存源码（对齐 Jai <c>add_build_string</c>）。
     /// 支持在编译拦截回调中被动态调用，同一轮 <see cref="BuildAsync"/> 会按 <c>.erc → .ers → .erk</c> 分层顺序自动消费！
     /// </summary>
-    public EraWorkspace AddBuildString(string virtualPath, string source)
+    public EraWorkspace AddBuildString(string virtualPath, string source) =>
+        AddBuildStringCore(virtualPath, source, baseRelativePath: null);
+
+    private EraWorkspace AddBuildStringCore(string virtualPath, string source, string? baseRelativePath)
     {
         string normalized = virtualPath.Replace('\\', '/');
         if (_queuedPaths.Add(normalized))
         {
             var kind = EraFileKindExtensions.FromFilePath(normalized);
-            var item = new BuildInput(normalized, source, kind);
+            var item = new BuildInput(normalized, source, kind, baseRelativePath?.Replace('\\', '/'));
             switch (kind)
             {
                 case EraFileKind.Config: _pendingConfigs.Enqueue(item); break;
@@ -306,6 +522,9 @@ public sealed class EraWorkspace
         var messageLog = new List<EraWorkspaceMessage>();
         var compiledExports = new Dictionary<string, EraModuleExports>(StringComparer.OrdinalIgnoreCase);
         var resolvedConfigDefaults = new Dictionary<string, List<ConfigEntry>>(StringComparer.OrdinalIgnoreCase);
+        var allParsedAsts = new List<EraScriptFile>();
+        var allGeneratedSources = new List<EraGeneratedSource>();
+        bool generatorsExecuted = false;
 
         async ValueTask EmitAsync(EraWorkspaceMessage msg)
         {
@@ -314,13 +533,69 @@ public sealed class EraWorkspace
             foreach (var al in _asyncListeners) await al(msg, ct);
         }
 
+        async ValueTask<List<EraGeneratedSource>> RunSourceGeneratorsAsync(
+            IReadOnlyList<EraScriptFile> currentAsts,
+            CancellationToken token)
+        {
+            generatorsExecuted = true;
+            await EmitAsync(new EraWorkspaceMessage(EraWorkspaceMessageKind.PhaseChanged, Name, Phase: "SourceGenerate"));
+
+            var genCtx = new EraGeneratorContext(Name, Options.ComptimeDefines, currentAsts);
+            foreach (var gen in _generators)
+            {
+                token.ThrowIfCancellationRequested();
+                genCtx.SetCurrentGenerator(gen.Name);
+                await gen.ExecuteAsync(genCtx, token);
+            }
+
+            foreach (var d in Options.Diagnostics.Filter(genCtx.Diagnostics))
+            {
+                allDiagnostics.Add(d);
+                await EmitAsync(new EraWorkspaceMessage(EraWorkspaceMessageKind.Diagnostic, Name, FilePath: d.Span.FilePath, Diagnostic: d));
+            }
+
+            var added = new List<EraGeneratedSource>(genCtx.GeneratedSources.Count);
+            foreach (var gs in genCtx.GeneratedSources)
+            {
+                allGeneratedSources.Add(gs);
+                added.Add(gs);
+
+                if (Options.EmitGeneratedSources && !string.IsNullOrWhiteSpace(Options.OutputDirectory))
+                {
+                    string outPath = Path.Combine(Options.OutputDirectory, gs.VirtualPath.Replace('/', Path.DirectorySeparatorChar));
+                    string? outDir = Path.GetDirectoryName(outPath);
+                    if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
+                    await File.WriteAllTextAsync(outPath, gs.Source, token);
+                }
+
+                await EmitAsync(new EraWorkspaceMessage(
+                    EraWorkspaceMessageKind.SourceGenerated,
+                    Name,
+                    FilePath: gs.VirtualPath,
+                    Phase: gs.GeneratorName,
+                    FileKind: gs.FileKind));
+            }
+
+            return added;
+        }
+
         await EmitAsync(new EraWorkspaceMessage(EraWorkspaceMessageKind.PhaseChanged, Name, Phase: "Compile"));
 
         EraFileKind? currentPhaseKind = null;
 
-        // 持续按 .erc -> .ers -> .erk 分层消费队列：层内先解析并按 import/include 依赖图拓扑排序！
+        // 持续按 .erc -> .ers -> .erk 分层消费队列：层内先解析、执行源代码生成器与 partial 合并，再按 import/include 依赖图拓扑排序！
         while (true)
         {
+            // 若没有待编译的 .erc / .ers，且源代码生成器尚未运行，在进入 .erk 或结束前运行一次（支持纯 .erc 项目生成 .ers！）
+            if (_pendingConfigs.Count == 0 && _pendingScripts.Count == 0 && !generatorsExecuted && _generators.Count > 0)
+            {
+                var generated = await RunSourceGeneratorsAsync(allParsedAsts, ct);
+                foreach (var gs in generated)
+                {
+                    AddBuildString(gs.VirtualPath, gs.Source);
+                }
+            }
+
             var batch = DequeueNextLayerBatch();
             if (batch.Count == 0) break;
 
@@ -354,12 +629,104 @@ public sealed class EraWorkspace
                 parsedNodes.Add((input, ast, parseDiags));
             }
 
+            // 1.5 在 .ers 层解析完毕后立即执行所有注册的源代码生成器，使生成的 partial class / 常量无缝进入本批 partial 合并与类型检查！
+            if (batchKind == EraFileKind.Script && !generatorsExecuted && _generators.Count > 0)
+            {
+                var snapshotAsts = new List<EraScriptFile>(allParsedAsts.Count + parsedNodes.Count);
+                snapshotAsts.AddRange(allParsedAsts);
+                foreach (var (_, ast, parseDiags) in parsedNodes)
+                {
+                    if (ast is not null && parseDiags.Count == 0) snapshotAsts.Add(ast);
+                }
+
+                var generated = await RunSourceGeneratorsAsync(snapshotAsts, ct);
+                foreach (var gs in generated)
+                {
+                    if (gs.FileKind == EraFileKind.Script)
+                    {
+                        if (_queuedPaths.Add(gs.VirtualPath))
+                        {
+                            var genInput = new BuildInput(gs.VirtualPath, gs.Source, gs.FileKind);
+                            await EmitAsync(new EraWorkspaceMessage(
+                                EraWorkspaceMessageKind.FileAdded,
+                                Name,
+                                FilePath: genInput.VirtualPath,
+                                FileKind: genInput.FileKind));
+                            var (gAst, gDiags) = EraParser.Parse(genInput.Source, genInput.VirtualPath, Compiler.Catalog);
+                            parsedNodes.Add((genInput, gAst, gDiags));
+                            batchPathSet.Add(genInput.VirtualPath);
+                        }
+                    }
+                    else
+                    {
+                        AddBuildString(gs.VirtualPath, gs.Source);
+                    }
+                }
+            }
+
+            // 1.6 跨文件 / 单文件 partial class / interface / enum 合并（在拓扑排序与类型检查前完成）
+            var partialDiagsByPath = new Dictionary<string, List<EraDiagnostic>>(StringComparer.OrdinalIgnoreCase);
+            if (batchKind == EraFileKind.Script)
+            {
+                var validIndices = new List<int>(parsedNodes.Count);
+                var validAsts = new List<EraScriptFile>(parsedNodes.Count);
+                for (int i = 0; i < parsedNodes.Count; i++)
+                {
+                    if (parsedNodes[i].Ast is { } validAst && parsedNodes[i].ParseDiags.Count == 0)
+                    {
+                        validIndices.Add(i);
+                        validAsts.Add(validAst);
+                    }
+                }
+
+                if (validAsts.Count > 0)
+                {
+                    var mergeRes = EraPartialMerger.MergeFiles(validAsts);
+                    for (int k = 0; k < validIndices.Count; k++)
+                    {
+                        int origIdx = validIndices[k];
+                        parsedNodes[origIdx] = (parsedNodes[origIdx].Input, mergeRes.Files[k], parsedNodes[origIdx].ParseDiags);
+                    }
+
+                    foreach (var d in mergeRes.Diagnostics)
+                    {
+                        string key = d.Span.FilePath;
+                        if (!partialDiagsByPath.TryGetValue(key, out var list))
+                        {
+                            list = [];
+                            partialDiagsByPath[key] = list;
+                        }
+
+                        list.Add(d);
+                    }
+                }
+            }
+
+            // 收集本层有效 AST，供后续阶段或生成器查询
+            foreach (var (_, ast, parseDiags) in parsedNodes)
+            {
+                if (ast is not null && parseDiags.Count == 0) allParsedAsts.Add(ast);
+            }
+
             // 2. 构建本层 import / include 依赖图，检测循环依赖（ERA220）并拓扑排序
             var knownPaths = new HashSet<string>(compiledExports.Keys, StringComparer.OrdinalIgnoreCase);
             foreach (var p in batchPathSet) knownPaths.Add(p);
             foreach (var p in resolvedConfigDefaults.Keys) knownPaths.Add(p);
 
             var (orderedIndices, cycleDiagsByPath) = OrderBatchByDependencies(parsedNodes, batchPathSet, knownPaths);
+
+            // 2.5 .erc 批次预登记：先将本批次全部 .erc 声明的 trait / chara 注册到目录，避免 chara/*.erc 与 world.erc 文件名顺序影响跨文件素質校验
+            if (batchKind == EraFileKind.Config)
+            {
+                foreach (int idx in orderedIndices)
+                {
+                    var (_, preAst, _) = parsedNodes[idx];
+                    if (preAst is not null)
+                    {
+                        RegisterConfigSymbolsToCatalog(preAst, Compiler.Catalog);
+                    }
+                }
+            }
 
             // 3. 按依赖拓扑顺序执行符号注册、跨文件类型检查与 Lua 代码发射
             foreach (int idx in orderedIndices)
@@ -388,19 +755,29 @@ public sealed class EraWorkspace
 
                 await EmitAsync(new EraWorkspaceMessage(EraWorkspaceMessageKind.FileParsed, Name, FilePath: input.VirtualPath, Ast: ast, FileKind: input.FileKind));
 
-                // 为本文件构造局部 import 路径 -> 已编译模块导出的精确映射
-                var fileImportedModules = BuildFileImportMap(input.VirtualPath, ast, compiledExports);
+                // 为本文件构造局部 import 路径 -> 已编译模块导出的精确映射（自动从 VFS 推导 .lua 与外部挂载 @alias 模块）
+                var activeFs = GetEffectiveFileSystem();
+                string boundaryPath = input.BaseRelativePath ?? input.VirtualPath;
+                var fileImportedModules = BuildFileImportMap(input.VirtualPath, boundaryPath, ast, compiledExports, activeFs);
 
                 var checker = new EraTypeChecker(
                     Compiler.Catalog,
                     Options.ComptimeDefines,
                     Options.StrictFileSeparation,
                     fileImportedModules,
-                    strictRelativeImports: true);
+                    strictRelativeImports: true,
+                    fileSystem: activeFs,
+                    enforceWorkspaceBoundary: Options.EnforceWorkspaceImportBoundary,
+                    virtualFilePath: boundaryPath);
                 var typeResult = checker.Check(ast);
 
                 var (ptEntries, ptDiags) = ParaTranzExtractor.Extract(ast, typeResult, Compiler.Catalog);
                 var fileDiags = new List<EraDiagnostic>(typeResult.Diagnostics.Count + ptDiags.Count);
+                if (partialDiagsByPath.TryGetValue(input.VirtualPath, out var pDiags))
+                {
+                    fileDiags.AddRange(pDiags);
+                }
+
                 if (cycleDiagsByPath.TryGetValue(input.VirtualPath, out var cycleDiags))
                 {
                     fileDiags.AddRange(cycleDiags);
@@ -408,6 +785,7 @@ public sealed class EraWorkspace
 
                 fileDiags.AddRange(typeResult.Diagnostics);
                 fileDiags.AddRange(ptDiags);
+                fileDiags = Options.Diagnostics.Filter(fileDiags);
 
                 foreach (var d in fileDiags)
                 {
@@ -532,7 +910,114 @@ public sealed class EraWorkspace
             messageLog,
             exportedLocPaths,
             emittedMetaPath,
-            emittedLuaRcPath);
+            emittedLuaRcPath,
+            allGeneratedSources);
+    }
+
+    /// <summary>
+    /// 执行全量静态校验与符号/诊断覆盖率统计（不向磁盘写出任何 <c>.lua</c> / 本地化 / 元数据文件），
+    /// 适用于 CI 门禁、大型项目体检与一键回归验证。
+    /// </summary>
+    public async ValueTask<EraWorkspaceCheckReport> CheckAsync(CancellationToken ct = default)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        bool prevEmitLua = Options.EmitLuaFiles;
+        bool prevEmitGen = Options.EmitGeneratedSources;
+        bool prevEmitMeta = Options.EmitMetaLuaFile;
+        bool prevEmitRc = Options.EmitLuaRcJson;
+        var prevLoc = Options.ExportLocalizationFormats.ToArray();
+
+        Options.EmitLuaFiles = false;
+        Options.EmitGeneratedSources = false;
+        Options.EmitMetaLuaFile = false;
+        Options.EmitLuaRcJson = false;
+        Options.ExportLocalizationFormats.Clear();
+
+        EraWorkspaceBuildResult build;
+        try
+        {
+            build = await BuildAsync(ct);
+        }
+        finally
+        {
+            Options.EmitLuaFiles = prevEmitLua;
+            Options.EmitGeneratedSources = prevEmitGen;
+            Options.EmitMetaLuaFile = prevEmitMeta;
+            Options.EmitLuaRcJson = prevEmitRc;
+            foreach (var f in prevLoc) Options.ExportLocalizationFormats.Add(f);
+        }
+
+        sw.Stop();
+
+        int passed = 0, failed = 0, cfgCount = 0, ersCount = 0, erkCount = 0, exportCount = 0;
+        var failedPaths = new List<string>();
+        var configCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var unit in build.Units)
+        {
+            if (unit.CompileResult.Success) passed++;
+            else
+            {
+                failed++;
+                failedPaths.Add(unit.VirtualPath);
+            }
+
+            switch (unit.FileKind)
+            {
+                case EraFileKind.Config: cfgCount++; break;
+                case EraFileKind.Kojo: erkCount++; break;
+                default: ersCount++; break;
+            }
+
+            if (unit.CompileResult.TypeInfo is { } ti)
+            {
+                exportCount += ti.Exports.Values.Count + ti.Exports.NamedTypes.Count;
+            }
+
+            if (unit.CompileResult.Ast is { } ast)
+            {
+                foreach (var d in ast.Declarations)
+                {
+                    if (d is ConfigDecl cfg)
+                    {
+                        configCounts[cfg.Kind] = configCounts.GetValueOrDefault(cfg.Kind) + 1;
+                    }
+                }
+            }
+        }
+
+        int errors = 0, warnings = 0, infos = 0;
+        var byCode = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var diag in build.Diagnostics)
+        {
+            switch (diag.Severity)
+            {
+                case DiagnosticSeverity.Error: errors++; break;
+                case DiagnosticSeverity.Warning: warnings++; break;
+                default: infos++; break;
+            }
+
+            byCode[diag.Code] = byCode.GetValueOrDefault(diag.Code) + 1;
+        }
+
+        return new EraWorkspaceCheckReport(
+            Name,
+            build.Success,
+            sw.ElapsedMilliseconds,
+            build.Units.Count,
+            passed,
+            failed,
+            cfgCount,
+            ersCount,
+            erkCount,
+            errors,
+            warnings,
+            infos,
+            exportCount,
+            byCode,
+            configCounts,
+            failedPaths,
+            build.Diagnostics);
     }
 
     private static (List<int> OrderedIndices, Dictionary<string, List<EraDiagnostic>> CycleDiagsByPath)
@@ -667,10 +1152,12 @@ public sealed class EraWorkspace
         return (ordered, cycleDiagsByPath);
     }
 
-    private static Dictionary<string, EraModuleExports> BuildFileImportMap(
+    private Dictionary<string, EraModuleExports> BuildFileImportMap(
         string currentVirtualPath,
+        string boundaryVirtualPath,
         EraScriptFile ast,
-        Dictionary<string, EraModuleExports> compiledExports)
+        Dictionary<string, EraModuleExports> compiledExports,
+        IEraFileSystem? fileSystem)
     {
         var map = new Dictionary<string, EraModuleExports>(StringComparer.OrdinalIgnoreCase);
         var knownKeys = new HashSet<string>(compiledExports.Keys, StringComparer.OrdinalIgnoreCase);
@@ -683,6 +1170,54 @@ public sealed class EraWorkspace
             {
                 map[imp.ModulePath] = mod;
                 map[resolved] = mod;
+                continue;
+            }
+
+            // 未在工作台编译队列中的工作区内 .lua 或已挂载外部模块（@alias/...）：通过沙箱 VFS 自动推导/编译导出！
+            if (fileSystem is not null)
+            {
+                try
+                {
+                    string? vfsResolved = fileSystem.ResolveImportPath(imp.ModulePath, boundaryVirtualPath);
+                    if (vfsResolved is null) continue;
+
+                    if (compiledExports.TryGetValue(vfsResolved, out var cachedMod))
+                    {
+                        map[imp.ModulePath] = cachedMod;
+                        map[vfsResolved] = cachedMod;
+                        continue;
+                    }
+
+                    if (vfsResolved.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string luaSrc = fileSystem.ReadAllText(vfsResolved);
+                        var luaExports = LuaAnnotationLoader.AnalyzeModule(luaSrc, vfsResolved, Compiler.Catalog);
+                        compiledExports[vfsResolved] = luaExports;
+                        map[imp.ModulePath] = luaExports;
+                        map[vfsResolved] = luaExports;
+                    }
+                    else if (vfsResolved.StartsWith('@') &&
+                             vfsResolved.EndsWith(".ers", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string extSrc = fileSystem.ReadAllText(vfsResolved);
+                        var extCompiled = Compiler.Compile(
+                            extSrc,
+                            vfsResolved,
+                            useCache: false,
+                            fileSystem: fileSystem,
+                            enforceWorkspaceBoundary: Options.EnforceWorkspaceImportBoundary);
+                        if (extCompiled.TypeInfo is not null)
+                        {
+                            compiledExports[vfsResolved] = extCompiled.TypeInfo.Exports;
+                            map[imp.ModulePath] = extCompiled.TypeInfo.Exports;
+                            map[vfsResolved] = extCompiled.TypeInfo.Exports;
+                        }
+                    }
+                }
+                catch (EraSecurityException)
+                {
+                    // 越界或未授权外部模块交由 EraTypeChecker 统一产出 ERA226 诊断
+                }
             }
         }
 
@@ -769,18 +1304,11 @@ public sealed class EraWorkspace
 
     private static void RegisterConfigSymbolsToCatalog(EraScriptFile ast, HostTypeCatalog catalog)
     {
-        catalog.NamedTypes.TryGetValue("Chara", out var charaType);
         foreach (var decl in ast.Declarations)
         {
-            if (decl is not ConfigDecl cfg || string.IsNullOrWhiteSpace(cfg.Key)) continue;
-
-            if (cfg.Kind.Equals("trait", StringComparison.OrdinalIgnoreCase))
+            if (decl is ConfigDecl cfg)
             {
-                catalog.AddTraits(cfg.Key);
-            }
-            else if (cfg.Kind.Equals("chara", StringComparison.OrdinalIgnoreCase) && charaType is not null)
-            {
-                catalog.RegisterGlobal(cfg.Key, charaType);
+                catalog.RegisterConfigSchema(cfg);
             }
         }
     }

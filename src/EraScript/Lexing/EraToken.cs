@@ -43,6 +43,7 @@ public enum EraTokenKind
     Constructor,
     Import,
     Export,
+    Partial,
     From,
     Include,
     Defaults,
@@ -70,14 +71,12 @@ public enum EraTokenKind
     HashThrough,   // #through
     Hash,          // #（Lua 长度运算符 #arr / #str）
 
-    // 配置块关键字（替代全部 Era CSV）
+    // 配置块关键字（统一英文规范、精简对象优先核心；其他业务实体通过 .ers record 或 RegisterConfigKind 按需扩展）
     Chara,
-    Trait,
-    BaseStat,
+    Talent,
     Flag,
     Item,
     Location,
-    Command,
     Game,
     CustomConfigKind,
 
@@ -124,6 +123,7 @@ public enum EraTokenKind
     Comma,         // ,
     Dot,           // .
     Semicolon,     // ;
+    At,            // @
 }
 
 public readonly record struct EraToken(

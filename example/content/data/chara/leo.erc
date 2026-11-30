@@ -1,0 +1,16 @@
+// example/content/data/chara/leo.erc
+// Xmake 风格角色实体对象声明：通过 includes 继承公共默认配置并覆盖素質集合
+
+includes("../base_defaults.erc")
+
+chara("leo")
+    set_id(1002)
+    set_name("雷欧")
+    set_call_name("雷欧")
+    set_color("#f59e0b")
+    set_kojo_style("cool")
+    set_bio("负责烘豆与品控的毒舌搭档，其实非常照顾客人。")
+    set_talents("polite", "regular_magnet")
+    set_skills({ roasting: 4, speech: 1 })
+    set_relations({ aria: 125 })
+    set_favor(25)

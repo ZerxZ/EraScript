@@ -1,37 +1,37 @@
 // example/content/kojo/aria/opening.erk
-// 现代 EraBasic 文本优先口上（.erk）：零前缀符号、全大写英文关键字，自动提取本地化词条并静态校验表情/素質
+// 现代 EraBasic 文本优先口上（.erk）：统一 @ 前缀大写英文指令，自动提取本地化词条并静态校验表情/素質
 
-[TALK(PRIORITY: 250, ONCE: true)]
-KOJO morning_opening
-    DO trans("fade", { time: 1.2, bg: "starlight_counter", clear_chars: true })
-    DO bgm("morning_bossa")
+@TALK(PRIORITY: 250, ONCE: true)
+@KOJO morning_opening
+    @DO trans("fade", { time: 1.2, bg: "starlight_counter", clear_chars: true })
+    @DO bgm("morning_bossa")
 
     风铃轻轻晃动，柔和的晨光洒在木质吧台上。
     aria(surprised): 欢迎光临！[-]今天起得真早呢，{player}。
     leo(smirk)：哼，刚磨好的豆子可别浪费了。
     (smile): 别理他啦，先坐下来休息一会儿吧！[>]
 
-    IF aria.traits.barista_ace
+    @IF aria.talents.barista_ace
         (happy): 今天由首席咖啡师亲自为你手冲哦。
-    ELSE
+    @ELSE
         (normal): 我来为你准备今天的招牌咖啡。
 
-    CHOICE "latte" 点一杯焦糖拿铁
+    @CHOICE "latte" 点一杯焦糖拿铁
         aria(smile): 好的，立刻为你拉花！
-        DO aria.favor += 8
-        DO world.dp += 50
-    CHOICE "special" 尝试隐藏的星尘手冲 [LOCK: aria.favor < 30, REASON: "需要艾莉娅好感 >= 30"]
+        @DO aria.favor += 8
+        @DO world.dp += 50
+    @CHOICE "special" 尝试隐藏的星尘手冲 [LOCK: aria.favor < 30, REASON: "需要艾莉娅好感 >= 30"]
         aria(excited): 居然点名星尘手冲，眼光真好！
-        DO aria.favor += 15
-        DO world.dp += 120
-    CHOICE "vip" 询问夜间贵宾席 [WHEN: world.flags.vip_guest]
+        @DO aria.favor += 15
+        @DO world.dp += 120
+    @CHOICE "vip" 询问夜间贵宾席 [WHEN: world.flags.vip_guest]
         aria(blush): 露台已经为你留好最安静的位置了。
-        DO aria.favor += 20
-        DO world.dp += 200
+        @DO aria.favor += 20
+        @DO world.dp += 200
 
-    DO {
+    @DO {
         const bonus = Math.floor(aria.favor / 5)
         world.dp += bonus
     }
 
-    RETURN true
+    @RETURN true

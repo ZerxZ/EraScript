@@ -31,15 +31,17 @@ public sealed record EraEmitOptions(
     LuaTarget Target = LuaTarget.Lua52,
     bool EmitLua54ConstAttributes = true,
     bool EmitLuaAnnotations = false,
-    bool EmitSandboxGuard = false)
+    bool EmitSandboxGuard = false,
+    int LocalSpillThreshold = 150)
 {
     public static readonly EraEmitOptions Default = new();
 
     public static EraEmitOptions ForTarget(
         LuaTarget target,
         bool emitLuaAnnotations = false,
-        bool emitSandboxGuard = false) =>
-        new(Target: target, EmitLuaAnnotations: emitLuaAnnotations, EmitSandboxGuard: emitSandboxGuard);
+        bool emitSandboxGuard = false,
+        int localSpillThreshold = 150) =>
+        new(Target: target, EmitLuaAnnotations: emitLuaAnnotations, EmitSandboxGuard: emitSandboxGuard, LocalSpillThreshold: localSpillThreshold);
 }
 
 public static class LuaTargetExtensions

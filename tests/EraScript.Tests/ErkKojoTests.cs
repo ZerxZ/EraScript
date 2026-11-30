@@ -21,7 +21,7 @@ public sealed class ErkKojoTests
         {
             ["name"] = "爱丽丝",
             ["favor"] = 60,
-            ["traits"] = new LuaTable { ["lover"] = true },
+            ["talents"] = new LuaTable { ["lover"] = true },
         };
         var rival = new LuaTable { ["name"] = "对手" };
         var world = new LuaTable
@@ -63,38 +63,38 @@ public sealed class ErkKojoTests
         });
 
         string kojoSource = """
-            // 现代 EraBasic 文本优先口上（.erk）：零前缀符号、纯大写英文关键字（KOJO / IF / ELSE / CHOICE / DO / RETURN）！
-            [TALK(PRIORITY: 250, ONCE: true)]
-            KOJO first_meet
-                DO trans("fade", { time: 1.5, bg: "night_street", clear_chars: true })
-                DO bgm("night_theme")
+            // 现代 EraBasic 文本优先口上（.erk）：统一 @ 前缀大写英文指令（@TALK / @KOJO / @IF / @ELSE / @CHOICE / @DO / @RETURN）！
+            @TALK(PRIORITY: 250, ONCE: true)
+            @KOJO first_meet
+                @DO trans("fade", { time: 1.5, bg: "night_street", clear_chars: true })
+                @DO bgm("night_theme")
 
                 夜色降临，街道外下起了细雨。
                 alice(surprised): 咦？[-]你这么晚还在这里吗？
                 rival(smirk)：哼，[shake][se boom]别浪费时间了。
                 (smile): 别在意他，我们一起行动吧！[>]
 
-                IF alice.traits.lover
+                @IF alice.talents.lover
                     (blush): 有你在身边，我一点都不怕，{player}！
-                ELSE
+                @ELSE
                     (smile): 我们一起加油吧！
 
-                CHOICE "solo" 独自迎战
+                @CHOICE "solo" 独自迎战
                     alice(excited): 交给你了！
-                    DO world.dp += 100
-                CHOICE "coop" 和搭档配合 [LOCK: alice.favor < 50, REASON: "需要好感 >= 50"]
+                    @DO world.dp += 100
+                @CHOICE "coop" 和搭档配合 [LOCK: alice.favor < 50, REASON: "需要好感 >= 50"]
                     alice(happy): 让我们并肩作战吧！
-                    DO alice.favor += 15
-                    DO world.dp += 300
-                ? "secret" 隐藏路线 [WHEN: world.flags.has_secret]
-                    DO world.dp += 999
+                    @DO alice.favor += 15
+                    @DO world.dp += 300
+                @CHOICE "secret" 隐藏路线 [WHEN: world.flags.has_secret]
+                    @DO world.dp += 999
 
-                DO {
+                @DO {
                     const bonus = Math.floor(alice.favor / 5)
                     world.dp += bonus
                 }
 
-                RETURN true
+                @RETURN true
             """;
 
         var (compiled, _) = await rt.LoadKojoAsync(kojoSource, "kojo/alice/daily_talk.erk");
@@ -137,10 +137,10 @@ public sealed class ErkKojoTests
 
         // 第 3 行表情拼错（smiel），第 4 行素質拼错（lovre）
         string badKojo = """
-            KOJO check_errors [TALK(PRIORITY: 100)]
+            @KOJO check_errors @TALK(PRIORITY: 100)
                 alice(smile): 这句没问题
                 alice(smiel): 表情拼错了！
-                IF alice.traits.lovre
+                @IF alice.talents.lovre
                     (happy): 素質拼错了！
             """;
 
@@ -163,12 +163,12 @@ public sealed class ErkKojoTests
     public async Task Erk_EventKojoRunsAcrossAllThreeLuaBackends()
     {
         string eventKojo = """
-            [EVENT("morning_visit")]
-            KOJO on_visit(ctx)
-                IF !ctx.allowed
-                    RETURN
+            @EVENT("morning_visit")
+            @KOJO on_visit(ctx)
+                @IF !ctx.allowed
+                    @RETURN
                 (excited): 欢迎回来，{player}！
-                DO self.favor += 5
+                @DO self.favor += 5
             """;
 
         Func<IEraLuaBackend>[] factories =
@@ -209,12 +209,12 @@ public sealed class ErkKojoTests
         Assert.False(standaloneCatalog.Globals.ContainsKey("nar"));
 
         string pureSupersetScript = """
-            // 独立 .ers 脚本：零领域耦合的带类型 Lua 超集（渐进推导 + 一等泛型 + Jai 特性）
+            // 独立 .ers 脚本：零领域耦合的带类型 Lua 超集（沉浸式可读性：渐进推导 + interface/record/class + Jai 特性，零泛型体操）
             interface IScorable {
                 score(): int
             }
 
-            record Pair<A, B>(first: A, second: B)
+            record ScoreSummary(name: string, score: int)
 
             class Player(public name = "Anon", public pts = 10) : IScorable {
                 public score() {
@@ -222,8 +222,8 @@ public sealed class ErkKojoTests
                 }
             }
 
-            function highest<T: IScorable>(items: T[]): T? {
-                let best: T? = null
+            function highest(items: IScorable[]): IScorable? {
+                let best: IScorable? = null
                 for (items) {
                     if (best is null) {
                         best = it
@@ -237,10 +237,10 @@ public sealed class ErkKojoTests
             const p1 = new Player("Alice", 25)
             const p2 = new Player("Bob", 40)
             const winner = highest([p1, p2])
-            if (winner is null) return Pair("none", 0)
+            if (winner is null) return ScoreSummary("none", 0)
 
-            const summary = Pair(winner.name, winner.score())
-            return summary.first + ":" + summary.second
+            const summary = ScoreSummary(winner.score() >= 80 ? "Bob" : "Alice", winner.score())
+            return summary.name + ":" + summary.score
             """;
 
         using (var rt = EraRuntime.CreateStandalone(useCoreStd: true))
@@ -257,5 +257,23 @@ public sealed class ErkKojoTests
             Assert.Contains("<const>", compiled.LuaCode);
             Assert.Equal("Bob:80", res[0]?.ToString());
         }
+    }
+
+    [Fact]
+    public void ErkParser_BrokenIfConditionWithElseIf_NeverInfiniteLoops()
+    {
+        const string brokenErk = """
+            @TALK(PRIORITY: 100)
+            @KOJO broken_if
+                @IF 1 + + *
+                    hello
+                @ELSEIF 2 == 2
+                    world
+                @ELSE
+                    fallback
+            """;
+
+        var (_, diags) = EraScript.Parsing.ErkKojoParser.Parse(brokenErk, "broken.erk");
+        Assert.NotEmpty(diags);
     }
 }

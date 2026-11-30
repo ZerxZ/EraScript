@@ -62,6 +62,8 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
         public string UnderlyingType = "";
         public bool IsNullable;
         public bool IsCancellationToken;
+        public bool IsParams;
+        public string ParamsElementType = "";
         public bool HasDefault;
         public string DefaultLiteral = "default";
         public string EraTypeExpr = "global::EraScript.Semantics.EraType.Any";
@@ -295,6 +297,7 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
         {
             string full = p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             if (full == "global::System.Threading.CancellationToken") continue;
+            if (p.IsParams && p.Type is IArrayTypeSymbol arr && IsScriptSupportedValueType(arr.ElementType)) continue;
             if (!IsScriptSupportedValueType(p.Type)) return false;
         }
 
@@ -350,6 +353,23 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
     {
         string fullType = p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         bool isCt = fullType == "global::System.Threading.CancellationToken";
+        if (p.IsParams && p.Type is IArrayTypeSymbol arr)
+        {
+            var (elemCore, _) = UnwrapNullableType(arr.ElementType);
+            string elemTypeFull = elemCore.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            return new ParamModel
+            {
+                Name = ToSnakeCase(p.Name),
+                CsType = fullType,
+                UnderlyingType = elemTypeFull,
+                IsParams = true,
+                ParamsElementType = elemTypeFull,
+                HasDefault = true,
+                EraTypeExpr = MapToEraTypeExpr(arr.ElementType),
+                IsBackendAgnostic = IsBackendAgnosticValueType(arr.ElementType),
+            };
+        }
+
         var (coreType, isNullable) = UnwrapNullableType(p.Type);
 
         return new ParamModel
@@ -578,6 +598,19 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
             }
 
             string argVar = $"_a{argIdx}";
+            if (p.IsParams)
+            {
+                sb.AppendLine($"            int _varCount{argIdx} = args.Length > {argIdx} ? args.Length - {argIdx} : 0;");
+                sb.AppendLine($"            var {argVar} = new {p.ParamsElementType}[_varCount{argIdx}];");
+                sb.AppendLine($"            for (int _vi = 0; _vi < _varCount{argIdx}; _vi++)");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                {argVar}[_vi] = {BuildBackendValueReadExpr(p.ParamsElementType, $"args[{argIdx} + _vi]")};");
+                sb.AppendLine("            }");
+                callArgs.Add(argVar);
+                argIdx++;
+                continue;
+            }
+
             string readExpr = BuildBackendArgReadExpr(p, $"args[{argIdx}]");
             if (p.HasDefault)
             {
@@ -659,7 +692,20 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
             }
 
             string argVar = $"_a{luaArgIdx}";
-            string readExpr = BuildLuaArgReadExpr(p, luaArgIdx);
+            if (p.IsParams)
+            {
+                sb.AppendLine($"            int _varCount{luaArgIdx} = ctx.ArgumentCount > {luaArgIdx} ? ctx.ArgumentCount - {luaArgIdx} : 0;");
+                sb.AppendLine($"            var {argVar} = new {p.ParamsElementType}[_varCount{luaArgIdx}];");
+                sb.AppendLine($"            for (int _vi = 0; _vi < _varCount{luaArgIdx}; _vi++)");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                {argVar}[_vi] = {BuildLuaArgReadExpr(p.ParamsElementType, $"{luaArgIdx} + _vi")};");
+                sb.AppendLine("            }");
+                callArgs.Add(argVar);
+                luaArgIdx++;
+                continue;
+            }
+
+            string readExpr = BuildLuaArgReadExpr(p.UnderlyingType, luaArgIdx.ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (p.HasDefault)
             {
                 sb.AppendLine($"            {p.CsType} {argVar} = ctx.HasArgument({luaArgIdx}) ? {readExpr} : {p.DefaultLiteral};");
@@ -706,20 +752,20 @@ public sealed class EraBindingGenerator : IIncrementalGenerator
         sb.AppendLine("        });");
     }
 
-    private static string BuildLuaArgReadExpr(ParamModel p, int index)
+    private static string BuildLuaArgReadExpr(string underlyingType, string indexExpr)
     {
-        return p.UnderlyingType switch
+        return underlyingType switch
         {
-            "global::Lua.LuaValue" => $"ctx.GetArgument({index})",
-            "global::Lua.LuaTable" => $"ctx.GetArgument<global::Lua.LuaTable>({index})",
-            "global::Lua.LuaFunction" => $"ctx.GetArgument<global::Lua.LuaFunction>({index})",
-            "int" => $"(int)ctx.GetArgument<double>({index})",
-            "long" => $"(long)ctx.GetArgument<double>({index})",
-            "float" => $"(float)ctx.GetArgument<double>({index})",
-            "double" => $"ctx.GetArgument<double>({index})",
-            "bool" => $"ctx.GetArgument<bool>({index})",
-            "string" => $"ctx.GetArgument<string>({index})",
-            _ => $"ctx.GetArgument<{p.UnderlyingType}>({index})",
+            "global::Lua.LuaValue" => $"ctx.GetArgument({indexExpr})",
+            "global::Lua.LuaTable" => $"ctx.GetArgument<global::Lua.LuaTable>({indexExpr})",
+            "global::Lua.LuaFunction" => $"ctx.GetArgument<global::Lua.LuaFunction>({indexExpr})",
+            "int" => $"(int)ctx.GetArgument<double>({indexExpr})",
+            "long" => $"(long)ctx.GetArgument<double>({indexExpr})",
+            "float" => $"(float)ctx.GetArgument<double>({indexExpr})",
+            "double" => $"ctx.GetArgument<double>({indexExpr})",
+            "bool" => $"ctx.GetArgument<bool>({indexExpr})",
+            "string" => $"ctx.GetArgument<string>({indexExpr})",
+            _ => $"ctx.GetArgument<{underlyingType}>({indexExpr})",
         };
     }
 

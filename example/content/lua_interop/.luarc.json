@@ -1,0 +1,16 @@
+{
+  // 标准 LuaLS / EmmyLua 配置：EraWorkspace.UseLuaRc 自动读取并同步至 HostTypeCatalog
+  "runtime.version": "Lua 5.4",
+  "runtime.builtin": {
+    "os": "disable",
+    "io": "disable",
+    "debug": "disable",
+    "package": "disable",
+    "string": "disable",
+    "table": "disable",
+    "math": "disable"
+  },
+  "workspace.library": [
+    "lua"
+  ]
+}

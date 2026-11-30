@@ -26,7 +26,7 @@ public sealed class WorkspaceTests
                     starting_lp: #run MASTER_LP
                 }
 
-                [Talk(priority: 200)]
+                @Talk(priority: 200)
                 function greet(dmg: Chara) {
                     dmg.smile("欢迎来到决斗学院，{player_name}！")
                 }
@@ -129,30 +129,32 @@ public sealed class WorkspaceTests
             include "base_defaults.erc"
             chara "dmg" {
                 name: "黑魔导女孩",
-                add_traits: ["spellcaster"]
+                add_talents: ["spellcaster"]
             }
             """);
         ws.AddBuildString("config/base_defaults.erc", """
+            talent duelist { name: "决斗者" }
+            talent spellcaster { name: "魔法师" }
             defaults {
                 starting_lp: 8000,
-                traits: ["duelist"]
+                talents: ["duelist"]
             }
             """);
 
-        // 故意先注册 app.ers（依赖 ./lib/models.ers 的泛型 record 与 export 函数）
+        // 故意先注册 app.ers（依赖 ./lib/models.ers 的 record 与 export 函数）
         ws.AddBuildString("app.ers", """
-            import { Pair, make_pair, BASE_BONUS } from "./lib/models.ers"
+            import { ScorePair, make_pair, BASE_BONUS } from "./lib/models.ers"
 
             export function compute(): int {
-                const p: Pair<string, int> = make_pair("DMG", BASE_BONUS)
+                const p: ScorePair = make_pair("DMG", BASE_BONUS)
                 return p.second + 10
             }
             """);
         ws.AddBuildString("lib/models.ers", """
             export const BASE_BONUS = 50
-            export record Pair<A, B>(first: A, second: B)
-            export function make_pair<A, B>(a: A, b: B): Pair<A, B> {
-                return Pair(a, b)
+            export record ScorePair(first: string, second: int)
+            export function make_pair(a: string, b: int): ScorePair {
+                return ScorePair(a, b)
             }
             """);
 
@@ -169,15 +171,15 @@ public sealed class WorkspaceTests
         Assert.Contains("[\"starting_lp\"] = 8000", dmgUnit.CompileResult.LuaCode);
         Assert.Contains("__era_spread_array", dmgUnit.CompileResult.LuaCode);
 
-        // 跨文件静态类型检查：验证 app.ers 的 Pair<string, int> 链接有效且运行结果正确
+        // 跨文件静态类型检查：验证 app.ers 的 ScorePair 链接有效且运行结果正确
         using var rt = new EraRuntime().UseCoreStd();
         var sources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["./lib/models.ers"] = """
                 export const BASE_BONUS = 50
-                export record Pair<A, B>(first: A, second: B)
-                export function make_pair<A, B>(a: A, b: B): Pair<A, B> {
-                    return Pair(a, b)
+                export record ScorePair(first: string, second: int)
+                export function make_pair(a: string, b: int): ScorePair {
+                    return ScorePair(a, b)
                 }
                 """,
         };

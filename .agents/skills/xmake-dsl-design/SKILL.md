@@ -1,0 +1,113 @@
+---
+name: xmake-dsl-design
+description: >
+  Design and write Xmake-style declarative DSLs for EraScript build scripts (build.ers),
+  static data configs (.erc), and toolchain rules/options. Applies Xmake's core architectural
+  pillars: description vs script domain separation, implicit scope stacks, orthogonal
+  set_/add_/remove_ verb algebra, composable rules/options, and includes(). Use whenever
+  authoring build.ers, Xmake-style .erc files, or extending EraScript's declarative DSLs.
+---
+
+# Xmake-Style Declarative DSL Design for EraScript
+
+Distilled from Xmake's production DSL architecture (`xmake-basics`, `xmake-style`, `xmake-targets`,
+`xmake-rules`, `xmake-options`, `xmake-scripting`) and adapted for EraScript `build.ers` and `.erc`.
+
+## 6 Core Pillars
+
+1. **Strict Description vs. Script Domain Separation**:
+   - **Description domain** (top-level & inside `target()` / `option()` / `chara()` / `talent()`):
+     purely declarative `set_*` / `add_*` / `remove_*` configuration — zero side-effect I/O, zero
+     imperative loops or `print()`.
+   - **Script domain** (`on_file_parsed`, `on_diagnostic`, `before_build`, `after_build`):
+     imperative logic, dynamic code generation (`add_build_string`), and diagnostics hooks live
+     strictly inside explicit lifecycle callbacks.
+2. **Implicit Scope Stack (Zero Handle Noise)**:
+   - Top-level `set_*` / `add_*` directives establish global/project defaults inherited by all
+     subsequent blocks.
+   - Entering a block (`target("foo")`, `option("bar")`, `chara("aria")`, `talent("bravery")`)
+     pushes that scope automatically. The scope closes implicitly at the next sibling block,
+     explicitly via `*_end()`, or at EOF.
+3. **Orthogonal `set_*` / `add_*` / `remove_*` Verb Algebra**:
+   - **`set_<k>(v)`**: single-value overwrite (or fixed list assignment when passed multiple args,
+     e.g., `set_values("light", "dark")`).
+   - **`add_<k>(...)`**: append / merge onto inherited collections (`add_files`, `add_rules`,
+     `add_defines`, `add_i18n`, `add_talents`).
+   - **`remove_<k>(...)`**: subtract specific entries from inherited defaults (`remove_files`,
+     `remove_talents`).
+4. **Composable Named Rules (`add_rules(...)`)**:
+   - Bundle recurring presets into named rules (`"era.strict_roles"`, `"era.emit_annotations"`,
+     `"era.emit_meta"`, `"era.strict_warnings"`, `"mode.debug"`, `"mode.release"`) instead of
+     copy-pasting raw option flags across every target.
+5. **Declarative Configuration Options (`option(...)` + `has_config` / `get_config`)**:
+   - Replace magic globals or hardcoded branches with typed `option("...")` declarations
+     (`set_default`, `set_values`, `set_description`, `option_end()`).
+6. **Hierarchical Composition (`includes(...)`)**:
+   - Compose shared defaults and sub-directory manifests via `includes("...")` rather than
+     monolithic files.
+
+## Quick Mapping in EraScript
+
+### `build.ers` (Zero-Footer Xmake-Style Build Manifest + Source Generators)
+```ers
+set_project("starlight_cafe")
+set_version("0.2.0")
+set_target_lua("lua54")
+add_rules("era.strict_roles", "era.emit_annotations", "era.emit_meta")
+add_defines({ PACK_VERSION: 1 })
+
+option("include_debug_kojo")
+    set_default(false)
+    set_description("Bundle debug kojo files")
+option_end()
+
+generator("build_manifest")
+    on_generate(ctx => {
+        const charas = ctx.configs("chara")
+        ctx.add_source("build_manifest.g.ers",
+            `export const CHARA_COUNT = ${charas.length}\n`)
+    })
+generator_end()
+
+target("starlight_cafe")
+    set_outdir(OUTPUT_DIR ?? "dist", true)
+    add_files("data/**/*.erc", "scripts/**/*.ers", "kojo/**/*.erk")
+    remove_files("kojo/**/debug_*.erk")
+    add_generators("build_manifest", "era.auto_summary", "era.erc_catalog")
+    add_i18n("json", "po", "godot_csv")
+
+    if (has_config("include_debug_kojo")) {
+        add_files("kojo/**/debug_*.erk")
+    }
+target_end()
+// Executed via EraRuntime.RunBuildScriptAsync(...) — auto-runs build_all() with zero footer boilerplate!
+```
+
+### `.erc` (Xmake-Style Declarative Data — Coexists Losslessly with `{ ... }`)
+```erc
+includes("../base_defaults.erc")
+
+chara("aria")
+    set_id(1001)
+    set_name("艾莉娅")
+    set_color("#60a5fa")
+    add_talents("barista_ace", "gentle")
+    set_talent("bravery", 1)
+    set_talent("element", "light")
+    remove_talents("shy")
+```
+
+## Anti-Patterns to Avoid
+
+- **Imperative handle threading**: avoid repeating `Workspace.set_*(ws, ...)` in new `build.ers`
+  manifests when declarative `set_*`/`add_*`/`target(...)` expresses the same intent cleanly.
+- **Mixing side effects into description scope**: keep `add_build_string` and file inspection
+  inside `on_file_parsed` / `before_build` / `after_build`, not scattered between `add_files`.
+- **Ambiguous verb naming**: never use `set_files` when appending or `add_version` when replacing.
+- **Unclosed conditional scopes**: always close `option(...)` with `option_end()` before resuming
+  root-level declarations or starting a `target(...)` block.
+
+## References
+
+- Load [references/xmake-dsl-patterns.md](./references/xmake-dsl-patterns.md) for the complete
+  verb table, built-in `era.*` rules, `.erc` parse-time desugaring table, and multi-target patterns.

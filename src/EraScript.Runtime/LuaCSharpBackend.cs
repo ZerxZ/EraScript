@@ -22,7 +22,7 @@ public sealed class LuaCSharpBackend : IEraLuaBackend
         TargetLua = target;
         // 裸机沙箱：不打开任何 Lua 内置库（无 os/io/debug/string/table/math/package）
         _state = LuaState.Create();
-        InstallMinimalSafePrimitives();
+        InstallMinimalSafePrimitives(_state);
     }
 
     public async ValueTask<object?[]> ExecuteLuaAsync(string luaCode, string chunkName, CancellationToken ct = default)
@@ -123,17 +123,17 @@ public sealed class LuaCSharpBackend : IEraLuaBackend
     public string? TryExtractRuntimeError(Exception exception) =>
         exception is LuaRuntimeException lre ? lre.Message : null;
 
-    private void InstallMinimalSafePrimitives()
+    internal static void InstallMinimalSafePrimitives(LuaState state)
     {
-        // 仅安装 4 个绝对安全的基础表原语（零 IO/OS/Debug/StdLib）
-        _state.Environment["setmetatable"] = new LuaFunction((ctx, _) =>
+        // 仅安装 4 个绝对安全的基础表原语（零 IO/OS/Debug/StdLib，且 getmetatable 仅允许 table 防止 string 元表逃逸）
+        state.Environment["setmetatable"] = new LuaFunction((ctx, _) =>
         {
             var table = ctx.GetArgument<LuaTable>(0);
             table.Metatable = ctx.HasArgument(1) ? ctx.GetArgument<LuaTable>(1) : null;
             return new(ctx.Return(table));
         });
 
-        _state.Environment["getmetatable"] = new LuaFunction((ctx, _) =>
+        state.Environment["getmetatable"] = new LuaFunction((ctx, _) =>
         {
             var arg = ctx.ArgumentCount > 0 ? ctx.GetArgument(0) : LuaValue.Nil;
             if (arg.TryRead<LuaTable>(out var tbl) && tbl.Metatable is not null)
@@ -144,7 +144,7 @@ public sealed class LuaCSharpBackend : IEraLuaBackend
             return new(ctx.Return(LuaValue.Nil));
         });
 
-        _state.Environment["type"] = new LuaFunction((ctx, _) =>
+        state.Environment["type"] = new LuaFunction((ctx, _) =>
         {
             var arg = ctx.ArgumentCount > 0 ? ctx.GetArgument(0) : LuaValue.Nil;
             string t = arg.Type switch
@@ -161,7 +161,7 @@ public sealed class LuaCSharpBackend : IEraLuaBackend
             return new(ctx.Return(t));
         });
 
-        _state.Environment["next"] = new LuaFunction((ctx, _) =>
+        state.Environment["next"] = new LuaFunction((ctx, _) =>
         {
             var tbl = ctx.GetArgument<LuaTable>(0);
             var key = ctx.ArgumentCount > 1 ? ctx.GetArgument(1) : LuaValue.Nil;

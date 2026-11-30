@@ -1,5 +1,6 @@
 using EraScript.Ast;
 using EraScript.Diagnostics;
+using EraScript.FileSystem;
 
 namespace EraScript.Semantics;
 
@@ -95,6 +96,10 @@ public sealed class EraTypeChecker
     private readonly bool _strictFileSeparation;
     private readonly IReadOnlyDictionary<string, EraModuleExports>? _importedModules;
     private readonly bool _strictRelativeImports;
+    private readonly IEraFileSystem? _fileSystem;
+    private readonly bool _enforceWorkspaceBoundary;
+    private readonly string? _virtualFilePathOverride;
+    private string _currentFilePath = "<memory>.ers";
     private readonly List<EraDiagnostic> _diagnostics = [];
     private readonly List<InferredTypeHint> _typeHints = [];
     private readonly Dictionary<EraExpr, EraType> _exprTypes = new(ReferenceEqualityComparer.Instance);
@@ -105,6 +110,7 @@ public sealed class EraTypeChecker
     private readonly Dictionary<string, EnumType> _enums = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FunctionType> _functions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FunctionDecl> _functionDecls = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, EraTalentDefinition> _localTalents = new(StringComparer.Ordinal);
     private readonly Dictionary<EraExpr, object?> _comptimeValues = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<IdentExpr, UsingBindingInfo> _usingBindings = new(ReferenceEqualityComparer.Instance);
     private readonly Stack<Dictionary<string, TypeParamType>> _typeParamScopes = new();
@@ -121,13 +127,19 @@ public sealed class EraTypeChecker
         IReadOnlyDictionary<string, object?>? comptimeDefines = null,
         bool strictFileSeparation = false,
         IReadOnlyDictionary<string, EraModuleExports>? importedModules = null,
-        bool strictRelativeImports = false)
+        bool strictRelativeImports = false,
+        IEraFileSystem? fileSystem = null,
+        bool enforceWorkspaceBoundary = false,
+        string? virtualFilePath = null)
     {
         _catalog = catalog ?? HostTypeCatalog.CreateDefault();
         _comptimeDefines = comptimeDefines;
         _strictFileSeparation = strictFileSeparation;
         _importedModules = importedModules;
         _strictRelativeImports = strictRelativeImports;
+        _fileSystem = fileSystem;
+        _enforceWorkspaceBoundary = enforceWorkspaceBoundary || fileSystem is not null;
+        _virtualFilePathOverride = virtualFilePath;
         if (comptimeDefines is not null)
         {
             foreach (var (k, v) in comptimeDefines)
@@ -176,8 +188,10 @@ public sealed class EraTypeChecker
             }
         }
 
-        // 第 0 遍：按文件后缀（.erc 角色配置 / .erk 角色口上 / .ers 通用脚本）校验架构分层边界
+        // 第 0 遍：按文件后缀（.erc / .erk / .ers）校验架构分层边界、废弃方括号特性写法以及禁止自定义泛型/类型体操（ERA223）
         ValidateFileRoleBoundaries(file);
+        ValidateLegacyBracketAttributes(file);
+        ValidateReadabilityAndNoTypeGymnastics(file);
 
         // 第 1 遍：预登记所有枚举、接口、记录、类、函数与配置角色符号（支持前向引用与泛型互引用）
         PredeclareTypesAndSymbols(file, _globalScope);
@@ -278,6 +292,119 @@ public sealed class EraTypeChecker
         return false;
     }
 
+    private static readonly HashSet<string> ForbiddenTypeOrMetaOps = new(StringComparer.Ordinal)
+    {
+        "setmetatable",
+        "getmetatable",
+        "rawget",
+        "rawset",
+        "rawequal",
+        "rawlen",
+        "typeof",
+        "keyof",
+    };
+
+    private void ValidateReadabilityAndNoTypeGymnastics(EraScriptFile file)
+    {
+        foreach (var decl in file.Declarations)
+        {
+            switch (decl)
+            {
+                case FunctionDecl { TypeParameters.Count: > 0 } fn:
+                    Report("ERA223", DiagnosticSeverity.Error,
+                        $"EraScript 面向沉浸式游戏脚本开发，禁止自定义泛型函数 '{fn.Name}<...>' 以避免类型体操与可读性劣化；请使用具体类型、interface 或自动类型推导。",
+                        fn.Span);
+                    break;
+
+                case RecordDecl { TypeParameters.Count: > 0 } rec:
+                    Report("ERA223", DiagnosticSeverity.Error,
+                        $"EraScript 面向沉浸式游戏脚本开发，禁止自定义泛型 record '{rec.Name}<...>'；请使用具体字段类型或直接省略类型标注。",
+                        rec.Span);
+                    break;
+
+                case ClassDecl cls:
+                    if (cls.TypeParameters is { Count: > 0 })
+                    {
+                        Report("ERA223", DiagnosticSeverity.Error,
+                            $"EraScript 面向沉浸式游戏脚本开发，禁止自定义泛型 class '{cls.Name}<...>'；请使用具体类型或 interface 契约。",
+                            cls.Span);
+                    }
+
+                    foreach (var m in cls.Members.OfType<ClassMethodMember>())
+                    {
+                        if (m.TypeParameters is { Count: > 0 })
+                        {
+                            Report("ERA223", DiagnosticSeverity.Error,
+                                $"EraScript 面向沉浸式游戏脚本开发，禁止自定义泛型方法 '{cls.Name}.{m.Name}<...>'。",
+                                m.Span);
+                        }
+                    }
+
+                    break;
+
+                case InterfaceDecl iface:
+                    if (iface.TypeParameters is { Count: > 0 })
+                    {
+                        Report("ERA223", DiagnosticSeverity.Error,
+                            $"EraScript 面向沉浸式游戏脚本开发，禁止自定义泛型 interface '{iface.Name}<...>'。",
+                            iface.Span);
+                    }
+
+                    foreach (var sig in iface.Methods)
+                    {
+                        if (sig.TypeParameters is { Count: > 0 })
+                        {
+                            Report("ERA223", DiagnosticSeverity.Error,
+                                $"EraScript 面向沉浸式游戏脚本开发，禁止在接口中声明泛型方法 '{iface.Name}.{sig.Name}<...>'。",
+                                sig.Span);
+                        }
+                    }
+
+                    break;
+            }
+        }
+    }
+
+    private void ValidateLegacyBracketAttributes(EraScriptFile file)
+    {
+        if (file.FileKind == EraFileKind.Kojo) return;
+        for (int i = 0; i < file.Declarations.Count - 1; i++)
+        {
+            if (!LooksLikeLegacyBracketAttributeDecl(file.Declarations[i], out var arr)) continue;
+
+            // 向后跳过连续堆叠的 [Attr1] [Attr2]，若紧跟声明节点则明确报错引导改用 @Attr
+            int next = i + 1;
+            while (next < file.Declarations.Count && LooksLikeLegacyBracketAttributeDecl(file.Declarations[next], out _))
+            {
+                next++;
+            }
+
+            if (next < file.Declarations.Count &&
+                file.Declarations[next] is FunctionDecl or RecordDecl or ClassDecl or InterfaceDecl or EnumDecl)
+            {
+                Report(
+                    "ERA100",
+                    DiagnosticSeverity.Error,
+                    ".ers 中特性已统一使用 '@Attr(...)' 装饰器语法，请将旧方括号写法 '[...]' 改为 '@...'。",
+                    arr.Span);
+            }
+        }
+    }
+
+    private static bool LooksLikeLegacyBracketAttributeDecl(EraDecl decl, out ArrayLiteralExpr arr)
+    {
+        if (decl is TopLevelStmtDecl { Statement: ExprStmt { Expression: ArrayLiteralExpr a } } &&
+            a.Elements.Count > 0 &&
+            a.Elements.All(e => !e.IsSpread && e.Expression is IdentExpr or CallExpr { Callee: IdentExpr }))
+        {
+            arr = a;
+            return true;
+        }
+
+        arr = null!;
+        return false;
+    }
+
     private void ValidateFileRoleBoundaries(EraScriptFile file)
     {
         switch (file.FileKind)
@@ -351,12 +478,27 @@ public sealed class EraTypeChecker
 
     private void PredeclareTypesAndSymbols(EraScriptFile file, Scope globalScope)
     {
-        // 1.0 优先链接跨文件 import 导出符号（确保本文件的类、泛型约束、接口实现与函数签名均可引用导入类型）
+        // 0. 预载目录中的内置类类型（如 StringBuilder），使 new StringBuilder() 与类型标注开箱即用
+        foreach (var (typeName, namedType) in _catalog.NamedTypes)
+        {
+            if (namedType is ClassType builtinCls)
+            {
+                _classes[typeName] = builtinCls;
+            }
+        }
+
+        _currentFilePath = _virtualFilePathOverride ?? file.FilePath;
+
+        // 1.0 优先链接跨文件 import 导出符号（确保本文件的类、泛型约束、接口实现与函数签名均可引用导入类型），并校验 include 路径安全
         foreach (var decl in file.Declarations)
         {
             if (decl is ImportDecl imp)
             {
                 BindImportDecl(imp, globalScope);
+            }
+            else if (decl is IncludeDecl inc)
+            {
+                ValidateImportOrIncludePath(inc.Path, inc.Span);
             }
         }
 
@@ -430,8 +572,9 @@ public sealed class EraTypeChecker
                             var mtps = PushTypeParams(m.TypeParameters);
                             try
                             {
-                                var ps = m.Parameters.Select(p => (p.Name, ResolveParamType(p, globalScope), p.DefaultValue is not null)).ToArray();
-                                methods[m.Name] = new FunctionType(ps, ResolveTypeRef(m.ReturnType, EraType.Void), mtps);
+                                var ps = m.Parameters.Select(p => (p.Name, ResolveParamType(p, globalScope), p.DefaultValue is not null || p.IsParams)).ToArray();
+                                var varElem = ExtractVariadicElementType(m.Parameters, ps, validatePosition: true);
+                                methods[m.Name] = new FunctionType(ps, ResolveTypeRef(m.ReturnType, EraType.Void), mtps, VariadicElementType: varElem);
                             }
                             finally
                             {
@@ -527,9 +670,10 @@ public sealed class EraTypeChecker
                                     var mtps = PushTypeParams(method.TypeParameters);
                                     try
                                     {
-                                        var ps = method.Parameters.Select(p => (p.Name, ResolveParamType(p, globalScope), p.DefaultValue is not null)).ToArray();
+                                        var ps = method.Parameters.Select(p => (p.Name, ResolveParamType(p, globalScope), p.DefaultValue is not null || p.IsParams)).ToArray();
+                                        var varElem = ExtractVariadicElementType(method.Parameters, ps, validatePosition: false);
                                         var ret = method.ReturnType is not null ? ResolveTypeRef(method.ReturnType) : EraType.Any;
-                                        var fnType = new FunctionType(ps, ret, mtps);
+                                        var fnType = new FunctionType(ps, ret, mtps, VariadicElementType: varElem);
                                         members[method.Name] = new ClassMemberInfo(
                                             method.Name,
                                             fnType,
@@ -574,10 +718,11 @@ public sealed class EraTypeChecker
                                 pt = hookCtxType;
                             }
 
-                            return (p.Name, pt, p.DefaultValue is not null);
+                            return (p.Name, pt, p.DefaultValue is not null || p.IsParams);
                         }).ToArray();
 
-                        var fnType = new FunctionType(ps, ResolveTypeRef(fn.ReturnType, EraType.Any), tps);
+                        var varElem = ExtractVariadicElementType(fn.Parameters, ps, validatePosition: false);
+                        var fnType = new FunctionType(ps, ResolveTypeRef(fn.ReturnType, EraType.Any), tps, VariadicElementType: varElem);
                         _functions[fn.Name] = fnType;
                         _functionDecls[fn.Name] = fn;
                         globalScope.Define(fn.Name, fnType, isConst: true);
@@ -588,6 +733,11 @@ public sealed class EraTypeChecker
                         PopTypeParams(tps);
                     }
 
+                    break;
+                }
+                case ConfigDecl cfg when cfg.Kind == "talent" && cfg.Key is not null:
+                {
+                    _localTalents[cfg.Key] = HostTypeCatalog.ParseTalentDefinitionFromConfig(cfg);
                     break;
                 }
                 case ConfigDecl cfg when cfg.Kind == "chara" && cfg.Key is not null:
@@ -606,9 +756,65 @@ public sealed class EraTypeChecker
         }
     }
 
+    private bool ValidateImportOrIncludePath(string rawPath, SourceSpan span)
+    {
+        try
+        {
+            if (_fileSystem is not null)
+            {
+                _fileSystem.NormalizePath(rawPath, _currentFilePath);
+                return true;
+            }
+
+            if (EraVirtualPath.TryParseExternalModulePath(rawPath, out string alias, out _))
+            {
+                if (_enforceWorkspaceBoundary && (_importedModules is null || !_importedModules.ContainsKey(rawPath)))
+                {
+                    Report(
+                        "ERA226",
+                        DiagnosticSeverity.Error,
+                        $"安全拦截：未授权的外部模块命名空间 '@{alias}'（'{rawPath}'）；如需导入外部模块，请在宿主或工作区配置中显式挂载。",
+                        span);
+                    return false;
+                }
+
+                return true;
+            }
+
+            if (_enforceWorkspaceBoundary)
+            {
+                EraVirtualPath.NormalizeWithinRoot(rawPath, _currentFilePath);
+                return true;
+            }
+
+            // 即使在独立单文件模式下，也始终拒绝绝对 OS 路径、UNC 网络路径、控制字符与盘符冒号
+            if (rawPath.StartsWith('/') || rawPath.StartsWith('\\') || rawPath.Contains(':') || rawPath.Contains('\0'))
+            {
+                EraVirtualPath.NormalizeWithinRoot(rawPath, _currentFilePath);
+            }
+
+            return true;
+        }
+        catch (EraSecurityException ex)
+        {
+            Report(ex.Code, DiagnosticSeverity.Error, ex.Message, span);
+            return false;
+        }
+    }
+
     private void BindImportDecl(ImportDecl imp, Scope globalScope)
     {
-        if (_importedModules is not null && TryResolveImportedModule(imp.ModulePath, out var mod))
+        if (!ValidateImportOrIncludePath(imp.ModulePath, imp.Span))
+        {
+            foreach (var name in imp.Names)
+            {
+                globalScope.Define(name, EraType.Any, isConst: true);
+            }
+
+            return;
+        }
+
+        if (TryResolveImportedModule(imp.ModulePath, out var mod))
         {
             foreach (var name in imp.Names)
             {
@@ -676,30 +882,82 @@ public sealed class EraTypeChecker
 
     private bool TryResolveImportedModule(string modulePath, out EraModuleExports exports)
     {
-        if (_importedModules is null)
+        if (_importedModules is not null)
         {
-            exports = null!;
-            return false;
+            if (_importedModules.TryGetValue(modulePath, out exports!)) return true;
+
+            string normalized = modulePath.Replace('\\', '/');
+            if (_importedModules.TryGetValue(normalized, out exports!)) return true;
+
+            foreach (string ext in new[] { ".ers", ".erc", ".erk" })
+            {
+                if (_importedModules.TryGetValue(normalized + ext, out exports!)) return true;
+            }
         }
 
-        if (_importedModules.TryGetValue(modulePath, out exports!)) return true;
-
-        string normalized = modulePath.Replace('\\', '/');
-        if (_importedModules.TryGetValue(normalized, out exports!)) return true;
-
-        foreach (string ext in new[] { ".ers", ".erc", ".erk" })
+        // 支持在 .ers 中直接 import { ... } from "../lua/foo.lua"，自动对接 HostTypeCatalog 中已加载的 Lua 模块签名！
+        if (modulePath.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
         {
-            if (_importedModules.TryGetValue(normalized + ext, out exports!)) return true;
+            string stem = Path.GetFileNameWithoutExtension(modulePath);
+            if (!string.IsNullOrWhiteSpace(stem) &&
+                _catalog.Globals.TryGetValue(stem, out var globalType) &&
+                globalType is HostObjectType luaMod)
+            {
+                exports = new EraModuleExports(
+                    modulePath,
+                    luaMod.Members,
+                    new Dictionary<string, EraType>(StringComparer.Ordinal));
+                return true;
+            }
         }
 
+        exports = null!;
         return false;
     }
 
     private EraType ResolveParamType(EraParam p, Scope scope)
     {
+        if (p.IsParams)
+        {
+            if (p.Type is not null)
+            {
+                var t = ResolveTypeRef(p.Type);
+                return t is ArrayType ? t : new ArrayType(t);
+            }
+
+            return new ArrayType(EraType.Any);
+        }
+
         if (p.Type is not null) return ResolveTypeRef(p.Type);
         if (p.DefaultValue is not null) return InferSpeculativeExpr(p.DefaultValue, scope);
         return EraType.Any;
+    }
+
+    private EraType? ExtractVariadicElementType(
+        IReadOnlyList<EraParam> parameters,
+        IReadOnlyList<(string Name, EraType Type, bool Optional)> resolved,
+        bool validatePosition)
+    {
+        EraType? elem = null;
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (!parameters[i].IsParams) continue;
+            if (validatePosition && i != parameters.Count - 1)
+            {
+                Report("ERA227", DiagnosticSeverity.Error,
+                    $"可变参数 '...{parameters[i].Name}' 必须位于参数列表末尾。", parameters[i].Span);
+            }
+
+            if (validatePosition && parameters[i].DefaultValue is not null)
+            {
+                Report("ERA227", DiagnosticSeverity.Error,
+                    $"可变参数 '...{parameters[i].Name}' 不能声明默认值。", parameters[i].Span);
+            }
+
+            elem = i < resolved.Count && resolved[i].Type is ArrayType arr ? arr.Element : EraType.Any;
+        }
+
+        return elem;
     }
 
     private IReadOnlyList<TypeParamType>? PushTypeParams(IReadOnlyList<EraTypeParam>? tps)
@@ -757,10 +1015,13 @@ public sealed class EraTypeChecker
                 break;
             case ConfigDecl cfg:
                 foreach (var entry in cfg.Entries) CheckExpr(entry.Value, scope);
+                if (cfg.Kind == "talent") ValidateTalentConfigDecl(cfg);
+                else if (cfg.Kind == "chara") ValidateTalentAssignmentEntries(cfg.Entries);
                 foreach (var m in cfg.Methods) CheckFunction(m, scope);
                 break;
             case DefaultsDecl def:
                 foreach (var entry in def.Entries) CheckExpr(entry.Value, scope);
+                ValidateTalentAssignmentEntries(def.Entries);
                 break;
             case TopLevelStmtDecl top:
                 CheckStmt(top.Statement, scope, expectedReturn: null);
@@ -802,8 +1063,10 @@ public sealed class EraTypeChecker
                 }
 
                 fnScope.Define(p.Name, pt, isConst: false);
-                resolvedParams.Add((p.Name, pt, p.DefaultValue is not null));
+                resolvedParams.Add((p.Name, pt, p.DefaultValue is not null || p.IsParams));
             }
+
+            var fnVarElem = ExtractVariadicElementType(fn.Parameters, resolvedParams, validatePosition: true);
 
             foreach (var attr in fn.Attributes)
             {
@@ -832,7 +1095,7 @@ public sealed class EraTypeChecker
                 RecordHint(fn.Name, finalReturn, TypeHintKind.FunctionReturn, fn.Span);
             }
 
-            var updatedFnType = new FunctionType(resolvedParams, finalReturn, tps);
+            var updatedFnType = new FunctionType(resolvedParams, finalReturn, tps, VariadicElementType: fnVarElem);
             _functions[fn.Name] = updatedFnType;
             parentScope.Define(fn.Name, updatedFnType, isConst: true);
         }
@@ -982,8 +1245,10 @@ public sealed class EraTypeChecker
                             }
 
                             mScope.Define(p.Name, pt);
-                            mParams.Add((p.Name, pt, p.DefaultValue is not null));
+                            mParams.Add((p.Name, pt, p.DefaultValue is not null || p.IsParams));
                         }
+
+                        var mVarElem = ExtractVariadicElementType(method.Parameters, mParams, validatePosition: true);
 
                         var expectedRet = method.ReturnType is not null ? ResolveTypeRef(method.ReturnType) : null;
                         var mReturns = new List<EraType>();
@@ -1005,7 +1270,7 @@ public sealed class EraTypeChecker
 
                         mutableMembers[method.Name] = mutableMembers[method.Name] with
                         {
-                            Type = new FunctionType(mParams, finalRet, mtps),
+                            Type = new FunctionType(mParams, finalRet, mtps, VariadicElementType: mVarElem),
                         };
                     }
                     finally
@@ -1154,42 +1419,57 @@ public sealed class EraTypeChecker
 
             case IfStmt ifStmt:
             {
-                if (ifStmt.IsLuaStyle)
+                // 迭代遍历 if / else if 链，避免超长分支链导致调用栈溢出
+                IfStmt? curIf = ifStmt;
+                Scope curScope = scope;
+                while (curIf is not null)
                 {
-                    Report("ERA401", DiagnosticSeverity.Info,
-                        "检测到原生 Lua 风格 'if ... then ... end' 语句（合法但不推荐）；建议优先使用 EraScript 的 'if (...) { ... }'。", ifStmt.Span);
-                }
-
-                CheckExpr(ifStmt.Condition, scope);
-                var thenScope = new Scope(scope);
-
-                if (ifStmt.Condition is IsNullExpr { Negated: true, Target: IdentExpr id })
-                {
-                    var sym = scope.Lookup(id.Name);
-                    if (sym?.Type is NullableType nt) thenScope.Define(id.Name, nt.Inner, sym.IsConst);
-                }
-                else if (ifStmt.Condition is BinaryExpr { Operator: "!=", Left: IdentExpr neqId, Right: NullLiteralExpr })
-                {
-                    var sym = scope.Lookup(neqId.Name);
-                    if (sym?.Type is NullableType nt) thenScope.Define(neqId.Name, nt.Inner, sym.IsConst);
-                }
-
-                CheckStmt(ifStmt.ThenBranch, thenScope, expectedReturn);
-                if (ifStmt.ElseBranch is not null)
-                {
-                    var elseScope = new Scope(scope);
-                    if (ifStmt.Condition is IsNullExpr { Negated: false, Target: IdentExpr nullId })
+                    if (curIf.IsLuaStyle)
                     {
-                        var sym = scope.Lookup(nullId.Name);
+                        Report("ERA401", DiagnosticSeverity.Info,
+                            "检测到原生 Lua 风格 'if ... then ... end' 语句（合法但不推荐）；建议优先使用 EraScript 的 'if (...) { ... }'。", curIf.Span);
+                    }
+
+                    CheckExpr(curIf.Condition, curScope);
+                    var thenScope = new Scope(curScope);
+
+                    if (curIf.Condition is IsNullExpr { Negated: true, Target: IdentExpr id })
+                    {
+                        var sym = curScope.Lookup(id.Name);
+                        if (sym?.Type is NullableType nt) thenScope.Define(id.Name, nt.Inner, sym.IsConst);
+                    }
+                    else if (curIf.Condition is BinaryExpr { Operator: "!=", Left: IdentExpr neqId, Right: NullLiteralExpr })
+                    {
+                        var sym = curScope.Lookup(neqId.Name);
+                        if (sym?.Type is NullableType nt) thenScope.Define(neqId.Name, nt.Inner, sym.IsConst);
+                    }
+
+                    CheckStmt(curIf.ThenBranch, thenScope, expectedReturn);
+
+                    if (curIf.ElseBranch is null) break;
+
+                    var elseScope = new Scope(curScope);
+                    if (curIf.Condition is IsNullExpr { Negated: false, Target: IdentExpr nullId })
+                    {
+                        var sym = curScope.Lookup(nullId.Name);
                         if (sym?.Type is NullableType nt) elseScope.Define(nullId.Name, nt.Inner, sym.IsConst);
                     }
-                    else if (ifStmt.Condition is BinaryExpr { Operator: "==", Left: IdentExpr eqId, Right: NullLiteralExpr })
+                    else if (curIf.Condition is BinaryExpr { Operator: "==", Left: IdentExpr eqId, Right: NullLiteralExpr })
                     {
-                        var sym = scope.Lookup(eqId.Name);
+                        var sym = curScope.Lookup(eqId.Name);
                         if (sym?.Type is NullableType nt) elseScope.Define(eqId.Name, nt.Inner, sym.IsConst);
                     }
 
-                    CheckStmt(ifStmt.ElseBranch, elseScope, expectedReturn);
+                    if (curIf.ElseBranch is IfStmt nextIf)
+                    {
+                        curIf = nextIf;
+                        curScope = elseScope;
+                    }
+                    else
+                    {
+                        CheckStmt(curIf.ElseBranch, elseScope, expectedReturn);
+                        break;
+                    }
                 }
 
                 break;
@@ -2065,6 +2345,22 @@ public sealed class EraTypeChecker
             return memberName == "length" ? EraType.Int : EraType.Any;
         }
 
+        if (targetType is ResultType resType)
+        {
+            return memberName switch
+            {
+                "is_ok" or "is_err" => EraType.Bool,
+                "value" => resType.OkType.MakeNullable(),
+                "error" => resType.ErrType.MakeNullable(),
+                "unwrap" => new FunctionType([], resType.OkType),
+                "unwrap_or" => new FunctionType([("fallback", resType.OkType, false)], resType.OkType),
+                "map" => new FunctionType([("fn", EraType.Any, false)], new ResultType(EraType.Any, resType.ErrType)),
+                "map_err" => new FunctionType([("fn", EraType.Any, false)], new ResultType(resType.OkType, EraType.Any)),
+                "and_then" => new FunctionType([("fn", EraType.Any, false)], new ResultType(EraType.Any, resType.ErrType)),
+                _ => HandleUnknownResultMember(resType, memberName, span, emitErrors),
+            };
+        }
+
         if (targetType == EraType.String && memberName == "length") return EraType.Int;
 
         if (targetType is ObjectShapeType shape)
@@ -2120,14 +2416,19 @@ public sealed class EraTypeChecker
         {
             if (host.Members.TryGetValue(memberName, out var mt)) return mt;
 
-            if (host.Name == "TraitBag" && _catalog.TraitKeys.Count > 0)
+            if (host.Name == "TalentBag" && (_catalog.TalentKeys.Count > 0 || _localTalents.Count > 0))
             {
-                if (!_catalog.TraitKeys.Contains(memberName) && emitErrors)
+                if (!TryResolveTalent(memberName, out var talentDef))
                 {
-                    Report("ERA207", DiagnosticSeverity.Error, $"未知素質 '{memberName}'（未在 TraitKey 白名单中注册）。", span);
+                    if (emitErrors)
+                    {
+                        Report("ERA207", DiagnosticSeverity.Error, $"未知素質 '{memberName}'（未在 TalentKey 白名单中注册）。", span);
+                    }
+
+                    return EraType.Bool;
                 }
 
-                return EraType.Bool;
+                return talentDef.ValueType;
             }
 
             if (host.IsCharacter && host.AllowedExpressions is not null)
@@ -2188,8 +2489,77 @@ public sealed class EraTypeChecker
         return t;
     }
 
+    private EraType HandleUnknownResultMember(ResultType resType, string memberName, SourceSpan span, bool emitErrors)
+    {
+        if (emitErrors)
+        {
+            Report("ERA207", DiagnosticSeverity.Error, $"结果类型 '{resType}' 上不存在成员 '{memberName}'。", span);
+        }
+
+        return EraType.Any;
+    }
+
     private EraType CheckCall(CallExpr call, Scope scope)
     {
+        if (call.TypeArguments is { Count: > 0 })
+        {
+            Report("ERA223", DiagnosticSeverity.Error,
+                "EraScript 禁止调用点显式泛型实参 '<...>' 等类型操作语法，请直接传参并依赖自动类型推导。",
+                call.Span);
+        }
+
+        if (call.Callee is IdentExpr forbiddenCallee && ForbiddenTypeOrMetaOps.Contains(forbiddenCallee.Name))
+        {
+            Report("ERA223", DiagnosticSeverity.Error,
+                $"EraScript 禁止底层元表或类型反射操作 '{forbiddenCallee.Name}(...)'，以保障游戏脚本的可读性与安全边界。",
+                call.Span);
+        }
+
+        // 0. 一等 Result<T, E> 构造器 Ok(v) / Err(e) 精准泛型推导
+        if (call.Callee is IdentExpr { Name: "Ok" or "Err" } resCtor && call.Arguments.Count == 1)
+        {
+            _ = CheckExpr(call.Callee, scope);
+            var argType = CheckExpr(call.Arguments[0].Value, scope);
+            return resCtor.Name == "Ok"
+                ? new ResultType(argType, EraType.Any)
+                : new ResultType(EraType.Any, argType);
+        }
+
+        // 0.5. Result<T, E> 链式高阶方法上下文推导（map / map_err / and_then）
+        if (call.Callee is MemberExpr { MemberName: "map" or "map_err" or "and_then" } resMem)
+        {
+            var recvType = CheckExpr(resMem.Target, scope).UnwrapNullable();
+            if (recvType is ResultType res)
+            {
+                _ = CheckExpr(call.Callee, scope);
+                EraType? callbackRet = null;
+                EraType paramInput = resMem.MemberName == "map_err" ? res.ErrType : res.OkType;
+                foreach (var arg in call.Arguments)
+                {
+                    if (arg.Value is ArrowFnExpr arrow)
+                    {
+                        callbackRet = CheckContextualArrow(arrow, [paramInput], scope);
+                    }
+                    else
+                    {
+                        var argT = CheckExpr(arg.Value, scope);
+                        if (argT is FunctionType argFn) callbackRet = argFn.ReturnType;
+                    }
+                }
+
+                EraType resultOut = resMem.MemberName switch
+                {
+                    "map" => new ResultType(callbackRet ?? EraType.Any, res.ErrType),
+                    "map_err" => new ResultType(res.OkType, callbackRet ?? EraType.Any),
+                    "and_then" => callbackRet is ResultType chained
+                        ? new ResultType(chained.OkType, chained.ErrType == EraType.Any ? res.ErrType : chained.ErrType)
+                        : new ResultType(EraType.Any, res.ErrType),
+                    _ => res,
+                };
+                return call.IsOptional ? resultOut.MakeNullable() : resultOut;
+            }
+        }
+
         // 1. 数组内建高阶方法（上下文推导回调参数类型）
         EraType? contextualArrayElem = null;
         if (call.Callee is MemberExpr { MemberName: "filter" or "map" or "find" or "some" or "every" or "sort_by" or "count" } mCall)
@@ -2394,6 +2764,11 @@ public sealed class EraTypeChecker
             return null;
         }
 
+        if (ft.VariadicElementType is not null && ft.Parameters.Count > 0 && index >= ft.Parameters.Count - 1)
+        {
+            return ft.VariadicElementType;
+        }
+
         return index < ft.Parameters.Count ? ft.Parameters[index].Type : null;
     }
 
@@ -2437,6 +2812,13 @@ public sealed class EraTypeChecker
 
     private EraType CheckNew(NewExpr n, Scope scope)
     {
+        if (n.TypeArguments is { Count: > 0 })
+        {
+            Report("ERA223", DiagnosticSeverity.Error,
+                $"EraScript 禁止泛型构造语法 'new {n.TypeName}<...>(...)'，请使用具体类型 'new {n.TypeName}(...)'。",
+                n.Span);
+        }
+
         var argTypes = new EraType[n.Arguments.Count];
         for (int i = 0; i < n.Arguments.Count; i++)
         {
@@ -2555,13 +2937,14 @@ public sealed class EraTypeChecker
         {
             var pt = ResolveParamType(p, scope);
             arrowScope.Define(p.Name, pt);
-            ps.Add((p.Name, pt, p.DefaultValue is not null));
+            ps.Add((p.Name, pt, p.DefaultValue is not null || p.IsParams));
         }
 
+        var arrowVarElem = ExtractVariadicElementType(arrow.Parameters, ps, validatePosition: true);
         EraType ret = arrow.ExpressionBody is not null
             ? CheckExpr(arrow.ExpressionBody, arrowScope)
             : CheckBlockAsExpr(arrow.BlockBody!, arrowScope);
-        return new FunctionType(ps, ret);
+        return new FunctionType(ps, ret, VariadicElementType: arrowVarElem);
     }
 
     private EraType ResolveTypeRef(EraTypeRef? typeRef, EraType? fallback = null)
@@ -2590,69 +2973,32 @@ public sealed class EraTypeChecker
     {
         var args = g.TypeArguments.Select(a => ResolveTypeRef(a)).ToArray();
 
-        // 内建泛型容器：Map<K, V>
+        // 内建容器：Map<K, V> 与一等结果类型 Result<T> / Result<T, E>
         if (g.Name == "Map")
         {
             if (args.Length != 2)
             {
-                Report("ERA215", DiagnosticSeverity.Error, $"内建泛型 Map<K, V> 需要 2 个类型实参，实际传入 {args.Length} 个。", g.Span);
+                Report("ERA215", DiagnosticSeverity.Error, $"内建容器 Map<K, V> 需要 2 个类型实参，实际传入 {args.Length} 个。", g.Span);
                 return EraType.Any;
             }
 
             return new MapType(args[0], args[1]);
         }
 
-        if (_classes.TryGetValue(g.Name, out var cls))
+        if (g.Name == "Result")
         {
-            if (cls.TypeParameters is not { Count: > 0 } || cls.TypeParameters.Count != args.Length)
+            if (args.Length is < 1 or > 2)
             {
-                Report("ERA215", DiagnosticSeverity.Error,
-                    $"类型 '{g.Name}' 期望 {cls.TypeParameters?.Count ?? 0} 个类型实参，实际传入 {args.Length} 个。", g.Span);
-                return cls;
+                Report("ERA215", DiagnosticSeverity.Error, $"内建类型 Result<T, E> 需要 1 或 2 个类型实参，实际传入 {args.Length} 个。", g.Span);
+                return EraType.Any;
             }
 
-            for (int i = 0; i < cls.TypeParameters.Count; i++)
-            {
-                ValidateTypeParamConstraint(cls.TypeParameters[i], args[i], g.Span);
-            }
-
-            return cls.Instantiate(args);
+            return new ResultType(args[0], args.Length == 2 ? args[1] : EraType.String);
         }
 
-        if (_records.TryGetValue(g.Name, out var rec))
-        {
-            if (rec.TypeParameters is not { Count: > 0 } || rec.TypeParameters.Count != args.Length)
-            {
-                Report("ERA215", DiagnosticSeverity.Error,
-                    $"记录类型 '{g.Name}' 期望 {rec.TypeParameters?.Count ?? 0} 个类型实参，实际传入 {args.Length} 个。", g.Span);
-                return rec;
-            }
-
-            for (int i = 0; i < rec.TypeParameters.Count; i++)
-            {
-                ValidateTypeParamConstraint(rec.TypeParameters[i], args[i], g.Span);
-            }
-
-            return rec.Instantiate(args);
-        }
-
-        if (_interfaces.TryGetValue(g.Name, out var iface))
-        {
-            if (iface.TypeParameters is not { Count: > 0 } || iface.TypeParameters.Count != args.Length)
-            {
-                Report("ERA215", DiagnosticSeverity.Error,
-                    $"接口 '{g.Name}' 期望 {iface.TypeParameters?.Count ?? 0} 个类型实参，实际传入 {args.Length} 个。", g.Span);
-                return iface;
-            }
-
-            for (int i = 0; i < iface.TypeParameters.Count; i++)
-            {
-                ValidateTypeParamConstraint(iface.TypeParameters[i], args[i], g.Span);
-            }
-
-            return iface.Instantiate(args);
-        }
-
+        Report("ERA223", DiagnosticSeverity.Error,
+            $"EraScript 仅保留内建容器 'Map<K, V>'、'Result<T, E>' 与数组 'T[]'，禁止自定义泛型类型引用 '{g.Name}<...>'。",
+            g.Span);
         return EraType.Any;
     }
 
@@ -2817,6 +3163,177 @@ public sealed class EraTypeChecker
     {
         if (_suppressDiagnostics) return;
         _typeHints.Add(new InferredTypeHint(name, type, kind, span));
+    }
+
+    private bool TryResolveTalent(string key, out EraTalentDefinition def)
+    {
+        if (_localTalents.TryGetValue(key, out def!)) return true;
+        if (_catalog.TryGetTalentDefinition(key, out def!)) return true;
+        if (_catalog.TalentKeys.Contains(key))
+        {
+            def = new EraTalentDefinition(key, EraTalentKind.Bool);
+            return true;
+        }
+
+        def = null!;
+        return false;
+    }
+
+    private void ValidateTalentConfigDecl(ConfigDecl cfg)
+    {
+        int? min = null;
+        int? max = null;
+        string? explicitKind = null;
+        bool hasValues = false;
+        SourceSpan? valuesSpan = null;
+
+        foreach (var e in cfg.Entries)
+        {
+            switch (e.Key)
+            {
+                case "kind" when e.Value is StringLiteralExpr ks:
+                    explicitKind = ks.Value.ToLowerInvariant();
+                    if (explicitKind is not ("bool" or "graded" or "int" or "enum"))
+                    {
+                        Report("ERA222", DiagnosticSeverity.Error,
+                            $"素質 '{cfg.Key}' 的 kind '{ks.Value}' 非法（仅支持 \"bool\" / \"graded\" / \"enum\"）。",
+                            e.Span);
+                    }
+
+                    break;
+                case "min" when HostTypeCatalog.TryReadConstInt(e.Value, out int mv):
+                    min = mv;
+                    break;
+                case "max" when HostTypeCatalog.TryReadConstInt(e.Value, out int xv):
+                    max = xv;
+                    break;
+                case "values":
+                    hasValues = e.Value is ArrayLiteralExpr { Elements.Count: > 0 };
+                    valuesSpan = e.Span;
+                    break;
+            }
+        }
+
+        if (min.HasValue && max.HasValue && min.Value > max.Value)
+        {
+            Report("ERA222", DiagnosticSeverity.Error,
+                $"素質 '{cfg.Key}' 的范围非法：min ({min.Value}) 不能大于 max ({max.Value})。",
+                cfg.Span);
+        }
+
+        if (explicitKind == "enum" && !hasValues)
+        {
+            Report("ERA222", DiagnosticSeverity.Error,
+                $"枚举型素質 '{cfg.Key}'（kind: \"enum\"）必须提供非空的 values 字符串数组。",
+                valuesSpan ?? cfg.Span);
+        }
+    }
+
+    private void ValidateTalentAssignmentEntries(IReadOnlyList<ConfigEntry> entries)
+    {
+        bool enforceWhitelist = _catalog.TalentKeys.Count > 0 || _localTalents.Count > 0;
+        if (!enforceWhitelist) return;
+
+        foreach (var entry in entries)
+        {
+            if (entry.Key is not ("talents" or "add_talents" or "remove_talents")) continue;
+
+            if (entry.Value is ArrayLiteralExpr arr)
+            {
+                foreach (var el in arr.Elements)
+                {
+                    if (el.IsSpread || el.Expression is not StringLiteralExpr sv) continue;
+                    if (!TryResolveTalent(sv.Value, out var def))
+                    {
+                        Report("ERA207", DiagnosticSeverity.Error,
+                            $"未知素質 '{sv.Value}'（未在 TalentKey 白名单中注册）。",
+                            sv.Span);
+                        continue;
+                    }
+
+                    if (entry.Key != "remove_talents" && def.Kind != EraTalentKind.Bool)
+                    {
+                        Report("ERA222", DiagnosticSeverity.Error,
+                            $"素質 '{sv.Value}' 为 {def.Kind} 型，不能以无值布尔数组形式赋值；请改用对象写法，如 talents: {{ {sv.Value}: {(def.Kind == EraTalentKind.Graded ? (def.Min ?? 1).ToString() : $"\"{def.AllowedValues?.FirstOrDefault() ?? "value"}\"")} }}。",
+                            sv.Span);
+                    }
+                }
+            }
+            else if (entry.Value is ObjectLiteralExpr obj && entry.Key != "remove_talents")
+            {
+                foreach (var item in obj.Entries)
+                {
+                    if (item.IsSpread || string.IsNullOrWhiteSpace(item.Key)) continue;
+                    if (!TryResolveTalent(item.Key, out var def))
+                    {
+                        Report("ERA207", DiagnosticSeverity.Error,
+                            $"未知素質 '{item.Key}'（未在 TalentKey 白名单中注册）。",
+                            item.Span);
+                        continue;
+                    }
+
+                    ValidateSingleTalentValue(def, item.Value, item.Span);
+                }
+            }
+        }
+    }
+
+    private void ValidateSingleTalentValue(EraTalentDefinition def, EraExpr valueExpr, SourceSpan span)
+    {
+        switch (def.Kind)
+        {
+            case EraTalentKind.Bool:
+            {
+                if (_exprTypes.TryGetValue(valueExpr, out var t) && t != EraType.Bool && t != EraType.Any)
+                {
+                    Report("ERA222", DiagnosticSeverity.Error,
+                        $"布尔素質 '{def.Key}' 期望 bool 值，实际为 '{t}'。",
+                        span);
+                }
+
+                break;
+            }
+            case EraTalentKind.Graded:
+            {
+                if (HostTypeCatalog.TryReadConstInt(valueExpr, out int iv))
+                {
+                    if ((def.Min.HasValue && iv < def.Min.Value) || (def.Max.HasValue && iv > def.Max.Value))
+                    {
+                        Report("ERA222", DiagnosticSeverity.Error,
+                            $"分级素質 '{def.Key}' 的值 {iv} 超出允许范围 [{def.Min?.ToString() ?? "-∞"}..{def.Max?.ToString() ?? "+∞"}]。",
+                            span);
+                    }
+                }
+                else if (_exprTypes.TryGetValue(valueExpr, out var t) && t != EraType.Int && t != EraType.Any)
+                {
+                    Report("ERA222", DiagnosticSeverity.Error,
+                        $"分级素質 '{def.Key}' 期望 int 值，实际为 '{t}'。",
+                        span);
+                }
+
+                break;
+            }
+            case EraTalentKind.Enum:
+            {
+                if (valueExpr is StringLiteralExpr sv)
+                {
+                    if (def.AllowedValues is { Count: > 0 } && !def.AllowedValues.Contains(sv.Value, StringComparer.Ordinal))
+                    {
+                        Report("ERA222", DiagnosticSeverity.Error,
+                            $"枚举素質 '{def.Key}' 的值 \"{sv.Value}\" 不在允许列表 [{string.Join(", ", def.AllowedValues)}] 中。",
+                            span);
+                    }
+                }
+                else if (_exprTypes.TryGetValue(valueExpr, out var t) && t != EraType.String && t != EraType.Any)
+                {
+                    Report("ERA222", DiagnosticSeverity.Error,
+                        $"枚举素質 '{def.Key}' 期望 string 枚举值，实际为 '{t}'。",
+                        span);
+                }
+
+                break;
+            }
+        }
     }
 
     private void Report(string code, DiagnosticSeverity severity, string message, SourceSpan span)

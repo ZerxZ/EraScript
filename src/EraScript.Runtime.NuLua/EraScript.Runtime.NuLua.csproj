@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14</LangVersion>
+    <RootNamespace>EraScript.Runtime.NuLua</RootNamespace>
+    <AssemblyName>EraScript.Runtime.NuLua</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EraScript\EraScript.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NuLua" Version="0.2.0" />
+    <PackageReference Include="NuLua.Lua54" Version="0.2.0" />
+    <PackageReference Include="NuLua.Luau" Version="0.2.0" />
+  </ItemGroup>
+
+  <!-- 将 NuLua 自带 lua54 原生库额外复制到 runtimes/<rid>/native/nulua/，避免与 NLua/KeraLua 同进程时的 lua54.dll 同名覆盖冲突 -->
+  <Target Name="StageNuLuaIsolatedNativeLibraries" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <_NuLuaLua54Native Include="@(RuntimeTargetsCopyLocalItems)"
+                         Condition="$([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.NuGetPackageId)').StartsWith('NuLua.Runtime.Lua54'))" />
+      <ContentWithTargetPath Include="@(_NuLuaLua54Native)"
+                             CopyToOutputDirectory="PreserveNewest"
+                             TargetPath="runtimes\%(_NuLuaLua54Native.RuntimeIdentifier)\native\nulua\%(_NuLuaLua54Native.Filename)%(_NuLuaLua54Native.Extension)" />
+    </ItemGroup>
+  </Target>
+</Project>

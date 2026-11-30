@@ -1,0 +1,64 @@
+// example/content/data/world.erc
+// Xmake 风格对象优先 .erc 静态数据声明（内置 6 种核心块：game / chara / talent / item / location / flag）
+
+const MAX_REPUTATION = 1000
+#assert(MAX_REPUTATION == 1000, "最大声望上限必须为 1000")
+
+game("starlight_cafe")
+    set_name("星光咖啡馆")
+    set_version("0.2.0")
+    set_min_save_version("0.1.0")
+    set_starting_coins(300)
+
+// 1. 布尔型素質（默认 kind = "bool"）
+talent("barista_ace")
+    set_name("首席咖啡师")
+    set_category("skill")
+    set_desc("擅长手冲与拉花，冲泡评分获得额外加成。")
+    set_order(10)
+
+talent("regular_magnet")
+    set_name("常客引力")
+    set_category("personality")
+    set_desc("温和亲切的气场，容易让访客放松下来。")
+    set_order(20)
+
+// 2. 分级 / 双向极性素質（kind = "graded"）
+talent("bravery")
+    set_name("胆量")
+    set_category("personality")
+    set_kind("graded")
+    set_range(-1, 1)
+    set_default(0)
+    set_labels({ "-1": "怯懦", "0": "普通", "1": "坚毅" })
+
+// 3. 离散枚举素質（kind = "enum"）
+talent("element")
+    set_name("属性")
+    set_category("faction")
+    set_kind("enum")
+    set_values("light", "dark", "earth", "water", "fire", "wind")
+    set_labels({ light: "光", dark: "暗", earth: "地", water: "水", fire: "炎", wind: "风" })
+
+flag("vip_guest")
+    set_name("星光贵宾")
+    set_scope("global")
+    set_type("bool")
+    set_default(false)
+    set_desc("已解锁夜间隐藏特调菜单。")
+
+item("star_beans")
+    set_name("星尘烘焙豆")
+    set_category("ingredient")
+    set_consumable(true)
+    set_max_stack(99)
+    set_desc("散发淡淡柑橘与焦糖香气的限量咖啡豆。")
+    set_price(120)
+
+location("counter")
+    set_name("吧台主位")
+    set_desc("能闻到现磨咖啡香气的木质长吧台。")
+
+location("terrace")
+    set_name("露台夜席")
+    set_desc("晚风轻拂、抬头即可望见星空的露天座席。")

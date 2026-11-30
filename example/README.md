@@ -23,17 +23,28 @@ example/
 ├── Program.cs                         # 三段式完整运行演示入口
 └── content/                           # 标准三文件分层 EraScript 项目源码
     ├── build.ers                      # Jai 风格元编程构建脚本（EraWorkspace）
-    ├── config/                        # .erc 静态配置层（支持英文与中文领域关键字）
-    │   ├── base_defaults.erc          # 公共 defaults 模板
+    ├── data/                          # .erc 角色与静态数据层（支持英文与中文领域关键字）
+    │   ├── base_defaults.erc          # 角色公共 defaults 模板
     │   ├── world.erc                  # game / base_stat / trait / 素質 / 标识 / 道具 / 地点 / #assert
-    │   └── characters.erc             # include 继承 + 英文 chara / 中文 角色 声明
+    │   └── chara/                     # 角色文件子目录（按角色拆分，便于大型项目与 Mod 扩展）
+    │       ├── aria.erc               # include "../base_defaults.erc" + 英文 chara 声明
+    │       └── leo.erc                # include "../base_defaults.erc" + 中文 角色 声明
     ├── scripts/                       # .ers 类型化通用逻辑层（StrictFileSeparation）
     │   ├── models.ers                 # enum / interface / 泛型 record & class / switch #through
     │   └── cafe_logic.ers             # ES import / #run / using / defer / switch #complete / 零 await 异步调用
-    └── kojo/                          # .erk 现代文本优先口上层（零前缀符号 + 全大写英文关键字）
-        └── aria/
-            ├── opening.erk            # 早间开店口上（[TALK]、KOJO、IF/ELSE、CHOICE、DO 代码块、RETURN）
-            └── evening.erk            # 打烊闲聊口上（IF/ELSEIF/ELSE、CHOICE [LOCK/REASON]、DO、RETURN）
+    ├── kojo/                          # .erk 现代文本优先口上层（零前缀符号 + 全大写英文关键字）
+    │   └── aria/
+    │       ├── opening.erk            # 早间开店口上（[TALK]、KOJO、IF/ELSE、CHOICE、DO 代码块、RETURN）
+    │       └── evening.erk            # 打烊闲聊口上（IF/ELSEIF/ELSE、CHOICE [LOCK/REASON]、DO、RETURN）
+    └── lua_interop/                   # Lua 与 .ers 完整双向混用子场景
+        ├── .luarc.json                # 标准 LuaLS/EmmyLua 配置（workspace.library: ["lua"]）
+        ├── lua/
+        │   ├── legacy_pricing.lua     # 带 EmmyLua 注解的既有原生 Lua 库（被 .ers 直接 import）
+        │   └── plain_utils.lua        # 零注解老旧 Lua 模块（编译器自动推导签名与返回类型）
+        ├── scripts/
+        │   ├── hybrid_migration.ers   # 单文件原生 Lua 语法与现代 .ers 类型混写（产出非阻塞 ERA401 Info）
+        │   └── order_service.ers      # .ers 导入 .lua/.ers 并导出带内联 EmmyLua 注解的 enum/record/class/function
+        └── report_consumer.lua        # 原生 Lua 消费端：反向导入并调用 .ers 编译产物
 ```
 
 ## 演示涵盖的核心特性
@@ -46,6 +57,11 @@ example/
    - `[EraModule]` 自动导出 `CafeApi.calc_drink_score` 与异步零 `await` 的 `CafeApi.brew_drink`。
    - `[EraGlobal]` 自动导出 `bgm` / `sfx` / `camera_zoom`。
    - `[EraHostType]` 自动导出 `GuestProfile`，在 `.ers` 中直接修改 `guest.coins` / `guest.visits` 实时写回 C# 实例。
-   - 实时加载并执行 `.erc` 配置、`.ers` 逻辑与两份 `.erk` 口上（全大写关键字 `KOJO`/`IF`/`CHOICE`/`DO`/`RETURN`，统一编译为标准 `Talk` 钩子）。
+   - 实时加载并执行 `.erc` 角色/数据、`.ers` 逻辑与两份 `.erk` 口上（全大写关键字 `KOJO`/`IF`/`CHOICE`/`DO`/`RETURN`，统一编译为标准 `Talk` 钩子）。
 3. **三沙箱 Lua VM 后端一致执行（`EraEngine`）**
    - 同一份独立 `.ers` 脚本同时在 **LuaCSharp（Lua 5.2）**、**NLua（Lua 5.4 `<const>`）** 与 **MoonSharp（Lua 5.1）** 零标准库沙箱下运行并校验一致结果。
+4. **Lua 与 `.ers` 完整双向混用（`lua_interop/`）**
+   - `.luarc.json` 自动发现并推导有注解（`legacy_pricing.lua`）与零注解（`plain_utils.lua`）的原生 Lua 库；
+   - `.ers` 直接 `import { ... } from "../lua/*.lua"` 获得完整静态类型检查与运行期原生执行；
+   - `hybrid_migration.ers` 演示同文件内原生 Lua 与现代 EraScript 混写迁移（产出非阻塞 `ERA401` Info）；
+   - `report_consumer.lua` 从原生 Lua 反向加载 `.ers` 编译模块并调用导出的 `function` / `enum` / `record` / `class`，在三大 Lua VM 后端上完全一致运行。

@@ -64,7 +64,7 @@ ws.Define("MASTER_LP", 8000L);
 ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.ParaTranzJson);
 ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.GettextPo);
 ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.GodotCsv);
-ws.AddConfigDirectory("config");      // *.erc（最先编译，自动同步 trait/chara 白名单）
+ws.AddDataDirectory("data");          // *.erc（角色与静态数据，最先编译，自动同步 trait/chara 白名单）
 ws.AddScriptDirectory("scripts");     // *.ers（通用库与逻辑）
 ws.AddKojoDirectory("kojo");          // *.erk（口上与演出钩子）
 // 也可以直接 ws.AddBuildDirectory("content") 一次自动发现 .erc / .ers / .erk 并按分层顺序编译！

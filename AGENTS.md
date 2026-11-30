@@ -15,9 +15,12 @@
 - C# 与 `.ers` 双向交互指南：[docs/CSHARP_INTEROP.md](docs/CSHARP_INTEROP.md)
 - 多 Lua 标准目标与可插拔 VM 后端指南：[docs/BACKENDS_AND_TARGETS.md](docs/BACKENDS_AND_TARGETS.md)
 - Roslyn 源生成器、工作台与多格式本地化：[docs/GENERATORS_AND_LOCALIZATION.md](docs/GENERATORS_AND_LOCALIZATION.md)
-- 项目库演进路线图（v0.1 → v1.0）：[docs/ROADMAP.md](docs/ROADMAP.md)
+- 可视化编辑器与舞台预览（`EraScript.Studio`）：[docs/STUDIO_AND_VISUAL_EDITOR.md](docs/STUDIO_AND_VISUAL_EDITOR.md)
+- 项目库演进路线图与文档总规划（v0.1 → v1.0）：[docs/ROADMAP.md](docs/ROADMAP.md)
 
 ## 仓库 Skills
 
 - `.agents/skills/erascript/SKILL.md`：编写 `.ers` 脚本、Roslyn 宿主绑定、`EraWorkspace`、多后端与本地化集成指南。
-- `.agents/skills/erascript-dev/SKILL.md`：维护与扩展 `EraScript` 编译器、类型推导/泛型、多 Lua 目标、源生成器与沙箱 VM 后端。
+- `.agents/skills/erascript-dev/SKILL.md`：维护与扩展 `EraScript` 编译器、类型推导、多 Lua 目标、源生成器与沙箱 VM 后端。
+- `.agents/skills/xmake-dsl-design/SKILL.md`：Xmake 风格声明式 DSL 规范（描述域/脚本域分离、隐式作用域栈、`set_`/`add_`/`remove_` 动词代数），指导 `build.ers` 与 `.erc` 设计。
+- `.agents/skills/era-game-architecture/SKILL.md`：反绿皮现代 Era 游戏架构、精简 6 块对象优先 `.erc` 与三形态 `talent` 规范。

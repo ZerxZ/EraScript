@@ -143,116 +143,165 @@ public sealed class LuaSupersetAndHostExtensibilityTests
     }
 
     [Fact]
-    public async Task Erc_DomainCjkKeywordsCompileToCanonicalEnglish_WhileProgrammingKeywordsRemainEnglishOnly()
+    public async Task Erc_EnglishOnlyLeanObjectFirstBlocks_And_TypedThreeModeTalents()
     {
-        // 1. 通用编程关键字统一使用英文（const / defaults / #assert / true / false / null），
-        //    Era 领域配置块（角色 / 素質 / キャラ / 才能）与常见字段名支持中/日文并统一编译为英文规范键
-        string zhConfig = """
+        // 1. .erc 内置 6 种精简对象优先英文块（game / chara / talent / item / location / flag），
+        //    彻底去除中/日文关键字与照搬 Emuera 多维数组 CSV 的碎片块；talent 替代 trait 避免与编程 trait 概念冲突
+        string config = """
             const MAX_FAVOR = 100
             #assert(MAX_FAVOR == 100, "const should be 100")
 
             defaults {
-                稀有度: "R",
+                rarity: "R",
+                talents: ["cheerful"],
             }
 
-            素質 元气 {
-                名称: "元气满满",
-                描述: "总是精力充沛",
+            game demo_world {
+                name: "演示世界",
+                version: "0.2.0",
+                min_save_version: "0.1.0",
             }
 
-            标识 first_visit {
-                名称: "初次造访",
+            talent energetic_star {
+                name: "元气满满",
+                category: "personality",
+                desc: "总是精力充沛",
             }
 
-            角色 dmg {
-                编号: 1001,
-                名称: "黑魔导女孩",
-                称呼: "女孩",
-                简介: "活泼的魔法师弟子",
-                表情: ["smile", "blush"],
-                特质列表: ["元气"],
-            }
-            """;
-
-        string jaConfig = """
-            const MAX_FAVOR_JA = 100
-            #assert(MAX_FAVOR_JA == 100, "const should be 100")
-
-            defaults {
-                レアリティ: "SR",
+            talent bravery {
+                name: "胆量",
+                kind: "graded",
+                min: -1,
+                max: 1,
+                default: 0,
+                labels: { "-1": "怯懦", "0": "普通", "1": "坚毅" },
             }
 
-            才能 魔法使い {
-                名前: "魔法使い",
-                説明: "魔力を扱う素質",
+            talent element {
+                name: "属性",
+                kind: "enum",
+                values: ["light", "dark", "earth", "water", "fire", "wind"],
+                labels: { light: "光", dark: "暗" },
             }
 
-            キャラ bmg {
-                名前: "ブラック・マジシャン・ガール",
-                呼び名: "ガール",
-                説明: "元気な魔法使いの弟子",
-                表情: ["smile", "blush"],
+            flag first_visit {
+                name: "初次造访",
+                scope: "global",
+                type: "bool",
+                default: false,
+            }
+
+            item star_tea {
+                name: "星光茶",
+                price: 120,
+            }
+
+            location plaza {
+                name: "中央广场",
+            }
+
+            chara dmg {
+                id: 1001,
+                name: "黑魔导女孩",
+                call_name: "女孩",
+                color: "#60a5fa",
+                kojo_style: "cheerful",
+                bio: "活泼的魔法师弟子",
+                expressions: ["smile", "blush"],
+                skills: { magic: 5, speech: 3 },
+                add_talents: { energetic_star: true, bravery: 1, element: "dark" },
+                remove_talents: ["cheerful"],
+                relations: { leo: 130 },
             }
             """;
 
         using var rt = new EraRuntime().UseCoreStd();
-        var (zhCompiled, _) = await rt.LoadConfigAsync(zhConfig, "config/zh_chara.erc");
-        Assert.True(zhCompiled.Success, string.Join("; ", zhCompiled.Diagnostics));
+        var (compiled, _) = await rt.LoadConfigAsync(config, "data/chara/dmg.erc");
+        Assert.True(compiled.Success, string.Join("; ", compiled.Diagnostics));
 
-        var (jaCompiled, _) = await rt.LoadConfigAsync(jaConfig, "config/ja_chara.erc");
-        Assert.True(jaCompiled.Success, string.Join("; ", jaCompiled.Diagnostics));
+        Assert.Contains("__era_register_config(\"game\", \"demo_world\"", compiled.LuaCode);
+        Assert.Contains("__era_register_config(\"talent\", \"bravery\"", compiled.LuaCode);
+        Assert.Contains("__era_register_config(\"flag\", \"first_visit\"", compiled.LuaCode);
+        Assert.Contains("__era_register_config(\"item\", \"star_tea\"", compiled.LuaCode);
+        Assert.Contains("__era_register_config(\"location\", \"plaza\"", compiled.LuaCode);
+        Assert.Contains("__era_register_config(\"chara\", \"dmg\"", compiled.LuaCode);
 
-        // 编译产物全部归一化为英文主规范键
-        Assert.Contains("__era_register_config(\"flag\", \"first_visit\"", zhCompiled.LuaCode);
-        Assert.Contains("__era_register_config(\"chara\", \"dmg\"", zhCompiled.LuaCode);
-        Assert.Contains("[\"name\"] = \"黑魔导女孩\"", zhCompiled.LuaCode);
-        Assert.Contains("[\"call_name\"] = \"女孩\"", zhCompiled.LuaCode);
-        Assert.Contains("[\"bio\"] = \"活泼的魔法师弟子\"", zhCompiled.LuaCode);
-        Assert.Contains("[\"id\"] = 1001", zhCompiled.LuaCode);
+        var dmgData = rt.Configs.Find("chara", "dmg")!.Data;
+        Assert.Equal("黑魔导女孩", dmgData["name"].Read<string>());
+        Assert.Equal("R", dmgData["rarity"].Read<string>());
+        var dmgTalents = dmgData["talents"].Read<Lua.LuaTable>();
+        Assert.True(dmgTalents["energetic_star"].Read<bool>());
+        Assert.Equal(1, dmgTalents["bravery"].Read<double>());
+        Assert.Equal("dark", dmgTalents["element"].Read<string>());
+        Assert.Equal(Lua.LuaValueType.Nil, dmgTalents["cheerful"].Type);
 
-        Assert.Contains("__era_register_config(\"chara\", \"bmg\"", jaCompiled.LuaCode);
-        Assert.Contains("[\"name\"] = \"ブラック・マジシャン・ガール\"", jaCompiled.LuaCode);
-        Assert.Contains("[\"call_name\"] = \"ガール\"", jaCompiled.LuaCode);
-        Assert.Contains("[\"desc\"] = \"元気な魔法使いの弟子\"", jaCompiled.LuaCode);
+        Assert.Contains(compiled.ParaTranzEntries, e => e.Key == "chara.dmg.name" && e.Original == "黑魔导女孩");
 
-        Assert.Equal("黑魔导女孩", rt.Configs.Find("chara", "dmg")!.Data["name"].Read<string>());
-        Assert.Equal("R", rt.Configs.Find("chara", "dmg")!.Data["rarity"].Read<string>());
-        Assert.Equal("SR", rt.Configs.Find("chara", "bmg")!.Data["rarity"].Read<string>());
+        // 2. 在 .ers 中访问三形态 talent：自动推导为 bool / int / string
+        var catalog = HostTypeCatalog.CreateDefault();
+        catalog.RegisterTalent(new EraTalentDefinition("energetic_star", EraTalentKind.Bool));
+        catalog.RegisterTalent(new EraTalentDefinition("bravery", EraTalentKind.Graded, Min: -1, Max: 1));
+        catalog.RegisterTalent(new EraTalentDefinition("element", EraTalentKind.Enum, AllowedValues: ["light", "dark"]));
+        catalog.RegisterGlobal("dmg", catalog.NamedTypes["Chara"]);
 
-        Assert.Contains(zhCompiled.ParaTranzEntries, e => e.Key == "chara.dmg.name" && e.Original == "黑魔导女孩");
-        Assert.Contains(jaCompiled.ParaTranzEntries, e => e.Key == "chara.bmg.desc" && e.Original == "元気な魔法使いの弟子");
+        var typedCompiler = new EraCompiler(catalog);
+        var typedOk = typedCompiler.Compile("""
+            function check_talents(): int {
+                let score: int = 0
+                if (dmg.talents.energetic_star) { score += 10 }
+                let b: int = dmg.talents.bravery
+                let el: string = dmg.talents.element
+                if (el == "dark") { score += b * 5 }
+                return score
+            }
+            """, "scripts/talent_check.ers");
+        Assert.True(typedOk.Success, string.Join("; ", typedOk.Diagnostics));
 
-        // 2. 已删除的通用编程关键字中/日文别名（默认/缺省/包含/引入/导入/来自/枚举/常量/真/假/空 及对应日语）不再作为关键字生效
+        // 3. 三形态 talent 静态校验（ERA222：graded 超界 / enum 非法值 / graded 误写入无值布尔数组）
+        var badGraded = typedCompiler.Compile("chara bad1 { talents: { bravery: 5 } }", "data/bad_graded.erc");
+        Assert.False(badGraded.Success);
+        Assert.Contains(badGraded.Diagnostics, d => d.Code == "ERA222" && d.Message.Contains("bravery"));
+
+        var badEnum = typedCompiler.Compile("chara bad2 { talents: { element: \"void\" } }", "data/bad_enum.erc");
+        Assert.False(badEnum.Success);
+        Assert.Contains(badEnum.Diagnostics, d => d.Code == "ERA222" && d.Message.Contains("void"));
+
+        var badArrayKind = typedCompiler.Compile("chara bad3 { talents: [\"bravery\"] }", "data/bad_arr.erc");
+        Assert.False(badArrayKind.Success);
+        Assert.Contains(badArrayKind.Diagnostics, d => d.Code == "ERA222");
+
+        // 4. 所有中/日文配置块关键字及已精简的旧块名不再作为内置关键字生效
         var compiler = new EraCompiler();
-        string[] removedCjkProgSnippets =
+        string[] removedSnippets =
         [
-            "标志 f1 { name: \"old\" }",
-            "标记 f2 { name: \"old\" }",
-            "旗标 f3 { name: \"old\" }",
+            "trait old_t { name: \"old\" }",
+            "base_stat hp { max: 100 }",
+            "ability speech { max_level: 5 }",
+            "角色 dmg { name: \"old\" }",
+            "素質 元气 { name: \"old\" }",
+            "标识 f1 { name: \"old\" }",
+            "道具 i1 { name: \"old\" }",
+            "地点 l1 { name: \"old\" }",
+            "キャラ bmg { name: \"old\" }",
+            "才能 magic { name: \"old\" }",
             "默认 { rarity: \"R\" }",
-            "缺省 { rarity: \"R\" }",
             "包含 \"base.erc\"",
-            "引入 \"base.erc\"",
-            "导入 { x } 来自 \"./a.ers\"",
             "枚举 Rank { A, B }",
             "常量 X = 1",
-            "デフォルト { rarity: \"R\" }",
-            "定数 X = 1",
-            "列挙 Rank { A, B }",
         ];
 
-        foreach (string snippet in removedCjkProgSnippets)
+        foreach (string snippet in removedSnippets)
         {
             var res = compiler.Compile(snippet, "config/removed.erc");
-            Assert.False(res.Success, $"预期不再支持中/日语编程关键字：{snippet}");
+            Assert.False(res.Success, $"预期不再支持旧/中/日文关键字：{snippet}");
         }
 
-        // 3. 词法层禁止全角语法标点（： / ，），直接报 ERA002 Error
-        var fullwidthColon = compiler.Compile("角色 bad {\n    名称： \"测试\"\n}", "config/fullwidth_colon.erc");
+        // 5. 词法层禁止全角语法标点（： / ，），直接报 ERA002 Error
+        var fullwidthColon = compiler.Compile("chara bad {\n    name： \"测试\"\n}", "config/fullwidth_colon.erc");
         Assert.False(fullwidthColon.Success);
         Assert.Contains(fullwidthColon.Diagnostics, d => d.Code == "ERA002" && d.Severity == DiagnosticSeverity.Error && d.Message.Contains("':'"));
 
-        var fullwidthComma = compiler.Compile("角色 bad {\n    名称: \"测试\"，\n}", "config/fullwidth_comma.erc");
+        var fullwidthComma = compiler.Compile("chara bad {\n    name: \"测试\"，\n}", "config/fullwidth_comma.erc");
         Assert.False(fullwidthComma.Success);
         Assert.Contains(fullwidthComma.Diagnostics, d => d.Code == "ERA002" && d.Severity == DiagnosticSeverity.Error && d.Message.Contains("','"));
     }
@@ -261,27 +310,28 @@ public sealed class LuaSupersetAndHostExtensibilityTests
     public async Task Erk_UppercaseKeywords_CompileToCanonicalHooks_And_DoNotCollideWithNarration()
     {
         string kojo = """
-            [TALK(PRIORITY: 250, ONCE: true)]
-            KOJO evening_chat
+            @TALK(PRIORITY: 250, ONCE: true)
+            @KOJO evening_chat
                 夜风轻拂过街道。
                 If you listen closely, the rain is stopping.
+                DO NOT DISTURB signs hang on the door.
                 alice(surprised)：咦？这么晚还没休息吗？
                 (smile)：那我们一起聊聊吧！
 
-                IF alice.favor >= 50
+                @IF alice.favor >= 50
                     (blush)：其实一直很想见你。
-                ELSEIF alice.favor >= 10
+                @ELSEIF alice.favor >= 10
                     (happy)：今天也很开心。
-                ELSE
+                @ELSE
                     (smile)：初次见面，请多指教。
 
-                CHOICE "chat" 一起喝茶 [LOCK: alice.favor < 20, REASON: "需要好感 >= 20"]
+                @CHOICE "chat" 一起喝茶 [LOCK: alice.favor < 20, REASON: "需要好感 >= 20"]
                     alice(happy)：太好了！
-                    DO alice.favor += 10
-                ? "bye" 下次再见
+                    @DO alice.favor += 10
+                @CHOICE "bye" 下次再见
                     (smile)：晚安！
 
-                RETURN true
+                @RETURN true
             """;
 
         var compiler = new EraCompiler();
@@ -323,14 +373,13 @@ public sealed class LuaSupersetAndHostExtensibilityTests
             Assert.Contains("If you listen closely, the rain is stopping.", narrations);
         }
 
-        // .erk 仍禁止中/日语静态配置块（ERA218）
-        var zhBad = compiler.Compile("角色 alice {\n    名称: \"不应出现在口上里\"\n}", "kojo/alice/bad_zh.erk");
-        Assert.False(zhBad.Success);
-        Assert.Contains(zhBad.Diagnostics, d => d.Code == "ERA218");
-
-        var jaBad = compiler.Compile("キャラ alice {\n    名前: \"口上には書けない\"\n}", "kojo/alice/bad_ja.erk");
-        Assert.False(jaBad.Success);
-        Assert.Contains(jaBad.Diagnostics, d => d.Code == "ERA218");
+        // .erk 禁止所有内置英文静态配置块（chara / talent / item / location / flag / game → ERA218）
+        foreach (string forbidden in new[] { "chara alice { name: \"x\" }", "talent lucky { name: \"x\" }", "item potion { price: 50 }" })
+        {
+            var bad = compiler.Compile(forbidden, "kojo/alice/bad_cfg.erk");
+            Assert.False(bad.Success);
+            Assert.Contains(bad.Diagnostics, d => d.Code == "ERA218");
+        }
     }
 
     [Fact]
@@ -383,15 +432,15 @@ public sealed class LuaSupersetAndHostExtensibilityTests
             return ValueTask.FromResult(0);
         });
 
-        // 外部注册的配置块与中/日文别名在 .erc 中统一编译为英文规范键（语法分隔符统一半角）
+        // 外部注册的配置块与中/日文别名在 .erc 中统一编译为英文规范键（字段键与语法分隔符统一英文半角）
         string hostErc = """
             卡包 starter_pack {
-                名称: "新手卡包",
-                价格: 500
+                name: "新手卡包",
+                price: 500
             }
 
             デュエルルール master_rule {
-                名前: "マスター・ルール",
+                name: "マスター・ルール",
                 starting_lp: 8000
             }
             """;
@@ -418,9 +467,9 @@ public sealed class LuaSupersetAndHostExtensibilityTests
         Assert.True(ersCompiled.Success, string.Join("; ", ersCompiled.Diagnostics));
         Assert.Equal(35, ersResults[0].Read<double>());
 
-        // 严格分文件 .ers 拦截外部注册的 [Duel] 钩子（ERA219）
+        // 严格分文件 .ers 拦截外部注册的 @Duel 钩子（ERA219）
         var badStrictErs = rt.Compiler.Compile("""
-            [Duel("summon")]
+            @Duel("summon")
             function on_summon(ctx) {
                 duel_cutin("登场！")
             }
@@ -428,12 +477,12 @@ public sealed class LuaSupersetAndHostExtensibilityTests
         Assert.False(badStrictErs.Success);
         Assert.Contains(badStrictErs.Diagnostics, d => d.Code == "ERA219");
 
-        // .erk 中可使用外部注册的特性（全大写 [DUEL("summon")] 自动归一化为 "Duel" 并自动注入 ctx: DuelEventContext）
+        // .erk 中可使用外部注册的特性（全大写 @DUEL("summon") 自动归一化为 "Duel" 并自动注入 ctx: DuelEventContext）
         string duelErk = """
-            [DUEL("summon")]
-            KOJO ace_summon
-                IF ctx.by_player && ctx.card_code == 38033121
-                    DO duel_cutin("王牌降临！")
+            @DUEL("summon")
+            @KOJO ace_summon
+                @IF ctx.by_player && ctx.card_code == 38033121
+                    @DO duel_cutin("王牌降临！")
                     (excited)：就决定是你了！
             """;
         var (erkCompiled, _) = await rt.LoadKojoAsync(duelErk, "kojo/alice/duel.erk");
@@ -448,5 +497,77 @@ public sealed class LuaSupersetAndHostExtensibilityTests
         Assert.Equal("王牌降临！", cutins[0]);
         Assert.Single(rt.SayHistory);
         Assert.Equal("就决定是你了！", rt.SayHistory[0].Text);
+    }
+
+    [Fact]
+    public async Task DiagnosticOptions_AllowsDisablingHints_ViaCompilerRuntimeWorkspaceLuaRcAndBuildErs()
+    {
+        const string noisyScript = """
+            local x = 10
+            const bag = { hp: 100 }
+            const typo = bag.hpp
+            return x + (typo ?? 0)
+            """;
+
+        // 1. 默认开启提示：同时产出 ERA401 (Info) 与 ERA214 (Warning)
+        var compiler = new EraCompiler();
+        var withHints = compiler.Compile(noisyScript, "noisy.ers");
+        Assert.True(withHints.Success);
+        Assert.Contains(withHints.Diagnostics, d => d.Code == "ERA401");
+        Assert.Contains(withHints.Diagnostics, d => d.Code == "ERA214");
+
+        // 2. 仅关闭 Lua 兼容提示（WithoutLuaCompatHints）：ERA401 消失，ERA214 保留（且缓存互不污染！）
+        var noLuaHint = compiler.Compile(noisyScript, "noisy.ers", diagnosticOptions: EraDiagnosticOptions.WithoutLuaCompatHints());
+        Assert.True(noLuaHint.Success);
+        Assert.DoesNotContain(noLuaHint.Diagnostics, d => d.Code == "ERA401");
+        Assert.Contains(noLuaHint.Diagnostics, d => d.Code == "ERA214");
+
+        // 3. Quiet() 关闭全部非阻塞提示：Diagnostics 为空，但真实 Error（如 ERA223）绝对不可被屏蔽！
+        var quiet = compiler.Compile(noisyScript, "noisy.ers", diagnosticOptions: EraDiagnosticOptions.Quiet());
+        Assert.True(quiet.Success);
+        Assert.Empty(quiet.Diagnostics);
+
+        var errorStillReported = compiler.Compile(
+            "function bad<T>(x: T): T { return x }",
+            "still_err.ers",
+            diagnosticOptions: EraDiagnosticOptions.Quiet());
+        Assert.False(errorStillReported.Success);
+        Assert.Contains(errorStillReported.Diagnostics, d => d.Code == "ERA223" && d.Severity == DiagnosticSeverity.Error);
+
+        // 4. EraRuntime.SuppressHints() 与 .luarc.json diagnostics.disable + build.ers Workspace.set_hints
+        using (var rt = EraRuntime.CreateStandalone(useCoreStd: true).SuppressHints())
+        {
+            var (res, vals) = await rt.ExecuteAsync(noisyScript, "quiet_rt.ers");
+            Assert.True(res.Success);
+            Assert.Empty(res.Diagnostics);
+            Assert.Equal(10, vals[0].Read<double>());
+        }
+
+        // .luarc.json diagnostics.disable 支持按码屏蔽
+        var rc = LuaInterop.LuaRcConfig.Parse("""
+            {
+                "diagnostics.disable": ["ERA401", "ERA214"]
+            }
+            """);
+        var rcOpts = new EraDiagnosticOptions();
+        rc.ApplyDiagnosticsTo(rcOpts);
+        var viaRc = compiler.Compile(noisyScript, "via_rc.ers", diagnosticOptions: rcOpts);
+        Assert.True(viaRc.Success);
+        Assert.Empty(viaRc.Diagnostics);
+
+        // build.ers 中可通过 Workspace.set_hints(ws, false) 关闭工作台全部非阻塞提示
+        using (var buildRt = new EraRuntime().UseCoreStd().UseWorkspace())
+        {
+            var (_, buildVals) = await buildRt.ExecuteAsync("""
+                const ws = Workspace.create("quiet_ws")
+                Workspace.set_hints(ws, false)
+                Workspace.add_build_string(ws, "legacy.ers", "local a = 1\nconst bag = { hp: 10 }\nconst b = bag.hpp\nreturn a")
+                const report = Workspace.build(ws)
+                return { success: report.success, diag_count: report.diagnostics.length }
+                """, "build.ers");
+            var tbl = buildVals[0].Read<LuaTable>();
+            Assert.True(tbl["success"].Read<bool>());
+            Assert.Equal(0, tbl["diag_count"].Read<double>());
+        }
     }
 }

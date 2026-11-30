@@ -1,0 +1,18 @@
+// example/content/lua_interop/scripts/hybrid_migration.ers
+// 场景 ③：单文件平滑迁移 —— 在同一个 .ers 中混写原生 Lua 语法与现代 EraScript 类型系统
+// （原生 Lua 语法合法可运行，编译器仅产出非阻塞 ERA401 Info 提示引导逐步迁移）
+
+export record ScoreBundle(count: int, total: int)
+
+export function sum_legacy_scores(scores: int[]): ScoreBundle {
+    -- 原生 Lua 风格循环与局部变量（合法，产生 ERA401 Info 提示）
+    local acc = 0
+    for i = 1, #scores do
+        local v = scores[i - 1]
+        if v > 0 then
+            acc = acc + v
+        end
+    end
+
+    return ScoreBundle(scores.length, acc)
+}

@@ -6,6 +6,7 @@ using EraScript.Runtime;
 using EraScript.Runtime.Abstractions;
 using EraScript.Runtime.MoonSharp;
 using EraScript.Runtime.NLua;
+using EraScript.Runtime.NuLua;
 using EraScript.Workspace;
 using Lua;
 
@@ -41,6 +42,11 @@ internal static class Program
         // ------------------------------------------------------------------
         await RunCrossBackendVerificationAsync();
 
+        // ------------------------------------------------------------------
+        // 4. Lua 与 .ers 完整双向混用场景（.luarc.json + 有/无注解 .lua + 渐进迁移 .ers + Lua 反向调用 .ers）
+        // ------------------------------------------------------------------
+        await RunLuaErsHybridScenarioAsync(contentRoot, Path.Combine(distRoot, "lua_interop"));
+
         Console.WriteLine("\n============================================================");
         Console.WriteLine("  全部示例环节运行完成（0 错误）！");
         Console.WriteLine("============================================================");
@@ -49,31 +55,35 @@ internal static class Program
 
     private static async Task RunWorkspaceBuildAsync(string contentRoot, string distRoot)
     {
-        Console.WriteLine("【1/3】运行 content/build.ers 元编程工作台（EraWorkspace）...");
+        Console.WriteLine("【1/4】运行 content/build.ers Xmake 风格声明式工作台（自动执行 build_all + 源代码生成器）...");
 
         using var buildRt = new EraRuntime()
             .UseCoreStd()
             .UseWorkspace(contentRoot);
-        buildRt.SetGlobal("OUTPUT_DIR", distRoot);
 
         string buildScriptPath = Path.Combine(contentRoot, "build.ers");
-        string buildSource = await File.ReadAllTextAsync(buildScriptPath);
-        var (compiled, results) = await buildRt.ExecuteAsync(buildSource, "build.ers");
+        var (compiled, report) = await buildRt.RunBuildScriptAsync(buildScriptPath, distRoot);
         if (!compiled.Success)
         {
             throw new InvalidOperationException($"build.ers 编译失败: {string.Join("; ", compiled.Diagnostics)}");
         }
 
-        var report = results[0].Read<LuaTable>();
         bool ok = report["success"].Read<bool>();
-        Console.WriteLine($"  工作台: {report["workspace"].Read<string>()} | 成功: {ok}");
+        Console.WriteLine($"  工作台: {report["workspace"].Read<string>()} (v{report["version"].Read<string>()}) | 成功: {ok}");
         Console.WriteLine(
             $"  编译单元: 共 {(int)report["file_count"].Read<double>()} 个 " +
             $"(.erc={(int)report["config_count"].Read<double>()}, " +
             $".ers={(int)report["script_count"].Read<double>()}, " +
             $".erk={(int)report["kojo_count"].Read<double>()}) | " +
             $"错误={(int)report["error_count"].Read<double>()}, 警告={(int)report["warning_count"].Read<double>()}");
-        Console.WriteLine($"  消息拦截次数 (FileParsed): {(int)report["parsed_count"].Read<double>()}（含动态注入 generated/build_manifest.ers）");
+
+        var genFiles = new List<string>();
+        if (report["generated_files"].TryRead<LuaTable>(out var gfTbl))
+        {
+            for (int i = 1; i <= gfTbl.ArrayLength; i++) genFiles.Add(gfTbl[i].Read<string>());
+        }
+
+        Console.WriteLine($"  源代码生成器产出 ({(int)report["generated_count"].Read<double>()} 个): [{string.Join(", ", genFiles)}]");
         Console.WriteLine($"  AST 本地化词条提取: {(int)report["paratranz_count"].Read<double>()} 条");
         Console.WriteLine($"  产物目录: {distRoot}");
 
@@ -125,7 +135,7 @@ internal static class Program
 
     private static async Task RunLiveCafeDemoAsync(string contentRoot, bool interactive)
     {
-        Console.WriteLine("【2/3】运行 Roslyn 零反射宿主绑定 + .erc / .ers / .erk 实时联动...");
+        Console.WriteLine("【2/4】运行 Roslyn 零反射宿主绑定 + .erc / .ers / .erk 实时联动...");
 
         using var rt = new EraRuntime()
             .UseCoreStd(rngSeed: 2026)
@@ -145,16 +155,18 @@ internal static class Program
         rt.SetGlobal("guest", guest.ToLuaTable());
         rt.Compiler.Catalog.RegisterGlobal("guest", rt.Compiler.Catalog.NamedTypes["GuestProfile"]);
 
-        // B. 配置脚本模块解析器（支持 ./models.ers 与 base_defaults.erc）
+        // B. 配置脚本模块解析器（支持 ./models.ers 与 data/chara/../base_defaults.erc）
         string scriptsDir = Path.Combine(contentRoot, "scripts");
-        string configDir = Path.Combine(contentRoot, "config");
+        string dataDir = Path.Combine(contentRoot, "data");
+        string charaDir = Path.Combine(dataDir, "chara");
         rt.UseModuleResolver(spec =>
         {
             string normalized = spec.Replace('/', Path.DirectorySeparatorChar);
             string[] candidates =
             [
                 Path.GetFullPath(Path.Combine(scriptsDir, normalized)),
-                Path.GetFullPath(Path.Combine(configDir, normalized)),
+                Path.GetFullPath(Path.Combine(charaDir, normalized)),
+                Path.GetFullPath(Path.Combine(dataDir, normalized)),
                 Path.GetFullPath(Path.Combine(contentRoot, normalized)),
             ];
 
@@ -222,7 +234,8 @@ internal static class Program
             TargetLua = LuaTarget.Lua52,
             StrictFileSeparation = true,
         })
-            .AddConfigDirectory("config")
+            .AddGenerator(new AutoSummaryGenerator())
+            .AddDataDirectory("data")
             .AddScriptDirectory("scripts")
             .AddKojoDirectory("kojo");
 
@@ -239,14 +252,14 @@ internal static class Program
         }
 
         Console.WriteLine(
-            $"  已加载 .erc 配置: game={rt.Configs.GetByKind("game").Count}, " +
-            $"trait={rt.Configs.GetByKind("trait").Count}, " +
+            $"  已加载 .erc 数据: game={rt.Configs.GetByKind("game").Count}, " +
+            $"talent={rt.Configs.GetByKind("talent").Count}, " +
             $"flag={rt.Configs.GetByKind("flag").Count}, " +
             $"item={rt.Configs.GetByKind("item").Count}, " +
             $"location={rt.Configs.GetByKind("location").Count}, " +
             $"chara={rt.Configs.GetByKind("chara").Count}");
 
-        // 从 .erc 配置初始化运行时角色与世界对象
+        // 从 .erc 角色数据初始化运行时角色与世界对象
         var aria = BuildCharacterTable(rt.Configs.Find("chara", "aria")!.Data);
         var leo = BuildCharacterTable(rt.Configs.Find("chara", "leo")!.Data);
         var world = new LuaTable
@@ -262,7 +275,11 @@ internal static class Program
         rt.SetCharacter("self", aria);
         rt.SetGlobal("world", world);
 
-        // E. 执行已链接的 .ers 业务逻辑（跨文件 import + 异步零 await + 双向属性写回）
+        // E. 执行已链接的 .ers 业务逻辑（预加载经 EraWorkspace + 源代码生成器合并后的 models.ers，再运行 cafe_logic.ers）
+        var modelsUnit = liveBuild.Units.Single(u => u.VirtualPath == "models.ers");
+        var modelsRes = await rt.State.DoStringAsync(modelsUnit.CompileResult.LuaCode, modelsUnit.VirtualPath);
+        rt.RegisterModule("./models.ers", modelsRes[0]);
+
         var cafeLogicUnit = liveBuild.Units.Single(u => u.VirtualPath == "cafe_logic.ers");
         var logicRes = await rt.State.DoStringAsync(cafeLogicUnit.CompileResult.LuaCode, cafeLogicUnit.VirtualPath);
         var logicExports = logicRes[0].Read<LuaTable>();
@@ -294,14 +311,14 @@ internal static class Program
 
     private static async Task RunCrossBackendVerificationAsync()
     {
-        Console.WriteLine("【3/3】验证同一份独立 .ers 脚本跨三大零内置库 Lua VM 一致执行...");
+        Console.WriteLine("【3/4】验证同一份独立 .ers 脚本跨三大零内置库 Lua VM 一致执行...");
 
         const string standaloneScript = """
             interface IScorable {
                 score(): int
             }
 
-            record DrinkMetric<T>(name: T, total: int)
+            record DrinkMetric(name: string, total: int)
 
             class BeanBatch(public label = "House", public score_base = 30) : IScorable {
                 public score() {
@@ -309,8 +326,8 @@ internal static class Program
                 }
             }
 
-            function pick_best<T: IScorable>(items: T[]): T? {
-                let best: T? = null
+            function pick_best(items: BeanBatch[]): BeanBatch? {
+                let best: BeanBatch? = null
                 for (items) {
                     if (best is null) {
                         best = it
@@ -334,6 +351,8 @@ internal static class Program
             ("LuaCSharp (Lua 5.2 纯 C#)", () => new LuaCSharpBackend(LuaTarget.Lua52)),
             ("NLua      (Lua 5.4 原生 C)", () => new NLuaBackend(LuaTarget.Lua54)),
             ("MoonSharp (Lua 5.1 纯 C#)", () => new MoonSharpBackend(LuaTarget.Lua51)),
+            ("NuLua     (Lua 5.4 原生 C)", () => NuLuaBackend.CreateLua54()),
+            ("NuLua     (Luau    原生 C)", () => NuLuaBackend.CreateLuau()),
         ];
 
         foreach (var (name, factory) in backends)
@@ -343,6 +362,84 @@ internal static class Program
             bool hasConstAttr = compiled.LuaCode.Contains("<const>", StringComparison.Ordinal);
             bool osBlocked = engine.Backend.GetGlobal("os") is null;
             Console.WriteLine($"  [{name}] 返回=\"{res[0]}\" | Lua5.4 <const>={hasConstAttr} | 零标准库沙箱(os==nil)={osBlocked}");
+        }
+
+        Console.WriteLine();
+    }
+
+    private static async Task RunLuaErsHybridScenarioAsync(string contentRoot, string interopDistRoot)
+    {
+        Console.WriteLine("【4/4】运行 Lua 与 .ers 完整双向混用场景（.luarc.json + 原生 .lua + 混合迁移 .ers）...");
+
+        string interopRoot = Path.Combine(contentRoot, "lua_interop");
+        string scriptsDir = Path.Combine(interopRoot, "scripts");
+        string luaDir = Path.Combine(interopRoot, "lua");
+
+        // 1) 通过 EraWorkspace.UseLuaRc 自动读取 .luarc.json，加载有注解的 legacy_pricing.lua 与无注解的 plain_utils.lua
+        var ws = EraWorkspace.Create("lua_ers_hybrid", new EraWorkspaceOptions
+        {
+            BaseDirectory = interopRoot,
+            OutputDirectory = interopDistRoot,
+            EmitLuaFiles = true,
+            EmitLuaAnnotations = true,
+            EmitMetaLuaFile = true,
+            EmitLuaRcJson = true,
+        })
+            .UseLuaRc(".luarc.json", loadStdLib: false)
+            .AddScriptDirectory("scripts");
+
+        var buildReport = await ws.BuildAsync();
+        if (!buildReport.Success)
+        {
+            throw new InvalidOperationException($"Lua+ERS 混用工作台编译失败:\n{string.Join('\n', buildReport.Diagnostics)}");
+        }
+
+        int era401Count = buildReport.Diagnostics.Count(d => d.Code == "ERA401");
+        Console.WriteLine(
+            $"  工作台构建成功 (目标={ws.Options.TargetLua}) | 编译单元={buildReport.Units.Count} " +
+            $"| 同文件 Lua 迁移提示 (ERA401 Info)={era401Count}");
+        Console.WriteLine($"  已导出带内联 EmmyLua 注解产物至: {interopDistRoot}");
+
+        // 2) 在三大零标准库 Lua VM 后端上跑通全链路：
+        //    report_consumer.lua -> __era_import("./order_service.ers") -> legacy_pricing.lua + plain_utils.lua + hybrid_migration.ers
+        string consumerLua = await File.ReadAllTextAsync(Path.Combine(interopRoot, "report_consumer.lua"));
+
+        (string Name, Func<IEraLuaBackend> Factory)[] backends =
+        [
+            ("LuaCSharp (Lua 5.2)", () => new LuaCSharpBackend(LuaTarget.Lua52)),
+            ("NLua      (Lua 5.4)", () => new NLuaBackend(LuaTarget.Lua54)),
+            ("MoonSharp (Lua 5.1)", () => new MoonSharpBackend(LuaTarget.Lua51)),
+        ];
+
+        foreach (var (name, factory) in backends)
+        {
+            using var engine = EraEngine.CreateStandalone(factory());
+            engine.Compiler.Catalog.LoadFromLuaRc(Path.Combine(interopRoot, ".luarc.json"), loadStdLib: false);
+            engine.UseModuleResolver(spec =>
+            {
+                string normalized = spec.Replace('/', Path.DirectorySeparatorChar);
+                string[] candidates =
+                [
+                    Path.GetFullPath(Path.Combine(scriptsDir, normalized)),
+                    Path.GetFullPath(Path.Combine(luaDir, normalized)),
+                    Path.GetFullPath(Path.Combine(interopRoot, normalized)),
+                ];
+                foreach (string path in candidates)
+                {
+                    if (File.Exists(path)) return File.ReadAllText(path);
+                }
+
+                return null;
+            });
+
+            // 触发一次最小引导后，直接执行原生 Lua 消费端脚本（内部反向 __era_import("./order_service.ers")！）
+            await engine.ExecuteAsync("const _boot = true", "boot.ers");
+            var luaRes = await engine.Backend.ExecuteLuaAsync(consumerLua, "report_consumer.lua");
+            var summaryMap = engine.Backend.ReadDictionary(luaRes[0]!);
+            Console.WriteLine(
+                $"  [{name}] tag={summaryMap["tag"]}, final_price={summaryMap["final_price"]}, " +
+                $"is_paid={summaryMap["is_paid"]}, points={summaryMap["points"]}({summaryMap["badge"]}), " +
+                $"summary=\"{summaryMap["summary"]}\"");
         }
     }
 
@@ -396,28 +493,25 @@ internal static class Program
 
     private static LuaTable BuildCharacterTable(LuaTable cfg)
     {
-        var traitsMap = new LuaTable();
-        if (cfg["traits"].TryRead<LuaTable>(out var traitArr))
+        var talentsMap = new LuaTable();
+        static void MergeTalents(LuaTable target, LuaValue srcVal)
         {
-            for (int i = 1; i <= traitArr.ArrayLength; i++)
+            if (!srcVal.TryRead<LuaTable>(out var tbl)) return;
+            foreach (var kv in tbl)
             {
-                if (traitArr[i].TryRead<string>(out var t))
+                if (kv.Key.Type == LuaValueType.Number && kv.Value.TryRead<string>(out var tag))
                 {
-                    traitsMap[t] = true;
+                    target[tag] = true;
+                }
+                else if (kv.Key.TryRead<string>(out var key))
+                {
+                    target[key] = kv.Value;
                 }
             }
         }
 
-        if (cfg["add_traits"].TryRead<LuaTable>(out var addArr))
-        {
-            for (int i = 1; i <= addArr.ArrayLength; i++)
-            {
-                if (addArr[i].TryRead<string>(out var t))
-                {
-                    traitsMap[t] = true;
-                }
-            }
-        }
+        MergeTalents(talentsMap, cfg["talents"]);
+        MergeTalents(talentsMap, cfg["add_talents"]);
 
         return new LuaTable
         {
@@ -426,7 +520,7 @@ internal static class Program
             ["favor"] = cfg["favor"].Type == LuaValueType.Nil ? 0 : cfg["favor"],
             ["stamina"] = cfg["stamina"].Type == LuaValueType.Nil ? 1000 : cfg["stamina"],
             ["energy"] = cfg["energy"].Type == LuaValueType.Nil ? 1000 : cfg["energy"],
-            ["traits"] = traitsMap,
+            ["talents"] = talentsMap,
             ["flags"] = new LuaTable(),
         };
     }

@@ -74,9 +74,11 @@ Maintainer runbook for the standalone `EraScript` repository (`C:\RiderProject\E
 
 ## Common Pitfalls
 
-- **Dual intrinsic drift**: `EraRuntime` (LuaCSharp fast path) and `EraRuntimeBootstrap` (generic
-  `IEraLuaBackend` Lua bootstrap) both define `__era_*` helpers. Adding a helper to only one
-  breaks either `EraRuntime` or `NLua`/`MoonSharp` tests.
+- **Single-source `__era_*` intrinsics**: `EraRuntimeBootstrap.PureLuaIntrinsicNames` (19),
+  `HostBridgeIntrinsicNames` (9), and `AllIntrinsicNames` (28) are the single source of truth shared
+  by `EraRuntime` (via `LuaCSharpBackend.InstallMinimalSafePrimitives` + `PureLuaIntrinsicsChunk`)
+  and every `IEraLuaBackend` (`LuaCSharpBackend`, `NuLuaBackend`, `NLuaBackend`, `MoonSharpBackend`).
+  Never duplicate `__era_*` implementations back into `EraRuntime.cs`!
 - **`EraScript.Generators` target framework**: it targets `netstandard2.0`. Do not use .NET 6+
   BCL APIs (like `FrozenDictionary`, `string.Split` overloads unavailable in `netstandard2.0`,
   or `Range`/`Index` unless polyfilled) inside `src/EraScript.Generators/`.
@@ -92,7 +94,7 @@ Maintainer runbook for the standalone `EraScript` repository (`C:\RiderProject\E
 - **Generic call vs comparison**: `a < b && c > d` must never be misparsed as generic call `a<b ...>`.
   Always guard generic argument parsing with `Try(...)` and explicit call/type delimiters.
 
-## Reference Blueprints (ChibiRuby-Derived)
+## Reference Blueprints & Sibling Skills
 
 Load [references/chibiruby-architecture-patterns.md](./references/chibiruby-architecture-patterns.md)
 when working on:
@@ -101,3 +103,7 @@ when working on:
 - **Zero-allocation async / coroutine scheduling** (`Await<TState>`, one-shot continuation, pooled `IValueTaskSource`)
 - **Protocol-agnostic debugger core & TCP DAP server** (`EraDebugger`, `BlockingCollection`, `hadAttachedClient`, path matching)
 - **Zero-reflection AOT serializer & pre-compilation CLI** (`Cache<T>`, atomic CLI output, embedded `ReadOnlySpan<byte>`)
+
+Also consult sibling skills when designing language/DSL changes:
+- `xmake-dsl-design` — Xmake-style declarative DSL principles for `build.ers` and `.erc`.
+- `era-game-architecture` — anti-ork-tech guardrails, lean 6-kind English-only `.erc`, and 3-mode `talent`.

@@ -17,35 +17,37 @@ description: >
 compiles three cleanly separated file roles to **zero-Lua-stdlib** Lua across 6 Lua dialects
 and 3 pluggable VM backends:
 
-- **`.ers` (`EraFileKind.Script`) — Standalone Typed Lua Superset**: Replaces legacy `.ERB`
-  system/logic scripts and works completely standalone (like TypeScript for JS) via
-  `EraRuntime.CreateStandalone()` / `HostTypeCatalog.CreateStandalone()` with zero Era globals,
-  gradual type inference, first-class erased generics, Jai features, and `build.ers`
-  metaprogramming. Native Lua syntax (`local`, `then...end`, `for ... do ... end`,
-  `repeat...until`, `obj:m()`, `..`, `#`, `--`) is **valid/legal** for migration compatibility
-  but **discouraged** (`ERA401` Info hint — always prefer idiomatic EraScript syntax). Optional
-  `StrictFileSeparation` enforces `ERA219`.
+- **`.ers` (`EraFileKind.Script`) — Standalone Typed Lua Superset (Readability-First)**: Replaces legacy `.ERB`
+  system/logic scripts and works completely standalone via `EraRuntime.CreateStandalone()` /
+  `HostTypeCatalog.CreateStandalone()` with gradual type inference, intuitive `enum`/`record`/`class`/`interface`/`T[]`/`T?`/`Map<K, V>`,
+  Jai features, and `build.ers` metaprogramming. **User-defined `<T>` generic gymnastics and low-level
+  metatable/type-reflection ops (`setmetatable`/`getmetatable`/`rawget`/`rawset`/`rawequal`/`rawlen`/`typeof`/`keyof`)
+  are forbidden (`ERA223`)** to preserve immersive game-script readability. Native Lua syntax (`local`,
+  `then...end`, `for ... do ... end`, `repeat...until`, `obj:m()`, `..`, `#`, `--`) is **valid/legal**
+  for migration compatibility but **discouraged** (`ERA401` Info hint). Optional `StrictFileSeparation` enforces `ERA219`.
 - **`.erc` (`EraFileKind.Config`) — Character & Static Config**: Replaces legacy EraBasic
-  `*.csv` files with declarative `chara`, `trait`, `item`, `flag`, `location`, `base_stat`,
-  `command`, `game`, `defaults`, `include`, `enum`, `const`, `#assert` (game-specific config
-  block kinds & optional CJK aliases can be registered externally via
-  `HostTypeCatalog.RegisterConfigKind` / `RegisterConfigKindAliases`). Domain config blocks &
-  field keys support Chinese and Japanese keywords (halfwidth ASCII punctuation required;
-  fullwidth punctuation reports lexer error `ERA002`), **always
-  compiling to canonical English kinds and field keys** (programming keywords like `defaults`,
-  `include`, `import`, `from`, `enum`, `const`, `true`, `false`, `null` stay English-only).
-  Top-level runtime functions/statements are rejected at compile time (`ERA217`).
+  `*.csv` files with a lean, object-first **6-kind English-only core** (`game`, `chara`, `talent`,
+  `item`, `location`, `flag`) plus `defaults`, `include`/`includes`, `enum`, `const`, `#assert`
+  (domain-specific kinds can be registered externally via `HostTypeCatalog.RegisterConfigKind`).
+  Supports **both brace syntax** (`chara aria { name: "艾莉娅" }`) and **Xmake-style declarative
+  scope syntax** (`chara("aria") / set_name("艾莉娅") / set_talent("bravery", 1)`). Enforces
+  halfwidth ASCII punctuation (`ERA002`), 3-mode `talent` checking (`bool` / `graded` / `enum`
+  via `ERA222`), and rejects top-level runtime logic (`ERA217`).
 - **`.erk` (`EraFileKind.Kojo`) — Modern EraBasic Text-First Kojo**: Replaces legacy
-  `PRINTFORMW`/`PRINTBUTTON`/`INPUT` boilerplate with sigil-free ALL-CAPS English keyword
-  syntax: `//` comments, `[TALK]`/`[EVENT]` + `KOJO name`, plain narration lines,
-  `speaker(expr): text` & `(expr): text`, `IF`/`ELSEIF`/`ELSE` blocks, `CHOICE` / `? ["id"] label [WHEN:/LOCK:/REASON:]`
-  choices, `DO stmt` / `DO { ... }` EraScript actions, and `RETURN` (dialogue text supports any
-  language). Compiles to canonical hook names (`Talk`/`Event`/`Command` or host-registered hooks
-  via `HostTypeCatalog.RegisterHookAttribute`), with full `ERA206`/`ERA207`/`ERA218` checking and
-  automatic `kojo.<chara_key>.*` localization extraction.
+  `PRINTFORMW`/`PRINTBUTTON`/`INPUT` boilerplate with unified **`@`-prefixed ALL-CAPS English directives**:
+  `//` comments, `@TALK(...)`/`@EVENT(...)` + `@KOJO name`, `@IMPORT`, plain narration lines,
+  `speaker(expr): text` & `(expr): text`, `@IF`/`@ELSEIF`/`@ELSE` blocks, `@CHOICE ["id"] label [WHEN:/LOCK:/REASON:]`
+  choices, `@DO stmt` / `@DO { ... }` EraScript actions, and `@RETURN` (dialogue text supports any
+  language with zero keyword collisions). Compiles to canonical hook names (`Talk`/`Event`/`Command` or
+  host-registered hooks via `HostTypeCatalog.RegisterHookAttribute`), with full `ERA206`/`ERA207`/`ERA218`
+  checking and automatic `kojo.<chara_key>.*` localization extraction.
 
-Type annotations are **always optional** (gradual inference + first-class erased generics),
-so scripts get dynamic ergonomics with static type hints and diagnostics.
+Type annotations are **always optional** (gradual inference + intuitive named types + built-in `Map<K, V>`),
+so scripts stay readable and immersive with zero generic gymnastics (`ERA223`).
+
+Available sandboxed VM backends (`IEraLuaBackend`): `LuaCSharpBackend` (pure C# Lua 5.2, async),
+**`NuLuaBackend`** (`nuskey8/NuLua` 0.2.0 — native Lua 5.4 & Luau, async), `NLuaBackend` (native C Lua 5.4),
+and `MoonSharpBackend` (pure C# Lua 5.2/5.1).
 
 ## Workflow
 
@@ -125,17 +127,13 @@ rt.SetGlobal("profile", profile.ToLuaTable());
 rt.Compiler.Catalog.RegisterGlobal("profile", rt.Compiler.Catalog.NamedTypes["PlayerProfile"]);
 ```
 
-### 2. Idiomatic `.ers` Script (Inference + Generics + Jai + Narrative)
+### 2. Idiomatic `.ers` Script (Gradual Inference + Jai + Narrative)
 
 ```ers
 enum DuelPhase { Draw, Standby, Main1, Battle, Main2, End }
-record Box<T>(value: T)
+record TurnSummary(actor: string, favor_gain: int)
 
-function map_box<T, R>(box: Box<T>, fn: (x: T) => R): Box<R> {
-    return Box(fn(box.value))
-}
-
-[Talk(priority: 250, once: true)]
+@Talk(priority: 250, once: true)
 function morning_duel(dmg: Chara, phase: DuelPhase) {
     using dmg
     defer camera_zoom(1.0)
@@ -152,8 +150,8 @@ function morning_duel(dmg: Chara, phase: DuelPhase) {
 
     // Zero-await async call to C# DuelApiModule.AskChoiceAsync
     const choice = DuelApi.ask_choice("发起决斗？")
-    const favor_box = map_box(Box(dmg), c => c.favor + 20) // inferred Box<int>
-    favor = favor_box.value
+    const summary = TurnSummary(dmg.name, 20)
+    favor = favor + summary.favor_gain
     return choice
 }
 ```
@@ -219,9 +217,11 @@ var report = await ws.BuildAsync();
 ## References
 
 Load these only when you need detailed tables or examples:
-- `references/syntax-and-generics.md` — full `.ers` syntax, gradual inference, generics/constraints,
-  Jai features (`defer`, `using`, `for`, `#assert`, `#run`, `#complete`, `#through`), and config blocks.
+- `references/syntax-and-generics.md` — full `.ers` syntax, gradual inference, Jai features
+  (`defer`, `using`, `for`, `#assert`, `#run`, `#complete`, `#through`), and `.erc` config blocks.
 - `references/csharp-interop-and-backends.md` — Roslyn generator naming/type mapping, `EraRuntime`
-  vs `EraEngine`, `LuaTarget` matrix, `UseSayHandler`, hooks/configs, and custom `IEraLuaBackend`.
-- `references/workspace-i18n-diagnostics.md` — `EraWorkspace` & `build.ers` API, 5 localization
-  formats (`LocalizationCodec`), and complete `ERA001`–`ERA303` diagnostic reference.
+  vs `EraEngine`, `LuaTarget` matrix, `NuLuaBackend`/`LuaCSharpBackend`/`NLuaBackend`/`MoonSharpBackend`.
+- `references/workspace-i18n-diagnostics.md` — `EraWorkspace` & Xmake-style `build.ers` API,
+  5 localization formats (`LocalizationCodec`), and complete `ERA001`–`ERA401` diagnostic reference.
+- Related sibling skills: `xmake-dsl-design` (Xmake-style `build.ers` & `.erc` patterns) and
+  `era-game-architecture` (modern anti-ork-tech Era game schemas & 3-mode `talent` design).

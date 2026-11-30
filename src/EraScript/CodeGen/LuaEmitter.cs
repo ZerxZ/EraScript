@@ -15,6 +15,13 @@ public sealed class LuaEmitter
 {
     private enum ScopeKind { Block, Loop, Function }
 
+    private sealed class FunctionLocalState
+    {
+        public int LocalCount;
+        public int SpillSlot;
+        public string? SpillTableVar;
+    }
+
     private readonly StringBuilder _sb = new();
     private readonly EraSourceMap _sourceMap;
     private readonly TypeCheckResult _typeInfo;
@@ -22,6 +29,9 @@ public sealed class LuaEmitter
     private readonly Stack<(ScopeKind Kind, List<EraStmt> Defers)> _deferScopes = new();
     private readonly Stack<string> _fallthroughVarStack = new();
     private readonly Stack<(string? ContinueLabel, string? Lua51BreakFlag)> _loopControlStack = new();
+    private readonly Stack<Dictionary<string, string>> _identRedirectScopes = new();
+    private readonly Stack<FunctionLocalState> _fnStateStack = new();
+    private readonly Dictionary<VarDeclStmt, (string ValVar, string InitVar)> _staticSlotMap = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<UsingStmt, string> _usingVarNames = new(ReferenceEqualityComparer.Instance);
     private readonly List<string> _exports = [];
     private readonly List<ConfigEntry> _fileDefaults = [];
@@ -33,15 +43,31 @@ public sealed class LuaEmitter
         string filePath,
         TypeCheckResult typeInfo,
         EraEmitOptions? options = null,
-        IReadOnlyList<ConfigEntry>? inheritedDefaults = null)
+        IReadOnlyList<ConfigEntry>? inheritedDefaults = null,
+        EraSourceMap? sharedSourceMap = null)
     {
-        _sourceMap = new EraSourceMap(filePath);
+        _sourceMap = sharedSourceMap ?? new EraSourceMap(filePath);
         _typeInfo = typeInfo;
         _options = options ?? EraEmitOptions.Default;
         if (inheritedDefaults is not null)
         {
             _fileDefaults.AddRange(inheritedDefaults);
         }
+    }
+
+    private LuaEmitter CreateSubEmitter()
+    {
+        var sub = new LuaEmitter(_sourceMap.FilePath, _typeInfo, _options, sharedSourceMap: _sourceMap)
+        {
+            _tempCounter = _tempCounter,
+        };
+        // 继承外层词法重定向（static let / spill 局部变量）
+        foreach (var scope in _identRedirectScopes.Reverse())
+        {
+            sub._identRedirectScopes.Push(new Dictionary<string, string>(scope, StringComparer.Ordinal));
+        }
+
+        return sub;
     }
 
     public static (string LuaCode, EraSourceMap SourceMap) Emit(
@@ -68,37 +94,79 @@ public sealed class LuaEmitter
     private void EmitFile(EraScriptFile file)
     {
         _deferScopes.Push((ScopeKind.Function, []));
+        _identRedirectScopes.Push(new Dictionary<string, string>(StringComparer.Ordinal));
+        var topState = new FunctionLocalState();
+        int topLocalCount = CountTopLevelLocals(file.Declarations);
+        if (_options.LocalSpillThreshold > 0 && topLocalCount > _options.LocalSpillThreshold)
+        {
+            topState.SpillTableVar = NextTemp("__era_locals");
+            WriteLine($"local {topState.SpillTableVar} = {{}}");
+        }
+
+        _fnStateStack.Push(topState);
         bool endedWithReturn = false;
 
-        foreach (var decl in file.Declarations)
+        try
         {
-            EmitDecl(decl);
-            endedWithReturn = decl is TopLevelStmtDecl { Statement: ReturnStmt };
-        }
-
-        if (!endedWithReturn)
-        {
-            EmitDefersInReverse(_deferScopes.Peek().Defers);
-        }
-
-        _deferScopes.Pop();
-
-        if (_exports.Count > 0)
-        {
-            WriteLine("return {");
-            _indent++;
-            foreach (var name in _exports)
+            foreach (var decl in file.Declarations)
             {
-                string luaIdent = SafeLuaIdent(name);
-                WriteLine(luaIdent == name ? $"{name} = {name}," : $"[{Quote(name)}] = {luaIdent},");
+                EmitDecl(decl);
+                endedWithReturn = decl is TopLevelStmtDecl { Statement: ReturnStmt };
             }
 
-            _indent--;
-            WriteLine("}");
+            if (!endedWithReturn)
+            {
+                EmitDefersInReverse(_deferScopes.Peek().Defers);
+            }
+
+            if (_exports.Count > 0)
+            {
+                WriteLine("return {");
+                _indent++;
+                foreach (var name in _exports)
+                {
+                    string luaExpr = ResolveIdent(name);
+                    string luaIdent = SafeLuaIdent(name);
+                    WriteLine(luaIdent == name && luaExpr == name ? $"{name} = {name}," : $"[{Quote(name)}] = {luaExpr},");
+                }
+
+                _indent--;
+                WriteLine("}");
+            }
+        }
+        finally
+        {
+            _fnStateStack.Pop();
+            _identRedirectScopes.Pop();
+            _deferScopes.Pop();
         }
     }
 
-    private static string SafeLuaIdent(string name)
+    private string SafeLuaIdent(string name)
+    {
+        string mangled = MangleLuaIdent(name);
+        if (mangled != name)
+        {
+            _sourceMap.AddIdentifierMapping(mangled, name);
+        }
+
+        return mangled;
+    }
+
+    private string ResolveIdent(string name)
+    {
+        foreach (var scope in _identRedirectScopes)
+        {
+            if (scope.TryGetValue(name, out var mapped))
+            {
+                return mapped;
+            }
+        }
+
+        return SafeLuaIdent(name);
+    }
+
+    private static string MangleLuaIdent(string name)
     {
         bool ascii = name.Length > 0 && (char.IsAsciiLetter(name[0]) || name[0] == '_');
         if (ascii)
@@ -186,21 +254,8 @@ public sealed class LuaEmitter
     private void EmitConfigDecl(ConfigDecl cfg)
     {
         var merged = new Dictionary<string, EraExpr>(StringComparer.Ordinal);
-        foreach (var d in _fileDefaults) merged[d.Key] = d.Value;
-        foreach (var e in cfg.Entries)
-        {
-            if (e.Key.StartsWith("add_", StringComparison.Ordinal))
-            {
-                string baseKey = e.Key[4..];
-                if (merged.TryGetValue(baseKey, out var existing))
-                {
-                    merged[baseKey] = new ArrayLiteralExpr([new ArrayElement(true, existing), new ArrayElement(true, e.Value)], e.Span);
-                    continue;
-                }
-            }
-
-            merged[e.Key] = e.Value;
-        }
+        foreach (var d in _fileDefaults) ApplyConfigEntry(merged, d);
+        foreach (var e in cfg.Entries) ApplyConfigEntry(merged, e);
 
         string keyExpr = cfg.Key is not null ? Quote(cfg.Key) : "nil";
         WriteLine($"__era_register_config({Quote(cfg.Kind)}, {keyExpr}, {{", cfg.Span);
@@ -212,17 +267,147 @@ public sealed class LuaEmitter
 
         foreach (var m in cfg.Methods)
         {
-            string ps = string.Join(", ", m.Parameters.Select(p => p.Name));
+            string ps = EmitParamList(m.Parameters);
             WriteLine($"[{Quote(m.Name)}] = function({ps})", m.Span);
             _indent++;
-            EmitParamDefaults(m.Parameters);
-            EmitBlockBody(m.Body);
+            EmitFunctionBodyWithLocalTracking(m.Parameters, m.Body, m.Span, emitSandboxTick: false);
             _indent--;
             WriteLine("end,");
         }
 
         _indent--;
         WriteLine("})");
+    }
+
+    private static void ApplyConfigEntry(Dictionary<string, EraExpr> merged, ConfigEntry e)
+    {
+        if (e.Key.StartsWith("add_", StringComparison.Ordinal) && e.Key.Length > 4)
+        {
+            string baseKey = e.Key[4..];
+            if (merged.TryGetValue(baseKey, out var existing))
+            {
+                if (existing is ObjectLiteralExpr || e.Value is ObjectLiteralExpr)
+                {
+                    var entries = new List<ObjectEntry>();
+                    AppendAsObjectEntries(entries, existing, e.Span);
+                    AppendAsObjectEntries(entries, e.Value, e.Span);
+                    merged[baseKey] = new ObjectLiteralExpr(DeduplicateObjectEntries(entries), e.Span);
+                }
+                else
+                {
+                    merged[baseKey] = new ArrayLiteralExpr([new ArrayElement(true, existing), new ArrayElement(true, e.Value)], e.Span);
+                }
+            }
+            else
+            {
+                merged[baseKey] = e.Value;
+            }
+
+            return;
+        }
+
+        if (e.Key.StartsWith("remove_", StringComparison.Ordinal) && e.Key.Length > 7 && e.Value is ArrayLiteralExpr removeArr)
+        {
+            string baseKey = e.Key[7..];
+            if (merged.TryGetValue(baseKey, out var existingVal))
+            {
+                var toRemove = new HashSet<string>(
+                    removeArr.Elements.Select(el => el.Expression is StringLiteralExpr sv ? sv.Value : null).Where(v => v is not null)!,
+                    StringComparer.Ordinal);
+
+                if (existingVal is ArrayLiteralExpr existingArr)
+                {
+                    var flattened = new List<ArrayElement>();
+                    FlattenArrayElements(flattened, existingArr);
+                    var kept = flattened
+                        .Where(el => !(el.Expression is StringLiteralExpr sv && toRemove.Contains(sv.Value)))
+                        .ToArray();
+                    merged[baseKey] = new ArrayLiteralExpr(kept, existingArr.Span);
+                    return;
+                }
+
+                if (existingVal is ObjectLiteralExpr existingObj)
+                {
+                    var kept = existingObj.Entries
+                        .Where(oe => !(!oe.IsSpread && oe.Key is not null && toRemove.Contains(oe.Key)))
+                        .ToArray();
+                    merged[baseKey] = new ObjectLiteralExpr(kept, existingObj.Span);
+                    return;
+                }
+            }
+
+            return;
+        }
+
+        merged[e.Key] = e.Value;
+    }
+
+    private static void FlattenArrayElements(List<ArrayElement> target, ArrayLiteralExpr arr)
+    {
+        foreach (var el in arr.Elements)
+        {
+            if (el.IsSpread && el.Expression is ArrayLiteralExpr inner)
+            {
+                FlattenArrayElements(target, inner);
+            }
+            else
+            {
+                target.Add(el);
+            }
+        }
+    }
+
+    private static void AppendAsObjectEntries(List<ObjectEntry> target, EraExpr expr, SourceSpan span)
+    {
+        if (expr is ObjectLiteralExpr obj)
+        {
+            target.AddRange(obj.Entries);
+        }
+        else if (expr is ArrayLiteralExpr arr)
+        {
+            foreach (var el in arr.Elements)
+            {
+                if (el.IsSpread)
+                {
+                    AppendAsObjectEntries(target, el.Expression, span);
+                }
+                else if (el.Expression is StringLiteralExpr sv)
+                {
+                    target.Add(new ObjectEntry(false, sv.Value, new BoolLiteralExpr(true, sv.Span), sv.Span));
+                }
+            }
+        }
+        else
+        {
+            target.Add(new ObjectEntry(true, null, expr, span));
+        }
+    }
+
+    private static IReadOnlyList<ObjectEntry> DeduplicateObjectEntries(List<ObjectEntry> entries)
+    {
+        var result = new List<ObjectEntry>(entries.Count);
+        var keyIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            if (!entry.IsSpread && entry.Key is not null)
+            {
+                if (keyIndex.TryGetValue(entry.Key, out int idx))
+                {
+                    result[idx] = entry;
+                }
+                else
+                {
+                    keyIndex[entry.Key] = result.Count;
+                    result.Add(entry);
+                }
+            }
+            else
+            {
+                result.Add(entry);
+            }
+        }
+
+        return result;
     }
 
     private void EmitEnumDecl(EnumDecl en)
@@ -421,6 +606,7 @@ public sealed class LuaEmitter
         // 实例方法与静态方法
         foreach (var method in cls.Members.OfType<ClassMethodMember>().Where(m => m.Name != "constructor"))
         {
+            EmitHoistedStaticSlots(method.Body);
             if (_options.EmitLuaAnnotations)
             {
                 FunctionType? mFnType = clsType is not null && clsType.Members.TryGetValue(method.Name, out var mm)
@@ -429,13 +615,11 @@ public sealed class LuaEmitter
                 EmitLuaFunctionHeaderAnnotations(method.Parameters, method.TypeParameters, method.ReturnType, mFnType);
             }
 
-            string mps = string.Join(", ", method.Parameters.Select(p => p.Name));
+            string mps = EmitParamList(method.Parameters);
             string sig = method.IsStatic ? $"{cls.Name}.{method.Name}({mps})" : $"{cls.Name}:{method.Name}({mps})";
             WriteLine($"function {sig}", method.Span);
             _indent++;
-            if (_options.EmitSandboxGuard) WriteLine($"__era_tick({method.Span.Line})", method.Span);
-            EmitParamDefaults(method.Parameters);
-            EmitBlockBody(method.Body, ScopeKind.Function);
+            EmitFunctionBodyWithLocalTracking(method.Parameters, method.Body, method.Span, emitSandboxTick: _options.EmitSandboxGuard);
             _indent--;
             WriteLine("end");
         }
@@ -445,6 +629,7 @@ public sealed class LuaEmitter
 
     private void EmitFunctionDecl(FunctionDecl fn)
     {
+        EmitHoistedStaticSlots(fn.Body);
         if (_options.EmitLuaAnnotations)
         {
             _typeInfo.Functions.TryGetValue(fn.Name, out var fnType);
@@ -452,12 +637,10 @@ public sealed class LuaEmitter
         }
 
         string safeFnName = SafeLuaIdent(fn.Name);
-        string ps = string.Join(", ", fn.Parameters.Select(p => SafeLuaIdent(p.Name)));
+        string ps = EmitParamList(fn.Parameters);
         WriteLine($"local function {safeFnName}({ps})", fn.Span);
         _indent++;
-        if (_options.EmitSandboxGuard) WriteLine($"__era_tick({fn.Span.Line})", fn.Span);
-        EmitParamDefaults(fn.Parameters);
-        EmitBlockBody(fn.Body, ScopeKind.Function);
+        EmitFunctionBodyWithLocalTracking(fn.Parameters, fn.Body, fn.Span, emitSandboxTick: _options.EmitSandboxGuard);
         _indent--;
         WriteLine("end");
 
@@ -539,20 +722,227 @@ public sealed class LuaEmitter
         _ => "any",
     };
 
+    private string EmitParamList(IReadOnlyList<EraParam> parameters) =>
+        string.Join(", ", parameters.Select(p => p.IsParams ? "..." : SafeLuaIdent(p.Name)));
+
     private void EmitParamDefaults(IReadOnlyList<EraParam> parameters)
     {
         foreach (var p in parameters)
         {
-            if (p.DefaultValue is not null)
+            string safeName = SafeLuaIdent(p.Name);
+            if (_identRedirectScopes.Count > 0)
             {
-                WriteLine($"if {p.Name} == nil then {p.Name} = {EmitExpr(p.DefaultValue)} end", p.Span);
+                _identRedirectScopes.Peek()[p.Name] = safeName;
+            }
+
+            if (p.IsParams)
+            {
+                WriteLine($"local {safeName} = {{ ... }}", p.Span);
+            }
+            else if (p.DefaultValue is not null)
+            {
+                WriteLine($"if {safeName} == nil then {safeName} = {EmitExpr(p.DefaultValue)} end", p.Span);
             }
         }
+    }
+
+    private void EmitHoistedStaticSlots(BlockStmt body)
+    {
+        var statics = new List<VarDeclStmt>();
+        CollectStaticDecls(body.Statements, statics);
+        foreach (var sd in statics)
+        {
+            string valVar = NextTemp($"__era_st_{SafeLuaIdent(sd.Name)}");
+            string initVar = NextTemp("__era_st_init");
+            _staticSlotMap[sd] = (valVar, initVar);
+            WriteLine($"local {valVar} = nil", sd.Span);
+            WriteLine($"local {initVar} = false", sd.Span);
+        }
+    }
+
+    private static void CollectStaticDecls(IReadOnlyList<EraStmt> stmts, List<VarDeclStmt> acc)
+    {
+        foreach (var s in stmts)
+        {
+            switch (s)
+            {
+                case VarDeclStmt { IsStatic: true } v:
+                    acc.Add(v);
+                    break;
+                case BlockStmt b:
+                    CollectStaticDecls(b.Statements, acc);
+                    break;
+                case IfStmt i:
+                    CollectStaticDecls([i.ThenBranch], acc);
+                    if (i.ElseBranch is not null) CollectStaticDecls([i.ElseBranch], acc);
+                    break;
+                case WhileStmt w:
+                    CollectStaticDecls(w.Body.Statements, acc);
+                    break;
+                case ForOfStmt f:
+                    CollectStaticDecls(f.Body.Statements, acc);
+                    break;
+                case ForRangeStmt fr:
+                    CollectStaticDecls(fr.Body.Statements, acc);
+                    break;
+                case LuaForNumericStmt lf:
+                    CollectStaticDecls(lf.Body.Statements, acc);
+                    break;
+                case LuaForInStmt lfi:
+                    CollectStaticDecls(lfi.Body.Statements, acc);
+                    break;
+                case RepeatUntilStmt ru:
+                    CollectStaticDecls(ru.Body.Statements, acc);
+                    break;
+                case SwitchStmt sw:
+                    foreach (var c in sw.Cases) CollectStaticDecls(c.Statements, acc);
+                    break;
+            }
+        }
+    }
+
+    private void EmitFunctionBodyWithLocalTracking(
+        IReadOnlyList<EraParam> parameters,
+        BlockStmt body,
+        SourceSpan span,
+        bool emitSandboxTick)
+    {
+        int paramCount = parameters.Count + (parameters.Any(p => p.IsParams) ? 1 : 0);
+        int estimatedLocals = paramCount + CountDeclaredLocals(body.Statements);
+        var fnState = new FunctionLocalState { LocalCount = paramCount };
+
+        _fnStateStack.Push(fnState);
+        _identRedirectScopes.Push(new Dictionary<string, string>(StringComparer.Ordinal));
+        try
+        {
+            if (emitSandboxTick) WriteLine($"__era_tick({span.Line})", span);
+            if (_options.LocalSpillThreshold > 0 && estimatedLocals > _options.LocalSpillThreshold)
+            {
+                fnState.SpillTableVar = NextTemp("__era_locals");
+                WriteLine($"local {fnState.SpillTableVar} = {{}}", span);
+            }
+
+            EmitParamDefaults(parameters);
+            EmitBlockBody(body, ScopeKind.Function);
+        }
+        finally
+        {
+            _identRedirectScopes.Pop();
+            _fnStateStack.Pop();
+        }
+    }
+
+    private void EmitLocalBinding(string name, string initLua, bool isConst, SourceSpan span)
+    {
+        var fnState = _fnStateStack.Count > 0 ? _fnStateStack.Peek() : null;
+        if (fnState is not null)
+        {
+            fnState.LocalCount++;
+            if (fnState.SpillTableVar is not null && fnState.LocalCount > _options.LocalSpillThreshold)
+            {
+                string key = $"_{++fnState.SpillSlot}_{SafeLuaIdent(name)}";
+                string target = $"{fnState.SpillTableVar}.{key}";
+                WriteLine($"{target} = {initLua}", span);
+                if (_identRedirectScopes.Count > 0)
+                {
+                    _identRedirectScopes.Peek()[name] = target;
+                }
+
+                return;
+            }
+        }
+
+        string safeName = SafeLuaIdent(name);
+        string constAttr = isConst && _options.Target.SupportsConstAttribute() && _options.EmitLua54ConstAttributes
+            ? " <const>"
+            : "";
+        WriteLine($"local {safeName}{constAttr} = {initLua}", span);
+        if (_identRedirectScopes.Count > 0)
+        {
+            _identRedirectScopes.Peek()[name] = safeName;
+        }
+    }
+
+    private static int CountTopLevelLocals(IReadOnlyList<EraDecl> decls)
+    {
+        int count = 0;
+        foreach (var d in decls)
+        {
+            switch (d)
+            {
+                case FunctionDecl or RecordDecl or ClassDecl or EnumDecl:
+                    count++;
+                    break;
+                case ImportDecl imp:
+                    count += 1 + imp.Names.Count;
+                    break;
+                case TopLevelStmtDecl t:
+                    count += CountDeclaredLocals([t.Statement]);
+                    break;
+            }
+        }
+
+        return count;
+    }
+
+    private static int CountDeclaredLocals(IReadOnlyList<EraStmt> stmts)
+    {
+        int count = 0;
+        foreach (var s in stmts)
+        {
+            switch (s)
+            {
+                case VarDeclStmt { IsStatic: false }:
+                    count++;
+                    break;
+                case DestructureObjectStmt dobj:
+                    count += 1 + dobj.Names.Count;
+                    break;
+                case DestructureArrayStmt darr:
+                    count += 1 + darr.Names.Count + (darr.RestName is not null ? 1 : 0);
+                    break;
+                case UsingStmt:
+                    count++;
+                    break;
+                case BlockStmt b:
+                    count += CountDeclaredLocals(b.Statements);
+                    break;
+                case IfStmt i:
+                    count += CountDeclaredLocals([i.ThenBranch]);
+                    if (i.ElseBranch is not null) count += CountDeclaredLocals([i.ElseBranch]);
+                    break;
+                case WhileStmt w:
+                    count += CountDeclaredLocals(w.Body.Statements);
+                    break;
+                case ForOfStmt f:
+                    count += 3 + CountDeclaredLocals(f.Body.Statements);
+                    break;
+                case ForRangeStmt fr:
+                    count += 4 + CountDeclaredLocals(fr.Body.Statements);
+                    break;
+                case LuaForNumericStmt lf:
+                    count += 1 + CountDeclaredLocals(lf.Body.Statements);
+                    break;
+                case LuaForInStmt lfi:
+                    count += lfi.VarNames.Count + CountDeclaredLocals(lfi.Body.Statements);
+                    break;
+                case RepeatUntilStmt ru:
+                    count += CountDeclaredLocals(ru.Body.Statements);
+                    break;
+                case SwitchStmt sw:
+                    count += 3;
+                    foreach (var c in sw.Cases) count += CountDeclaredLocals(c.Statements);
+                    break;
+            }
+        }
+
+        return count;
     }
 
     private void EmitBlockBody(BlockStmt block, ScopeKind scopeKind = ScopeKind.Block)
     {
         _deferScopes.Push((scopeKind, []));
+        _identRedirectScopes.Push(new Dictionary<string, string>(StringComparer.Ordinal));
         bool endsWithJump = false;
 
         try
@@ -570,6 +960,7 @@ public sealed class LuaEmitter
         }
         finally
         {
+            _identRedirectScopes.Pop();
             _deferScopes.Pop();
         }
     }
@@ -614,10 +1005,23 @@ public sealed class LuaEmitter
 
             case VarDeclStmt v:
             {
-                string constAttr = v.IsConst && _options.Target.SupportsConstAttribute() && _options.EmitLua54ConstAttributes
-                    ? " <const>"
-                    : "";
-                WriteLine($"local {SafeLuaIdent(v.Name)}{constAttr} = {EmitExpr(v.Initializer)}", v.Span);
+                if (v.IsStatic && _staticSlotMap.TryGetValue(v, out var slot))
+                {
+                    WriteLine($"if not {slot.InitVar} then", v.Span);
+                    _indent++;
+                    WriteLine($"{slot.ValVar} = {EmitExpr(v.Initializer)}", v.Span);
+                    WriteLine($"{slot.InitVar} = true", v.Span);
+                    _indent--;
+                    WriteLine("end");
+                    if (_identRedirectScopes.Count > 0)
+                    {
+                        _identRedirectScopes.Peek()[v.Name] = slot.ValVar;
+                    }
+
+                    break;
+                }
+
+                EmitLocalBinding(v.Name, EmitExpr(v.Initializer), v.IsConst, v.Span);
                 break;
             }
 
@@ -659,7 +1063,7 @@ public sealed class LuaEmitter
                 WriteLine($"local {tmp} = {EmitExpr(d.Initializer)}", d.Span);
                 foreach (var name in d.Names)
                 {
-                    WriteLine($"local {name} = {tmp}.{name}", d.Span);
+                    EmitLocalBinding(name, $"{tmp}.{name}", d.IsConst, d.Span);
                 }
 
                 break;
@@ -671,12 +1075,12 @@ public sealed class LuaEmitter
                 WriteLine($"local {tmp} = {EmitExpr(d.Initializer)}", d.Span);
                 for (int i = 0; i < d.Names.Count; i++)
                 {
-                    WriteLine($"local {d.Names[i]} = {tmp}[{i + 1}]", d.Span);
+                    EmitLocalBinding(d.Names[i], $"{tmp}[{i + 1}]", d.IsConst, d.Span);
                 }
 
                 if (d.RestName is not null)
                 {
-                    WriteLine($"local {d.RestName} = __era_slice({tmp}, {d.Names.Count}, nil)", d.Span);
+                    EmitLocalBinding(d.RestName, $"__era_slice({tmp}, {d.Names.Count}, nil)", d.IsConst, d.Span);
                 }
 
                 break;
@@ -698,17 +1102,19 @@ public sealed class LuaEmitter
             {
                 string startVar = NextTemp("_s");
                 string endVar = NextTemp("_e");
+                string safeVar = SafeLuaIdent(fr.VarName);
+                string safeIdx = SafeLuaIdent(fr.IndexVarName);
                 WriteLine("do", fr.Span);
                 _indent++;
                 WriteLine($"local {startVar} = {EmitExpr(fr.Start)}", fr.Span);
                 WriteLine($"local {endVar} = {(fr.Inclusive ? EmitExpr(fr.End) : $"({EmitExpr(fr.End)}) - 1")}", fr.Span);
-                WriteLine($"local {fr.IndexVarName} = 0", fr.Span);
+                WriteLine($"local {safeIdx} = 0", fr.Span);
                 string loopHeader = fr.Reverse
-                    ? $"for {fr.VarName} = {endVar}, {startVar}, -1 do"
-                    : $"for {fr.VarName} = {startVar}, {endVar}, 1 do";
+                    ? $"for {safeVar} = {endVar}, {startVar}, -1 do"
+                    : $"for {safeVar} = {startVar}, {endVar}, 1 do";
                 WriteLine(loopHeader, fr.Span);
                 _indent++;
-                EmitLoopBody(fr.Body, onStepEnd: () => WriteLine($"{fr.IndexVarName} = {fr.IndexVarName} + 1"));
+                EmitLoopBody(fr.Body, onStepEnd: () => WriteLine($"{safeIdx} = {safeIdx} + 1"));
                 _indent--;
                 WriteLine("end");
                 _indent--;
@@ -718,6 +1124,8 @@ public sealed class LuaEmitter
 
             case ForOfStmt f:
             {
+                string safeVar = SafeLuaIdent(f.VarName);
+                string safeIdx = SafeLuaIdent(f.IndexVarName);
                 if (f.Reverse)
                 {
                     string arrVar = NextTemp("_rev");
@@ -727,8 +1135,8 @@ public sealed class LuaEmitter
                     WriteLine($"local {arrVar} = {EmitExpr(f.Iterable)}", f.Span);
                     WriteLine($"for {idxVar} = __era_len({arrVar}), 1, -1 do", f.Span);
                     _indent++;
-                    WriteLine($"local {f.IndexVarName} = {idxVar} - 1", f.Span);
-                    WriteLine($"local {f.VarName} = {arrVar}[{idxVar}]", f.Span);
+                    WriteLine($"local {safeIdx} = {idxVar} - 1", f.Span);
+                    WriteLine($"local {safeVar} = {arrVar}[{idxVar}]", f.Span);
                     EmitLoopBody(f.Body);
                     _indent--;
                     WriteLine("end");
@@ -738,9 +1146,9 @@ public sealed class LuaEmitter
                 else
                 {
                     string idxVar = NextTemp("_i");
-                    WriteLine($"for {idxVar}, {f.VarName} in __era_iter({EmitExpr(f.Iterable)}) do", f.Span);
+                    WriteLine($"for {idxVar}, {safeVar} in __era_iter({EmitExpr(f.Iterable)}) do", f.Span);
                     _indent++;
-                    WriteLine($"local {f.IndexVarName} = {idxVar} - 1", f.Span);
+                    WriteLine($"local {safeIdx} = {idxVar} - 1", f.Span);
                     EmitLoopBody(f.Body);
                     _indent--;
                     WriteLine("end");
@@ -867,32 +1275,52 @@ public sealed class LuaEmitter
                 break;
 
             case ExprStmt es:
-                WriteLine(EmitExpr(es.Expression), es.Span);
+                if (es.Expression is CallExpr or PipeExpr or NewExpr)
+                {
+                    WriteLine(EmitExpr(es.Expression), es.Span);
+                }
+                else
+                {
+                    WriteLine($"local _ = {EmitExpr(es.Expression)}", es.Span);
+                }
+
                 break;
         }
     }
 
     private void EmitIfStmt(IfStmt ifStmt, bool isElseIf)
     {
-        string kw = isElseIf ? "elseif" : "if";
-        WriteLine($"{kw} {EmitExpr(ifStmt.Condition)} then", ifStmt.Span);
-        _indent++;
-        if (ifStmt.ThenBranch is BlockStmt tb) EmitBlockBody(tb);
-        else EmitStmt(ifStmt.ThenBranch);
-        _indent--;
+        IfStmt? cur = ifStmt;
+        bool emitElseIf = isElseIf;
+        EraStmt? trailingElse = null;
 
-        if (ifStmt.ElseBranch is IfStmt nextIf)
+        while (cur is not null)
         {
-            EmitIfStmt(nextIf, isElseIf: true);
-            return;
+            string kw = emitElseIf ? "elseif" : "if";
+            WriteLine($"{kw} {EmitExpr(cur.Condition)} then", cur.Span);
+            _indent++;
+            if (cur.ThenBranch is BlockStmt tb) EmitBlockBody(tb);
+            else EmitStmt(cur.ThenBranch);
+            _indent--;
+
+            if (cur.ElseBranch is IfStmt nextIf)
+            {
+                cur = nextIf;
+                emitElseIf = true;
+            }
+            else
+            {
+                trailingElse = cur.ElseBranch;
+                break;
+            }
         }
 
-        if (ifStmt.ElseBranch is not null)
+        if (trailingElse is not null)
         {
             WriteLine("else");
             _indent++;
-            if (ifStmt.ElseBranch is BlockStmt eb) EmitBlockBody(eb);
-            else EmitStmt(ifStmt.ElseBranch);
+            if (trailingElse is BlockStmt eb) EmitBlockBody(eb);
+            else EmitStmt(trailingElse);
             _indent--;
         }
 
@@ -914,7 +1342,15 @@ public sealed class LuaEmitter
                 break;
             default:
             {
-                if (_options.Target.SupportsCompoundAssign() && assign.Operator is "+=" or "-=" or "*=" or "/=")
+                bool isStrConcat = assign.Operator == "+=" &&
+                    (_typeInfo.ExprTypes.GetValueOrDefault(assign.Target, EraType.Any).UnwrapNullable() == EraType.String ||
+                     _typeInfo.ExprTypes.GetValueOrDefault(assign.Value, EraType.Any).UnwrapNullable() == EraType.String);
+
+                if (isStrConcat)
+                {
+                    WriteLine($"{lhs} = __era_str({lhs}) .. __era_str({rhs})", assign.Span);
+                }
+                else if (_options.Target.SupportsCompoundAssign() && assign.Operator is "+=" or "-=" or "*=" or "/=")
                 {
                     WriteLine($"{lhs} {assign.Operator} {rhs}", assign.Span);
                 }
@@ -937,12 +1373,24 @@ public sealed class LuaEmitter
         }
 
         bool hasContinue = ContainsContinue(body.Statements);
+        bool endsWithReturn = body.Statements.Count > 0 && body.Statements[^1] is ReturnStmt;
         if (!hasContinue || _options.Target.SupportsNativeContinue())
         {
             _loopControlStack.Push((null, null));
             try
             {
-                EmitBlockBody(body, ScopeKind.Loop);
+                if (endsWithReturn && onStepEnd is not null)
+                {
+                    WriteLine("do");
+                    _indent++;
+                    EmitBlockBody(body, ScopeKind.Loop);
+                    _indent--;
+                    WriteLine("end");
+                }
+                else
+                {
+                    EmitBlockBody(body, ScopeKind.Loop);
+                }
             }
             finally
             {
@@ -959,7 +1407,12 @@ public sealed class LuaEmitter
             _loopControlStack.Push((contLabel, null));
             try
             {
+                // 始终使用 do ... end 包裹循环体，确保 goto ::cont:: 绝不跨入循环体内 local 作用域，且兼容末尾 return
+                WriteLine("do");
+                _indent++;
                 EmitBlockBody(body, ScopeKind.Loop);
+                _indent--;
+                WriteLine("end");
             }
             finally
             {
@@ -1015,7 +1468,7 @@ public sealed class LuaEmitter
         ThisExpr => "self",
         IdentExpr id => _typeInfo.UsingBindings.TryGetValue(id, out var ub) && _usingVarNames.TryGetValue(ub.Source, out var uVar)
             ? $"{uVar}.{SafeLuaIdent(id.Name)}"
-            : SafeLuaIdent(id.Name),
+            : ResolveIdent(id.Name),
         ComptimeRunExpr run => _typeInfo.ComptimeValues.TryGetValue(run, out var cv)
             ? EmitComptimeValue(cv)
             : EmitExpr(run.Expression),
@@ -1194,7 +1647,7 @@ public sealed class LuaEmitter
                 return $"return {EmitExpr(es.Expression)}";
             }
 
-            var sub = new LuaEmitter(_sourceMap.FilePath, _typeInfo, _options);
+            var sub = CreateSubEmitter();
             for (int i = 0; i < blk.Statements.Count; i++)
             {
                 if (i == blk.Statements.Count - 1 && blk.Statements[i] is ExprStmt last)
@@ -1207,14 +1660,22 @@ public sealed class LuaEmitter
                 }
             }
 
+            _tempCounter = sub._tempCounter;
             return sub._sb.ToString().Trim();
         }
 
         return $"(function() if {EmitExpr(ie.Condition)} then {EmitBranch(ie.ThenBranch)} else {EmitBranch(ie.ElseBranch)} end end)()";
     }
 
+    private const int SwitchDispatchTableThreshold = 4;
+
     private string EmitSwitchExpr(SwitchExpr sw)
     {
+        if (TryEmitSwitchExprDispatchTable(sw, out string tableCode))
+        {
+            return tableCode;
+        }
+
         string subVar = NextTemp("_sw");
         var sb = new StringBuilder($"(function() local {subVar} = {EmitExpr(sw.Subject)}; ");
         for (int i = 0; i < sw.Arms.Count; i++)
@@ -1242,6 +1703,249 @@ public sealed class LuaEmitter
         return sb.ToString();
     }
 
+    private bool TryEmitSwitchExprDispatchTable(SwitchExpr sw, out string luaCode)
+    {
+        luaCode = "";
+        if (sw.Arms.Count < 2) return false;
+
+        SwitchArm? wildcard = null;
+        var entries = new List<(List<string> Keys, EraExpr Result)>();
+        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+        int totalKeys = 0;
+        bool allPureNonNullLiterals = true;
+
+        for (int i = 0; i < sw.Arms.Count; i++)
+        {
+            var arm = sw.Arms[i];
+            if (arm.Guard is not null) return false;
+            if (arm.Pattern is WildcardPattern)
+            {
+                if (i != sw.Arms.Count - 1) return false;
+                wildcard = arm;
+                continue;
+            }
+
+            var keys = new List<string>();
+            if (!TryCollectConstantDispatchKeys(arm.Pattern, keys) || keys.Count == 0) return false;
+            foreach (string k in keys)
+            {
+                if (!seenKeys.Add(k)) return false;
+            }
+
+            totalKeys += keys.Count;
+            if (!IsPureNonNullLiteral(arm.Result)) allPureNonNullLiterals = false;
+            entries.Add((keys, arm.Result));
+        }
+
+        if (totalKeys < SwitchDispatchTableThreshold) return false;
+
+        string subVar = NextTemp("_sw");
+        string dtVar = NextTemp("_dt");
+        string fallback = wildcard is not null ? EmitExpr(wildcard.Result) : "nil";
+
+        if (allPureNonNullLiterals)
+        {
+            var pairs = new List<string>(totalKeys);
+            foreach (var (keys, res) in entries)
+            {
+                string valLua = EmitExpr(res);
+                foreach (string k in keys) pairs.Add($"[{k}] = {valLua}");
+            }
+
+            string hitVar = NextTemp("_hit");
+            luaCode = $"(function() local {subVar} = {EmitExpr(sw.Subject)}; if {subVar} ~= nil then local {dtVar} = {{ {string.Join(", ", pairs)} }}; local {hitVar} = {dtVar}[{subVar}]; if {hitVar} ~= nil then return {hitVar} end end; return {fallback} end)()";
+            return true;
+        }
+
+        var sb = new StringBuilder($"(function() local {subVar} = {EmitExpr(sw.Subject)}; if {subVar} ~= nil then ");
+        var tableEntries = new List<string>(totalKeys);
+        foreach (var (keys, res) in entries)
+        {
+            string valLua = EmitExpr(res);
+            if (keys.Count == 1)
+            {
+                tableEntries.Add($"[{keys[0]}] = function() return {valLua} end");
+            }
+            else
+            {
+                string armFn = NextTemp("_arm");
+                sb.Append($"local {armFn} = function() return {valLua} end; ");
+                foreach (string k in keys) tableEntries.Add($"[{k}] = {armFn}");
+            }
+        }
+
+        string fnVar = NextTemp("_fn");
+        sb.Append($"local {dtVar} = {{ {string.Join(", ", tableEntries)} }}; ");
+        sb.Append($"local {fnVar} = {dtVar}[{subVar}]; if {fnVar} ~= nil then return {fnVar}() end end; return {fallback} end)()");
+        luaCode = sb.ToString();
+        return true;
+    }
+
+    private bool TryEmitSwitchStmtDispatchTable(SwitchStmt swStmt, string subVar)
+    {
+        if (swStmt.Cases.Count < 2) return false;
+
+        SwitchCaseBranch? wildcard = null;
+        var entries = new List<(List<string> Keys, SwitchCaseBranch Branch)>();
+        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+        int totalKeys = 0;
+
+        for (int i = 0; i < swStmt.Cases.Count; i++)
+        {
+            var c = swStmt.Cases[i];
+            if (c.Guard is not null) return false;
+            if (c.Pattern is WildcardPattern)
+            {
+                if (i != swStmt.Cases.Count - 1) return false;
+                wildcard = c;
+                continue;
+            }
+
+            if (ContainsControlFlowEscape(c.Statements)) return false;
+
+            var keys = new List<string>();
+            if (!TryCollectConstantDispatchKeys(c.Pattern, keys) || keys.Count == 0) return false;
+            foreach (string k in keys)
+            {
+                if (!seenKeys.Add(k)) return false;
+            }
+
+            totalKeys += keys.Count;
+            entries.Add((keys, c));
+        }
+
+        if (totalKeys < SwitchDispatchTableThreshold) return false;
+
+        string dtVar = NextTemp("_dt");
+        var sharedFns = new List<(List<string> Keys, string FnName)>();
+        foreach (var (keys, branch) in entries)
+        {
+            if (keys.Count > 1)
+            {
+                string fnName = NextTemp("_case");
+                WriteLine($"local function {fnName}()", branch.Span);
+                _indent++;
+                EmitBlockBody(new BlockStmt(branch.Statements, branch.Span), ScopeKind.Function);
+                _indent--;
+                WriteLine("end");
+                sharedFns.Add((keys, fnName));
+            }
+        }
+
+        WriteLine($"local {dtVar} = {{", swStmt.Span);
+        _indent++;
+        int sharedIdx = 0;
+        foreach (var (keys, branch) in entries)
+        {
+            if (keys.Count > 1)
+            {
+                var (_, fnName) = sharedFns[sharedIdx++];
+                foreach (string k in keys) WriteLine($"[{k}] = {fnName},", branch.Span);
+            }
+            else
+            {
+                WriteLine($"[{keys[0]}] = function()", branch.Span);
+                _indent++;
+                EmitBlockBody(new BlockStmt(branch.Statements, branch.Span), ScopeKind.Function);
+                _indent--;
+                WriteLine("end,");
+            }
+        }
+
+        _indent--;
+        WriteLine("}");
+
+        string hitFn = NextTemp("_fn");
+        WriteLine($"local {hitFn} = {subVar} ~= nil and {dtVar}[{subVar}] or nil", swStmt.Span);
+        WriteLine($"if {hitFn} ~= nil then", swStmt.Span);
+        _indent++;
+        WriteLine($"{hitFn}()", swStmt.Span);
+        _indent--;
+        if (wildcard is not null)
+        {
+            WriteLine("else", wildcard.Span);
+            _indent++;
+            EmitBlockBody(new BlockStmt(wildcard.Statements, wildcard.Span), ScopeKind.Block);
+            _indent--;
+        }
+
+        WriteLine("end");
+        return true;
+    }
+
+    private bool TryCollectConstantDispatchKeys(EraPattern pattern, List<string> luaKeys)
+    {
+        switch (pattern)
+        {
+            case ConstantPattern c:
+                switch (c.Value)
+                {
+                    case IntLiteralExpr iv:
+                        luaKeys.Add(iv.Value.ToString(CultureInfo.InvariantCulture));
+                        return true;
+                    case FloatLiteralExpr fv when !double.IsNaN(fv.Value) && !double.IsInfinity(fv.Value):
+                        luaKeys.Add(fv.Value.ToString("G", CultureInfo.InvariantCulture));
+                        return true;
+                    case StringLiteralExpr sv:
+                        luaKeys.Add(Quote(sv.Value));
+                        return true;
+                    case BoolLiteralExpr bv:
+                        luaKeys.Add(bv.Value ? "true" : "false");
+                        return true;
+                    default:
+                        return false;
+                }
+            case EnumPattern ep:
+                luaKeys.Add($"{SafeLuaIdent(ep.EnumName)}.{ep.MemberName}");
+                return true;
+            case OrPattern op:
+                foreach (var sub in op.Patterns)
+                {
+                    if (!TryCollectConstantDispatchKeys(sub, luaKeys)) return false;
+                }
+
+                return op.Patterns.Count > 0;
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsPureNonNullLiteral(EraExpr expr) => expr is
+        IntLiteralExpr or FloatLiteralExpr or StringLiteralExpr or BoolLiteralExpr;
+
+    private static bool ContainsControlFlowEscape(IReadOnlyList<EraStmt> stmts)
+    {
+        foreach (var s in stmts)
+        {
+            switch (s)
+            {
+                case ReturnStmt or BreakStmt or ContinueStmt or DeferStmt or ThroughStmt:
+                    return true;
+                case BlockStmt b when ContainsControlFlowEscape(b.Statements):
+                    return true;
+                case IfStmt i when ContainsControlFlowEscape([i.ThenBranch]) ||
+                                   (i.ElseBranch is not null && ContainsControlFlowEscape([i.ElseBranch])):
+                    return true;
+                case WhileStmt w when ContainsControlFlowEscape(w.Body.Statements):
+                    return true;
+                case ForOfStmt f when ContainsControlFlowEscape(f.Body.Statements):
+                    return true;
+                case ForRangeStmt fr when ContainsControlFlowEscape(fr.Body.Statements):
+                    return true;
+                case LuaForNumericStmt lf when ContainsControlFlowEscape(lf.Body.Statements):
+                    return true;
+                case LuaForInStmt lfi when ContainsControlFlowEscape(lfi.Body.Statements):
+                    return true;
+                case RepeatUntilStmt ru when ContainsControlFlowEscape(ru.Body.Statements):
+                    return true;
+                case SwitchStmt sw when sw.Cases.Any(c => ContainsControlFlowEscape(c.Statements)):
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
     private void EmitSwitchStmt(SwitchStmt swStmt)
     {
         if (swStmt.Cases.Count == 0) return;
@@ -1252,6 +1956,13 @@ public sealed class LuaEmitter
         WriteLine("do", swStmt.Span);
         _indent++;
         WriteLine($"local {subVar} = {EmitExpr(swStmt.Subject)}", swStmt.Span);
+
+        if (!hasThrough && TryEmitSwitchStmtDispatchTable(swStmt, subVar))
+        {
+            _indent--;
+            WriteLine("end");
+            return;
+        }
 
         if (!hasThrough)
         {
@@ -1365,9 +2076,13 @@ public sealed class LuaEmitter
                            (_typeInfo.ExprTypes.TryGetValue(idx.Index, out var kt) && kt == EraType.String) ||
                            (_typeInfo.ExprTypes.TryGetValue(idx.Target, out var tt) && tt.UnwrapNullable() is MapType or ObjectShapeType);
 
+        string targetLua = idx.Target is IdentExpr or MemberExpr or IndexExpr or CallExpr
+            ? EmitExpr(idx.Target)
+            : $"({EmitExpr(idx.Target)})";
+
         return isDirectKey
-            ? $"({EmitExpr(idx.Target)})[{EmitExpr(idx.Index)}]"
-            : $"({EmitExpr(idx.Target)})[({EmitExpr(idx.Index)}) + 1]";
+            ? $"{targetLua}[{EmitExpr(idx.Index)}]"
+            : $"{targetLua}[({EmitExpr(idx.Index)}) + 1]";
     }
 
     private string EmitWithCopy(WithCopyExpr wc) =>
@@ -1382,8 +2097,11 @@ public sealed class LuaEmitter
 
         var targetType = _typeInfo.ExprTypes.GetValueOrDefault(mem.Target, EraType.Any).UnwrapNullable();
 
-        // 数组/字符串 .length
-        if (mem.MemberName == "length")
+        // 数组/字符串 .length（若 ClassType / HostObjectType 自身显式声明了 length 成员如 StringBuilder.length，则走正常成员读取）
+        bool hasExplicitLength =
+            (targetType is ClassType clsLen && clsLen.Members.ContainsKey("length")) ||
+            (targetType is HostObjectType hostLen && hostLen.Members.ContainsKey("length"));
+        if (mem.MemberName == "length" && !hasExplicitLength)
         {
             if (targetType == EraType.String) return $"Str.len({EmitExpr(mem.Target)})";
             if (targetType is ArrayType) return $"(#({EmitExpr(mem.Target)}))";
@@ -1408,7 +2126,10 @@ public sealed class LuaEmitter
             }
         }
 
-        return $"{EmitExpr(mem.Target)}.{mem.MemberName}";
+        string luaMember = SafeLuaIdent(mem.MemberName);
+        return luaMember == mem.MemberName
+            ? $"{EmitExpr(mem.Target)}.{mem.MemberName}"
+            : $"{EmitExpr(mem.Target)}[{Quote(mem.MemberName)}]";
     }
 
     private string EmitCall(CallExpr call)
@@ -1430,10 +2151,11 @@ public sealed class LuaEmitter
                 return $"__era_{mem.MemberName}({EmitExpr(mem.Target)}{extra})";
             }
 
-            // Class / Interface / 带约束泛型参数实例方法：直接发射零闭包分配的 Lua 元表方法调用 obj:method(...)
+            // Class / Interface / Result / 带约束泛型参数实例方法：直接发射零闭包分配的 Lua 元表方法调用 obj:method(...)
             var effectiveRecv = recvType is TypeParamType { Constraint: not null } tpRecv ? tpRecv.Constraint : recvType;
             if ((effectiveRecv is ClassType cls && cls.Members.TryGetValue(mem.MemberName, out var info) && info.IsMethod && !info.IsStatic) ||
-                (effectiveRecv is InterfaceType iface && iface.Methods.ContainsKey(mem.MemberName)))
+                (effectiveRecv is InterfaceType iface && iface.Methods.ContainsKey(mem.MemberName)) ||
+                (effectiveRecv is ResultType && mem.MemberName is "unwrap" or "unwrap_or" or "map" or "map_err" or "and_then"))
             {
                 return $"{EmitExpr(mem.Target)}:{mem.MemberName}({EmitCallArgs(call.Arguments)})";
             }
@@ -1483,15 +2205,34 @@ public sealed class LuaEmitter
 
     private string EmitArrow(ArrowFnExpr arrow)
     {
-        string ps = string.Join(", ", arrow.Parameters.Select(p => p.Name));
-        if (arrow.ExpressionBody is not null)
+        string ps = EmitParamList(arrow.Parameters);
+        bool hasDefaultsOrRest = arrow.Parameters.Any(p => p.DefaultValue is not null || p.IsParams);
+        if (arrow.ExpressionBody is not null && !hasDefaultsOrRest)
         {
-            return $"function({ps}) return {EmitExpr(arrow.ExpressionBody)} end";
+            _identRedirectScopes.Push(new Dictionary<string, string>(StringComparer.Ordinal));
+            try
+            {
+                foreach (var p in arrow.Parameters) _identRedirectScopes.Peek()[p.Name] = SafeLuaIdent(p.Name);
+                return $"function({ps}) return {EmitExpr(arrow.ExpressionBody)} end";
+            }
+            finally
+            {
+                _identRedirectScopes.Pop();
+            }
         }
 
-        var sub = new LuaEmitter(_sourceMap.FilePath, _typeInfo, _options);
-        if (_options.EmitSandboxGuard) sub.WriteLine($"__era_tick({arrow.Span.Line})", arrow.Span);
-        sub.EmitBlockBody(arrow.BlockBody!, ScopeKind.Function);
+        var sub = CreateSubEmitter();
+        if (arrow.ExpressionBody is not null)
+        {
+            var body = new BlockStmt([new ReturnStmt(arrow.ExpressionBody, arrow.ExpressionBody.Span)], arrow.Span);
+            sub.EmitFunctionBodyWithLocalTracking(arrow.Parameters, body, arrow.Span, emitSandboxTick: _options.EmitSandboxGuard);
+        }
+        else
+        {
+            sub.EmitFunctionBodyWithLocalTracking(arrow.Parameters, arrow.BlockBody!, arrow.Span, emitSandboxTick: _options.EmitSandboxGuard);
+        }
+
+        _tempCounter = sub._tempCounter;
         return $"function({ps})\n{sub._sb}end";
     }
 

@@ -2,7 +2,7 @@
 // 咖啡馆营业逻辑：跨文件 import、Jai 特性（#assert / #run / defer / using / for / switch #complete）、
 // 零 await 异步调用 C# [EraModule] 与双向写回 [EraHostType]
 
-import { ShiftPhase, DrinkOrder, OrderTracker, map_order, bonus_for_tier } from "./models.ers"
+import { ShiftPhase, DrinkOrder, OrderTracker, rename_order, bonus_for_tier } from "./models.ers"
 
 export const DAILY_TARGET = 3
 #assert(DAILY_TARGET == 3, "每日营业目标杯数必须为 3")
@@ -57,8 +57,8 @@ export function run_shift_service(barista: Chara, phase: ShiftPhase) {
     }
 
     const tier = score_to_tier(best_score)
-    const base_order = DrinkOrder(barista, tracker.revenue, tier)
-    const named_order = map_order(base_order, c => c.call_name)
+    const base_order = DrinkOrder("pending", tracker.revenue, tier)
+    const named_order = rename_order(base_order, barista.call_name)
     const final_order = named_order with { price: named_order.price + TARGET_BONUS_COINS }
     const perks = bonus_for_tier(tier)
 

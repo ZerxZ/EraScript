@@ -1,0 +1,52 @@
+{
+  "Kojo Section": {
+    "prefix": "@KOJO",
+    "body": [
+      "@TALK(PRIORITY: ${1:200}, ONCE: ${2:false})",
+      "@KOJO ${3:section_name}",
+      "    ${4:aria}(${5:smile}): ${6:台词内容}",
+      "    $0",
+      "    @RETURN true"
+    ],
+    "description": "创建带 @TALK 特性的口上段落"
+  },
+  "Kojo Choice": {
+    "prefix": "@CHOICE",
+    "body": [
+      "@CHOICE \"${1:opt_id}\" ${2:选项文本}",
+      "    ${3:aria}(${4:smile}): ${5:回应台词}",
+      "    @DO ${3:aria}.favor += ${6:5}",
+      "$0"
+    ],
+    "description": "创建玩家交互选项分支"
+  },
+  "Kojo Choice With Lock": {
+    "prefix": "@CHOICELOCK",
+    "body": [
+      "@CHOICE \"${1:opt_id}\" ${2:选项文本} [LOCK: ${3:aria.favor < 30}, REASON: \"${4:需要好感 >= 30}\"]",
+      "    ${5:aria}(${6:excited}): ${7:回应台词}",
+      "$0"
+    ],
+    "description": "创建带锁定条件与提示的交互选项"
+  },
+  "Kojo If Else": {
+    "prefix": "@IF",
+    "body": [
+      "@IF ${1:aria.favor >= 50}",
+      "    (${2:happy}): ${3:高好感台词}",
+      "@ELSE",
+      "    (${4:normal}): ${5:普通台词}",
+      "$0"
+    ],
+    "description": "创建口上条件分支"
+  },
+  "Kojo Multiline Do": {
+    "prefix": "@DOBLOCK",
+    "body": [
+      "@DO {",
+      "    $0",
+      "}"
+    ],
+    "description": "创建多行嵌入 EraScript 代码块"
+  }
+}

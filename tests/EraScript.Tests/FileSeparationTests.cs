@@ -25,10 +25,10 @@ public sealed class FileSeparationTests
             const BASE_HP = 1200
 
             defaults {
-                traits: ["female", "maid"]
+                talents: ["female", "maid"]
             }
 
-            trait "starlight_bond" {
+            talent "starlight_bond" {
                 name: "星光羁绊"
             }
 
@@ -49,7 +49,7 @@ public sealed class FileSeparationTests
                 name: "黑魔导女孩"
             }
 
-            [Talk(priority: 100)]
+            @Talk(priority: 100)
             function bad_kojo_in_erc(dmg: Chara) {
                 dmg.smile("不应该写在 .erc 里")
             }
@@ -67,7 +67,7 @@ public sealed class FileSeparationTests
         var compiler = new EraCompiler();
 
         string validErk = """
-            [Talk(priority: 250, once: true)]
+            @Talk(priority: 250, once: true)
             function first_meet() {
                 self.smile("早安，{player}！")
                 dark_magician_girl.excited("一起决斗吧！")
@@ -90,7 +90,7 @@ public sealed class FileSeparationTests
                 name: "不应该在 .erk 里声明角色"
             }
 
-            [Talk(priority: 100)]
+            @Talk(priority: 100)
             function greet(dmg: Chara) {
                 dmg.smile("Hi")
             }
@@ -110,7 +110,7 @@ public sealed class FileSeparationTests
         string mixedScript = """
             chara "dmg" { name: "黑魔导女孩" }
 
-            [Talk(priority: 100)]
+            @Talk(priority: 100)
             function talk_hook(dmg: Chara) {
                 dmg.smile("你好")
             }
@@ -140,9 +140,9 @@ public sealed class FileSeparationTests
 
         try
         {
-            // .erc 声明自定义 trait 与 chara（注意：故意先加 kojo 再加 config，验证工作台自动排序！）
+            // .erc 声明自定义 talent 与 chara（注意：故意先加 kojo 再加 config，验证工作台自动排序！）
             await File.WriteAllTextAsync(Path.Combine(cfgDir, "dmg.erc"), """
-                trait "starlight_bond" {
+                talent "starlight_bond" {
                     name: "星光羁绊"
                 }
 
@@ -161,9 +161,9 @@ public sealed class FileSeparationTests
 
             // .erk 直接使用 .erc 中声明的新素質 starlight_bond 与角色 dmg！
             await File.WriteAllTextAsync(Path.Combine(kojoDir, "daily.erk"), """
-                [Talk(priority: 200)]
+                @Talk(priority: 200)
                 function morning() {
-                    if (dmg.traits.starlight_bond) {
+                    if (dmg.talents.starlight_bond) {
                         self.smile("星光羁绊发动啦，{player}！")
                     }
                 }
@@ -216,7 +216,7 @@ public sealed class FileSeparationTests
         string buildScript = """
             const ws = Workspace.create("three_layer")
             Workspace.set_strict_roles(ws, true)
-            Workspace.add_build_string(ws, "kojo/dmg/talk.erk", "[Talk(priority: 100)] function hi() { self.smile(\"早安！\") }")
+            Workspace.add_build_string(ws, "kojo/dmg/talk.erk", "@Talk(priority: 100) function hi() { self.smile(\"早安！\") }")
             Workspace.add_build_string(ws, "lib/math_util.ers", "export function dbl(x: int): int { return x * 2 }")
             Workspace.add_build_string(ws, "characters/dmg.erc", "chara \"dmg\" { name: \"黑魔导女孩\" }")
 
@@ -268,7 +268,7 @@ public sealed class FileSeparationTests
             """;
 
         const string erk = """
-            [Talk(priority: 250)]
+            @Talk(priority: 250)
             function greet(dmg: Chara): bool {
                 dmg.smile("欢迎回来！")
                 return true

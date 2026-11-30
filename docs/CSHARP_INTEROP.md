@@ -68,7 +68,7 @@ rt.Compiler.Catalog.RegisterGlobal("profile", rt.Compiler.Catalog.NamedTypes["Pl
 
 ## 2. 脚本编写与回调（`.ers` ↔ C#）
 
-脚本中可以直接调用上述 C# 模块、宿主对象、定义 `record`、`chara` 配置、导出 `function` 给 C# 主动调用，或挂上 `[Talk]` / `[Duel]` 特性钩子：
+脚本中可以直接调用上述 C# 模块、宿主对象、定义 `record`、`chara` 数据、导出 `function` 给 C# 主动调用，或挂上 `@Talk` / `@Duel` 特性钩子：
 
 ```ers
 record BattleSummary(total_dp: int, rank: string, choice: string)
@@ -79,7 +79,7 @@ chara "dmg" {
     favor: 120
 }
 
-[Talk(priority: 200)]
+@Talk(priority: 200)
 function on_morning_talk(dmg: Chara): bool {
     using dmg
     smile("早安，{name}！要来决斗吗？")
@@ -123,7 +123,7 @@ double totalDp = summary["total_dp"].Read<double>(); // 1160
 string rank = summary["rank"].Read<string>();        // "S"
 string choice = summary["choice"].Read<string>();    // "accept"
 
-// 4) C# 按优先级触发 .ers 中注册的 [Talk] 钩子
+// 4) C# 按优先级触发 .ers 中注册的 @Talk 钩子
 int fired = await rt.Hooks.InvokeAsync(rt.State, "Talk", [dmgTable], stopOnHandled: true);
 
 // 5) C# 读取 .ers 声明的 chara 配置块

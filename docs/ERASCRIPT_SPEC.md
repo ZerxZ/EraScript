@@ -11,14 +11,14 @@
 ## 1. 设计目标与工程红线
 
 ### 1.1 五大核心目标
-1. **零妥协的现代 C#/JS/TS + Jai 手感**：花括号 `{ }`、`.` 点号调用、`let`/`const`/`function`、C# 特性 `[Attribute]`、`enum`/`#complete`/`#through`、`defer`/`using`、增强 `for`、`+=`、`?.`、`??`，彻底消灭缩进报错与样板噪音。
+1. **零妥协的现代 C#/JS/TS + Jai 手感**：花括号 `{ }`、`.` 点号调用、`let`/`const`/`function`、`@Attribute` 装饰器特性、`enum`/`#complete`/`#through`、`defer`/`using`、增强 `for`、`+=`、`?.`、`??`，彻底消灭缩进报错与样板噪音。
 2. **实用类型推导与静态校验**：95% 场景无需手写类型标注，编译器自动推导类型；结合 Roslyn 源生成的 `HostTypeCatalog`，编译期直接抓出拼错的属性名、角色表情名、素質名、枚举遗漏与空引用风险。
 3. **零 `await` 线性演出 + 可插拔多 Lua VM**：默认搭载纯 C# `LuaCSharp` 裸机（原生 `async ValueTask` 挂起），同时通过 `IEraLuaBackend` 原生兼容 `NLua (C Lua 5.4)`、`MoonSharp` 等多种运行时，且全部强制零 Lua 内置标准库沙箱。
 4. **AST 原生驱动多格式本地化**：直接从 AST 精准提取台词、选项与配置文本为 ParaTranz JSON / GNU Gettext `.po` / `.csv` / `.tsv` / Godot CSV，并自动校验 `{placeholder}` 与 `[tag]` 完整性。
 5. **纯 C# 14 实现，单点真源**：借助 `Pidgin` 解析组合子与 `EraScript.Generators` Roslyn 增量源生成器，零外部 Node.js / C++ 编译器依赖，毫秒级增量编译与热重载。
 
 ### 1.2 编译器边界红线（防演变成造半年通用语言的坑）
-- **纳入语言核心**：基础标量/集合/可空类型、双向局部类型推导、`function` 与短箭头、C# 风格 `[Attribute]` 声明特性、**轻量无深继承 `class`（主构造函数、`public`/`private`/`readonly`、`static`、`get`/`set`）+ 不可变 `record` + 纯编译期 `interface`**、控制流、声明式配置块（`chara`/`trait`/`item` 等）、演出直呼与句内标签。
+- **纳入语言核心**：基础标量/集合/可空类型、双向局部类型推导、`function` 与短箭头、装饰器风格 `@Attribute` 声明特性、**轻量无深继承 `class`（主构造函数、`public`/`private`/`readonly`、`static`、`get`/`set`）+ 不可变 `record` + 纯编译期 `interface`**、控制流、声明式数据块（`chara`/`trait`/`item` 等）、演出直呼与句内标签。
 - **严禁塞入语言核心**：多层 `extends` 类继承链（`virtual`/`override`/`abstract`/`protected`/`super`）、复杂用户泛型体操、宏与元编程、运算符重载、底层 IO/线程原语；**不向脚本暴露 Lua 内置标准库**（`os`/`io`/`string`/`table`/`math`/`debug`/`package` 等），所有标准库与重度算法统一由 C# (.NET 10) 按 Opt-In 导出，保持零 Lua 怪癖与绝对沙箱安全。
 
 ---
@@ -71,7 +71,7 @@ chara dragonmaid_parlor {
 其他 Era 配置（`game` / `base_stat` / `trait` / `flag` / `item` / `location` / `command`，以及下游宿主通过 `HostTypeCatalog.RegisterConfigKind(...)` 外部注册的自定义配置块）采用完全一致的花括号配置块：
 
 ```ts
-// content/config/schemas/traits.erc
+// content/data/schemas/traits.erc
 defaults { category: "relationship" }
 
 trait affection {
@@ -362,7 +362,7 @@ flowchart LR
 | `cond ? a : b` | `(function() if cond then return a else return b end end)()`（Luau 为 `(if cond then a else b)`） | 同样避免 `a == false` 时 Lua `and/or` 误判 |
 | `for (let x of arr)` | `for _, x in ipairs(arr) do ... end` | 零心智负担遍历 |
 | `dmg.smile("你好")` | `__era_say(dmg, "smile", "你好", ...)` | **编译期直接注入稳定文本 Key**，运行时零哈希开销直查 ParaTranz 翻译表！ |
-| `[Talk(priority: 250)] function first_meet() { ... }` | `local function first_meet() ... end; __era_register_hook("Talk", "first_meet", { priority = 250 }, first_meet)` | 对接 `EraHookRegistry` 优先级与分发，同时保留函数名供 ParaTranz / `once` / 调试器使用 |
+| `@Talk(priority: 250) function first_meet() { ... }` | `local function first_meet() ... end; __era_register_hook("Talk", "first_meet", { priority = 250 }, first_meet)` | 对接 `EraHookRegistry` 优先级与分发，同时保留函数名供 ParaTranz / `once` / 调试器使用 |
 
 > **编译器自身的现代 C# 14 工程规范**：`EraScript` 内部实现同样贯彻现代 .NET 10 实践——不可变 `sealed record` AST 节点 + C# `switch` 模式匹配遍历、`ReadOnlySpan<char>` 零分配分词、`FrozenDictionary` 关键字查找、Primary Constructors、Collection Expressions `[...]`、全链路 `<Nullable>enable</Nullable>` 与 0 警告构建。
 
@@ -480,3 +480,26 @@ flowchart LR
 - **[LuaCSharpBackend.cs](../src/EraScript.Runtime/LuaCSharpBackend.cs)**（`Lua 5.2`，纯 C# 零原生 DLL，原生支持脚本侧零 `await` 异步挂起）
 - **[NLuaBackend.cs](../src/EraScript.Runtime.NLua/NLuaBackend.cs)**（`Lua 5.4`，原生 C Lua 5.4，自动剥离全部内置标准库，保留零内置库沙箱）
 - **[MoonSharpBackend.cs](../src/EraScript.Runtime.MoonSharp/MoonSharpBackend.cs)**（`Lua 5.2 / 5.1`，纯 C# `CoreModules.None` 裸机沙箱）
+- **[NuLuaBackend.cs](../src/EraScript.Runtime.NuLua/NuLuaBackend.cs)**（`Lua 5.4 / Luau`，纯 C# 异步挂起沙箱）
+
+---
+
+## 15. 核心语言与运行时增强特性（大规模工程底座）
+
+1. **`match` 上下文语法与 O(1) 常量跳表优化**（[EraParser.cs](../src/EraScript/Parsing/EraParser.cs)、[LuaEmitter.cs](../src/EraScript/CodeGen/LuaEmitter.cs)）：
+   - 支持 `match (#complete)? (x) { pat => expr, ... }` 表达式与 `match (#complete)? (x) { case pat: ... }` 语句（上下文敏感，`match` 仍可作为变量/函数名使用）。
+   - 对 4 个及以上纯常量键且无守卫/`#through` 的 `switch`/`match`，编译器自动降级为 O(1) Lua 常量查表/跳表，替代线性 `elseif` 链。
+2. **原生可变参数（`...args: T[]`）与函数级静态局部变量（`static let`）**：
+   - 支持在函数、类方法、接口方法及箭头函数末尾声明 `...args: T[]`（位置/默认值校验 `ERA227`，元素类型校验 `ERA204`），全目标编译为 `...` + `local args = { ... }`。
+   - 支持在函数与类方法内声明 `static let` / `static const`，由编译器提升至外层模块私有槽并带首次调用惰性初始化保护，跨调用持久且兼容词法遮蔽。
+3. **Lua 200 局部变量自动溢出保护（`LocalSpillThreshold`）**：
+   - 当函数或顶层脚本声明的局部变量数量超过 `EraEmitOptions.LocalSpillThreshold`（默认 `150`）时，自动分配单张 `__era_locals` 表承载溢出变量，彻底规避 Lua 5.1–5.4 VM 的 200 局部变量硬上限。
+4. **SourceMap Unicode 标识符反向还原**（[SourceMap.cs](../src/EraScript/CodeGen/SourceMap.cs)）：
+   - 自动记录 `_u_xxxx` 混淆名到原始中文/Unicode 标识符的映射，运行期报错时同时还原 `.ers` 精确行号与原始变量名。
+5. **`.erc` Schema 自动导出强类型符号**（[EraType.cs](../src/EraScript/Semantics/EraType.cs)、[EraWorkspace.cs](../src/EraScript/Workspace/EraWorkspace.cs)）：
+   - `HostTypeCatalog.RegisterConfigSchema` 自动为 `.erc` 中的 `game`、`flag`、`item`、`location`、`chara`、`talent` 生成强类型全局注册表（`Game` / `Flags` / `Items` / `Locations` / `Charas` / `Talents`），编译期拦截字段拼写错误（`ERA206`），运行期由 `EraRuntime` 与 `EraEngine` 自动水合。
+6. **一等 `Result<T, E>` 类型与零标准库原语**（[EraRuntimeBootstrap.cs](../src/EraScript/Runtime/EraRuntimeBootstrap.cs)）：
+   - 内建 `Result<T, E>`（省略 `E` 默认 `string`）与 `Ok(v)` / `Err(e)` 构造器，提供 `.is_ok` / `.is_err` / `.value` / `.error` / `.unwrap()` / `.unwrap_or(fallback)` / `.map(fn)` / `.map_err(fn)` / `.and_then(fn)`，跨全部 VM 后端一致可用。
+7. **一等交互挂起与阶段状态机原语（`EraFlowController`）与工作台体检（`EraWorkspace.CheckAsync`）**：
+   - `EraRuntime.UseFlow()` / `EraEngine.UseFlow()` 注入强类型 `Flow` 模块（`Flow.suspend` / `Flow.transition` / `Flow.current_stage`），配合 `RunStageLoopAsync(...)` 实现后端无关的异步挂起/恢复与跨栈阶段切换（[EraFlowPrimitives.cs](../src/EraScript/Runtime/EraFlowPrimitives.cs)）。
+   - `EraWorkspace.CheckAsync()` 执行全量不落盘静态校验并产出结构化 `EraWorkspaceCheckReport`（文件通过率、按诊断码统计、导出符号数与配置 Schema 统计）。

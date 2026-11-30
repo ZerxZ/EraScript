@@ -1,0 +1,94 @@
+{
+  "Character Block": {
+    "prefix": "chara",
+    "body": [
+      "chara(${1:key})",
+      "    set_id(${2:1001})",
+      "    set_name(\"${3:角色名}\")",
+      "    set_call_name(\"${4:称呼}\")",
+      "    set_color(\"${5:#60a5fa}\")",
+      "    set_bio(\"${6:角色简介}\")",
+      "    add_talents(${7:gentle})",
+      "    set_favor(${8:0})",
+      "$0"
+    ],
+    "description": "声明 Xmake 风格角色实体配置块"
+  },
+  "Bool Talent": {
+    "prefix": "talent",
+    "body": [
+      "talent(${1:key})",
+      "    set_name(\"${2:素質名}\")",
+      "    set_category(${3:personality})",
+      "    set_desc(\"${4:素質说明}\")",
+      "    set_order(${5:10})",
+      "$0"
+    ],
+    "description": "声明布尔型素質"
+  },
+  "Graded Talent": {
+    "prefix": "talentg",
+    "body": [
+      "talent(${1:key})",
+      "    set_name(\"${2:素質名}\")",
+      "    set_category(${3:personality})",
+      "    set_kind(graded)",
+      "    set_range(${4:-1}, ${5:1})",
+      "    set_default(${6:0})",
+      "    set_labels({ \"-1\": \"${7:低}\", \"0\": \"${8:中}\", \"1\": \"${9:高}\" })",
+      "$0"
+    ],
+    "description": "声明分级极性素質（graded）"
+  },
+  "Enum Talent": {
+    "prefix": "talente",
+    "body": [
+      "talent(${1:key})",
+      "    set_name(\"${2:素質名}\")",
+      "    set_category(${3:faction})",
+      "    set_kind(enum)",
+      "    set_values(${4:light}, ${5:dark})",
+      "    set_default(${4:light})",
+      "    set_labels({ ${4:light}: \"${6:光}\", ${5:dark}: \"${7:暗}\" })",
+      "$0"
+    ],
+    "description": "声明离散枚举素質（enum）"
+  },
+  "Flag Block": {
+    "prefix": "flag",
+    "body": [
+      "flag(${1:key})",
+      "    set_name(\"${2:标志名}\")",
+      "    set_scope(${3|global,chara,session|})",
+      "    set_type(${4|bool,int,float,string|})",
+      "    set_default(${5:false})",
+      "    set_desc(\"${6:说明}\")",
+      "$0"
+    ],
+    "description": "声明游戏状态标志"
+  },
+  "Item Block": {
+    "prefix": "item",
+    "body": [
+      "item(${1:key})",
+      "    set_name(\"${2:道具名}\")",
+      "    set_category(${3:consumable})",
+      "    set_consumable(${4:true})",
+      "    set_max_stack(${5:99})",
+      "    set_price(${6:100})",
+      "    set_desc(\"${7:说明}\")",
+      "$0"
+    ],
+    "description": "声明道具配置块"
+  },
+  "Location Block": {
+    "prefix": "location",
+    "body": [
+      "location(${1:key})",
+      "    set_name(\"${2:地点名}\")",
+      "    set_desc(\"${3:地点描述}\")",
+      "$0"
+    ],
+    "description": "声明场景地点配置块"
+  }
+}

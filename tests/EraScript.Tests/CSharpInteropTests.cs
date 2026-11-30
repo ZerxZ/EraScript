@@ -83,7 +83,7 @@ public sealed class CSharpInteropTests
                 favor: 120
             }
 
-            [Talk(priority: 200)]
+            @Talk(priority: 200)
             function on_morning_talk(target_chara: Chara): bool {
                 using target_chara
                 smile("早安！要来决斗吗？")
@@ -178,5 +178,9 @@ public sealed class CSharpInteropTests
         // 4. 拒绝旧 `with (obj) { .x }` 块，统一使用 Jai `using obj`
         Assert.False(compiler.Compile("function f(c: Chara) { with (c) { .favor += 1 } }", "bad_with_blk.ers").Success);
         Assert.True(compiler.Compile("function f(c: Chara) { using c; favor += 1 }", "good_using.ers").Success);
+
+        // 5. .ers 特性统一使用 `@Attr(...)` 装饰器语法，不再使用旧方括号 `[Attr(...)]`
+        Assert.False(compiler.Compile("[Talk(priority: 100)]\nfunction legacy_hook() {}", "bad_attr.ers").Success);
+        Assert.True(compiler.Compile("@Talk(priority: 100)\nfunction modern_hook() {}", "good_attr.ers").Success);
     }
 }

@@ -7,16 +7,16 @@
 [简体中文](README.md) | [English](README.en.md)
 
 **EraScript (`.ers` / `.erc` / `.erk`)** is a **Modern EraBasic** language family written in pure **C# 14 / .NET 10**:
-- **`.ers` (Standalone Typed Lua Superset)**: Like **TypeScript for JS**, `.ers` replaces legacy `.ERB` system/logic scripts and works completely standalone (`EraRuntime.CreateStandalone()`, zero game globals) with gradual type inference, first-class generics, Jai features, 6 Lua targets, 3 sandboxed VM backends, and Roslyn source generators. Native Lua syntax (`local`, `then...end`, `for ... do ... end`, `repeat...until`, `obj:method()`, etc.) is **valid/legal** for migration compatibility but **discouraged** (emits non-blocking `ERA401` Info hints recommending idiomatic EraScript).
-- **`.erc` (Character & Static Config)**: Declarative config blocks (`chara`, `trait`, `item`, `flag`, `location`, `base_stat`, `command`, `game`, `defaults`, `include`, plus game-specific kinds/aliases registered externally via `HostTypeCatalog.RegisterConfigKind` / `RegisterConfigKindAliases`) replacing legacy EraBasic `*.csv` files with compile-time isolation (`ERA217`). Domain config blocks & field keys support Chinese and Japanese keywords (with halfwidth ASCII punctuation enforced — fullwidth punctuation reports lexer error `ERA002`), **always compiling to canonical English config kinds and field keys** (while programming keywords like `defaults`, `include`, `import`, `from`, `enum`, `const`, `true`, `false`, `null` stay English-only).
-- **`.erk` (Modern EraBasic Text-First Kojo)**: Original sigil-free text-first dialogue syntax replacing legacy `PRINTFORMW`/`PRINTBUTTON`/`INPUT` boilerplate with ALL-CAPS English keywords (`[TALK]`/`[EVENT]` + `KOJO name`, `speaker(expr): text`, `(expr): text`, plain narration, `IF`/`ELSEIF`/`ELSE`, `CHOICE` / `?` with `[WHEN:/LOCK:/REASON:]`, `DO stmt` / `DO { ... }`, and `RETURN`), full static checking (`ERA206`/`ERA207`/`ERA218`), host-extensible hooks via `HostTypeCatalog.RegisterHookAttribute`, multi-format localization, and multi-VM execution.
+- **`.ers` (Standalone Typed Lua Superset — Readability-First, Zero Type Gymnastics)**: Replaces legacy `.ERB` system/logic scripts and works completely standalone (`EraRuntime.CreateStandalone()`, zero game globals) with gradual type inference, intuitive `enum`/`record`/`class`/`interface`/`T[]`/`T?`/`Map<K, V>`, Jai features, 6 Lua targets, 4 sandboxed VM backends (including **`NuLua` for Lua 5.4 & Luau**), and Roslyn source generators. User-defined `<T>` generic gymnastics and low-level metatable/type-reflection ops (`setmetatable`, `getmetatable`, `rawget`, `rawset`, `typeof`, `keyof`) are explicitly forbidden (`ERA223`) to keep game scripts clean and readable. Native Lua syntax (`local`, `then...end`, `for ... do ... end`, `repeat...until`, `obj:method()`, etc.) is **valid/legal** for migration compatibility but **discouraged** (`ERA401` Info hint).
+- **`.erc` (Era Character / Data)**: Lean object-first declarative config with 6 built-in English block kinds (`game`, `chara`, `talent` with `bool`/`graded`/`enum` 3-mode checking `ERA222`—named `talent` to avoid colliding with programming-language `trait`—, `item`, `location`, `flag` with `scope`/`type`), plus `defaults`, `include`, `enum`, `const`, `#assert`, and game-specific kinds registered externally via `HostTypeCatalog.RegisterConfigKind`. All built-in keywords and field keys are strictly English ASCII (`ERA002` on fullwidth punctuation), with compile-time isolation (`ERA217`).
+- **`.erk` (Modern EraBasic Text-First Kojo)**: Original text-first dialogue syntax with unified **`@`-prefixed ALL-CAPS English directives** (`@TALK(...)`/`@EVENT(...)` + `@KOJO name`, `@IMPORT`, `@IF`/`@ELSEIF`/`@ELSE`, `@CHOICE` with `[WHEN:/LOCK:/REASON:]`, `@DO stmt` / `@DO { ... }`, and `@RETURN`), keeping narration and dialogue (`speaker(expr): text`, `(expr): text`) 100% collision-free in any language, with full static checking (`ERA206`/`ERA207`/`ERA218`), host-extensible hooks, multi-format localization, and multi-VM execution.
 
 ---
 
 ## Highlights
 
 - **Modern C# + JS/TS + YueScript + Jai Syntax**:
-  - `function`, C# `[Attribute]` hooks, primary-constructor `class`, immutable `record` + `with { ... }`, compile-time `interface`, `enum`, null-safety & control-flow narrowing (`?.`, `??`, `??=`), slices & from-end indexing (`[^1]`, `[1..4]`).
+  - `function`, `@Attribute` decorator hooks, primary-constructor `class`, immutable `record` + `with { ... }`, compile-time `interface`, `enum`, null-safety & control-flow narrowing (`?.`, `??`, `??=`), slices & from-end indexing (`[^1]`, `[1..4]`).
   - **Jai-inspired features**: `defer` (LIFO scope cleanup preserving return values), `using` (un-indented scoped member import with `ERA209` ambiguity checking), enhanced `for` (`0..5`, `0..=5`, implicit `it` / 0-based `it_index`, `<` reverse iteration), `#assert` / `#run` compile-time evaluation & constant folding, `#complete` exhaustive enum matching (`ERA212`), no-implicit-fallthrough `switch` with explicit `#through` (`ERA213`), and **`EraWorkspace` + `build.ers` metaprogramming** with live message interception and dynamic `add_build_string` injection.
   - **Gradual Type Inference & First-Class Generics (Dynamic Ergonomics + Static Hints)**:
   - **Zero mandatory type annotations**: variables, untyped function returns, call-site polymorphic functions, `record`/`class` default fields & computed getters, and object-literal shapes (including dynamic property extension) are automatically inferred, producing `InferredTypeHint` metadata and non-blocking typo warnings (`ERA214`).
@@ -26,7 +26,7 @@
   - `Lua51` (strict Lua 5.1, `repeat..until true` `continue`), `LuaJIT`, `Lua52`, `Lua53`, `Lua54` (native `local x <const>`), and `Luau` (native `continue`, `+=`/`-=`/`*=`/`/=`, inline `if..then..else`).
 - **Zero-Lua-StdLib Sandbox & Pluggable Lua VMs (`IEraLuaBackend` + `EraEngine`)**:
   - All backends strip `os`/`io`/`debug`/`package`/`string`/`table`/`math` by default; `Math`, Unicode Rune-safe `Str`, and seedable deterministic `Rng` are injected via pure C# Opt-In.
-  - Built-in backends: **`LuaCSharpBackend`** (pure C# Lua 5.2, zero native DLLs, native zero-`await` async suspension), **`NLuaBackend`** (native C Lua 5.4), and **`MoonSharpBackend`** (pure C# `CoreModules.None`, Lua 5.2 / 5.1).
+  - **Built-in backends**: **`LuaCSharpBackend`** (pure C# Lua 5.2, zero native DLLs, native zero-`await` async suspension), **`NuLuaBackend`** (`nuskey8/NuLua` 0.2.0 unified native C Lua 5.4 & Luau with native async suspension), **`NLuaBackend`** (native C Lua 5.4), and **`MoonSharpBackend`** (pure C# `CoreModules.None`, Lua 5.2 / 5.1).
 - **Roslyn Zero-Reflection Source Generator (`EraScript.Generators`)**:
   - Zero per-member attributes required: just put `[EraModule]`, `[EraGlobal]`, or `[EraHostType]` on a `partial class` or `partial record`. All `public` script-compatible methods and properties are automatically exported in `.ers` `snake_case` (stripping `Async` suffixes and deriving module/type names automatically), generating cross-backend `InstallToBackend(IEraLuaBackend)` / `ToBackendTable(IEraLuaBackend)` and `LuaCSharp` `InstallToLua` / `ToLuaTable` with live bidirectional property write-back proxies, plus optional `[EraName("...")]` override and `[EraIgnore]` opt-out.
 - **Native Lua Ecosystem Interop (EmmyLua, LuaLS & `.luarc.json` — zero `.d.ers`)**:
@@ -34,17 +34,21 @@
   - Emits inline EmmyLua/LuaLS annotations into compiled `.lua` files (`EmitLuaAnnotations = true`) and exports standard `---@meta` `.lua` + `.luarc.json` (`LuaAnnotationEmitter`).
 - **Multi-Format Localization**:
   - Round-trip codecs for ParaTranz JSON, GNU Gettext `.po`, RFC 4180 `.csv`, `.tsv`, and Godot 4 `.csv`, with `{placeholder}` and `[tag]` translation validation.
+- **EraScript Studio Visual Editor (`EraScript.Studio`)**:
+  - Engine-agnostic local Web studio built with **ASP.NET Core 10 + React 19 + HeroUI v3 + Tailwind CSS v4**, powered by pure C# bidirectional Visual IR (`src/EraScript/Visual/`) keeping `.erk` / `.erc` plain text as the single source of truth: WebGAL-style block editor, interactive SVG branch flowchart, `.erc` character/trait form editor, live stage preview, and real-time diagnostics + Lua 5.4 inspector.
 
 ---
 
 ## Repository Layout
 
-- `src/EraScript` — Compiler, AST, type checker, comptime evaluator, `LuaTarget` emitter, `EraWorkspace`, localization codecs, and `IEraLuaBackend` / `EraEngine`.
+- `src/EraScript` — Compiler, AST, type checker, comptime evaluator, `LuaTarget` emitter, `EraWorkspace`, localization codecs, bidirectional `Visual` IR, and `IEraLuaBackend` / `EraEngine`.
 - `src/EraScript.Generators` — Roslyn `IIncrementalGenerator` (`netstandard2.0`).
 - `src/EraScript.Runtime` — Default bare `LuaCSharp` runtime, source-generated `CoreStd`, and `Workspace` metaprogramming module.
 - `src/EraScript.Runtime.NLua` — Native C Lua 5.4 sandboxed backend (`NLuaBackend`).
+- `src/EraScript.Runtime.NuLua` — `nuskey8/NuLua` 0.2.0 unified native sandboxed backend (`NuLuaBackend.CreateLua54()` / `CreateLuau()` / `Create<TState>()`).
 - `src/EraScript.Runtime.MoonSharp` — Pure C# MoonSharp bare sandbox backend (`MoonSharpBackend`).
-- `tests/EraScript.Tests` — 69 xUnit end-to-end, cross-file module graph, sandbox limits, standalone `.ers` superset & Lua-compat, host extensibility, Lua/EmmyLua/LuaLS/`.luarc.json` interop, modern `.erk` kojo (EN/ZH/JA), `.erc` config (EN/ZH/JA), generics/inference, and cross-VM tests.
+- `src/EraScript.Studio` — Local Web visual editor for `.erk` / `.erc` (ASP.NET Core 10 + React 19 + HeroUI v3 + Tailwind CSS v4).
+- `tests/EraScript.Tests` — 95 xUnit tests covering end-to-end compilation, `ERA223` no-type-gymnastics guard, multi-error recovery, single-source runtime intrinsics, cross-file module graph, Visual IR codec, unified `@`-directive `.erk` kojo, lean 6-kind `.erc` + 3-mode `talent` (`ERA222`), Lua/EmmyLua/LuaLS/`.luarc.json` interop, and 6-configuration cross-VM execution (`LuaCSharp` / `NLua` / `MoonSharp` / `NuLua Lua54` / `NuLua Luau`).
 
 ---
 
@@ -53,9 +57,12 @@
 ```powershell
 dotnet build EraScript.sln
 dotnet test tests/EraScript.Tests/EraScript.Tests.csproj
+
+# Launch EraScript Studio (http://127.0.0.1:5270)
+dotnet run --project src/EraScript.Studio/EraScript.Studio.csproj -- example/content
 ```
 
-See [docs/CSHARP_INTEROP.md](docs/CSHARP_INTEROP.md), [docs/BACKENDS_AND_TARGETS.md](docs/BACKENDS_AND_TARGETS.md), [docs/GENERATORS_AND_LOCALIZATION.md](docs/GENERATORS_AND_LOCALIZATION.md), [docs/ERASCRIPT_SPEC.md](docs/ERASCRIPT_SPEC.md), and [docs/ROADMAP.md](docs/ROADMAP.md) for detailed guides and the v0.1 → v1.0 roadmap.
+See [docs/CSHARP_INTEROP.md](docs/CSHARP_INTEROP.md), [docs/BACKENDS_AND_TARGETS.md](docs/BACKENDS_AND_TARGETS.md), [docs/GENERATORS_AND_LOCALIZATION.md](docs/GENERATORS_AND_LOCALIZATION.md), [docs/ERASCRIPT_SPEC.md](docs/ERASCRIPT_SPEC.md), [docs/STUDIO_AND_VISUAL_EDITOR.md](docs/STUDIO_AND_VISUAL_EDITOR.md), and [docs/ROADMAP.md](docs/ROADMAP.md) for detailed guides and the v0.1 → v1.0 roadmap.
 
 AI Agent Skills are bundled under `.agents/skills/`:
 - [`erascript`](.agents/skills/erascript/SKILL.md) — writing `.ers` scripts, C# Roslyn bindings, `EraWorkspace`, localization, and troubleshooting diagnostics.

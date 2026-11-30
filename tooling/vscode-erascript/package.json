@@ -1,0 +1,197 @@
+{
+  "name": "erascript-vscode",
+  "displayName": "EraScript (.ers / .erc / .erk)",
+  "description": "Syntax highlighting, snippets, and full Language Server (IntelliSense, diagnostics, hover, go-to-definition, inlay hints, semantic tokens) for EraScript (.ers), EraConfig (.erc), and EraKojo (.erk).",
+  "version": "0.4.5",
+  "publisher": "erascript",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZerxZ/EraScript.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Linters"
+  ],
+  "keywords": [
+    "erascript",
+    "ers",
+    "erc",
+    "erk",
+    "lua",
+    "kojo",
+    "lsp"
+  ],
+  "activationEvents": [
+    "onLanguage:erascript",
+    "onLanguage:eraconfig",
+    "onLanguage:erakojo"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "erascript",
+        "aliases": [
+          "EraScript",
+          "erascript",
+          "ers"
+        ],
+        "extensions": [
+          ".ers"
+        ],
+        "configuration": "./language-configuration.ers.json"
+      },
+      {
+        "id": "eraconfig",
+        "aliases": [
+          "EraConfig",
+          "eraconfig",
+          "erc"
+        ],
+        "extensions": [
+          ".erc"
+        ],
+        "configuration": "./language-configuration.ers.json"
+      },
+      {
+        "id": "erakojo",
+        "aliases": [
+          "EraKojo",
+          "erakojo",
+          "erk"
+        ],
+        "extensions": [
+          ".erk"
+        ],
+        "configuration": "./language-configuration.erk.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "erascript",
+        "scopeName": "source.erascript",
+        "path": "./syntaxes/erascript.tmLanguage.json"
+      },
+      {
+        "language": "eraconfig",
+        "scopeName": "source.eraconfig",
+        "path": "./syntaxes/eraconfig.tmLanguage.json"
+      },
+      {
+        "language": "erakojo",
+        "scopeName": "source.erakojo",
+        "path": "./syntaxes/erakojo.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "erascript",
+        "path": "./snippets/erascript.json"
+      },
+      {
+        "language": "eraconfig",
+        "path": "./snippets/eraconfig.json"
+      },
+      {
+        "language": "erakojo",
+        "path": "./snippets/erakojo.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "erascript.restartServer",
+        "title": "EraScript: Restart Language Server"
+      }
+    ],
+    "configurationDefaults": {
+      "[erascript]": {
+        "editor.quickSuggestions": {
+          "other": "on",
+          "comments": "off",
+          "strings": "on"
+        },
+        "editor.suggestOnTriggerCharacters": true
+      },
+      "[eraconfig]": {
+        "editor.quickSuggestions": {
+          "other": "on",
+          "comments": "off",
+          "strings": "on"
+        },
+        "editor.suggestOnTriggerCharacters": true
+      },
+      "[erakojo]": {
+        "editor.quickSuggestions": {
+          "other": "on",
+          "comments": "off",
+          "strings": "on"
+        },
+        "editor.suggestOnTriggerCharacters": true
+      }
+    },
+    "configuration": {
+      "title": "EraScript",
+      "properties": {
+        "erascript.lsp.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the EraScript Language Server (IntelliSense, live diagnostics, hover, go-to-definition, inlay hints)."
+        },
+        "erascript.lsp.serverPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional custom path to EraScript.Lsp.dll or executable. Leave empty to use the bundled or workspace language server."
+        },
+        "erascript.lsp.dotnetPath": {
+          "type": "string",
+          "default": "dotnet",
+          "description": "Path to the .NET CLI executable used to launch EraScript.Lsp.dll."
+        },
+        "erascript.inlayHints.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inferred type inlay hints on unannotated const/let variable declarations."
+        },
+        "erascript.diagnostics.enableInfoHints": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show non-blocking Info diagnostics (such as ERA401 Lua migration hints)."
+        },
+        "erascript.externalModules": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Explicitly approved external read-only module mounts (alias -> directory path) imported via '@alias/...'. Imports outside the workspace are blocked with ERA226 unless mounted here."
+        },
+        "erascript.lsp.verbose": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable verbose logging in the EraScript Language Server output channel."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "gen:grammars": "dotnet run --project ../../src/EraScript.Lsp/EraScript.Lsp.csproj -- --generate-grammars ../.. --format all",
+    "build:server": "dotnet publish ../../src/EraScript.Lsp/EraScript.Lsp.csproj -c Release -o ./server --verbosity minimal",
+    "build": "npm run gen:grammars && tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "npm run build && npm run build:server && npx --yes @vscode/vsce package",
+    "install:local": "npm run package && node -e \"const cp=require('child_process'); const p=require('./package.json'); cp.execFileSync('code', ['--install-extension', p.name+'-'+p.version+'.vsix', '--force'], { stdio: 'inherit', shell: true });\""
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.7.2"
+  }
+}

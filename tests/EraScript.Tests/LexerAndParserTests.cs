@@ -29,11 +29,12 @@ public sealed class LexerAndParserTests
     }
 
     [Fact]
-    public void Parser_ParsesCSharpAttributes_And_FunctionKeyword()
+    public void Parser_ParsesDecoratorAttributes_And_FunctionKeyword()
     {
         string code = """
-            [Talk(priority: 250, once: true)]
-            [Duel("summon")]
+            @Talk(priority: 250, once: true)
+            @Duel("summon")
+            @Once
             export function on_greet(c: Chara, bonus: int = 10): bool {
                 return bonus > 0
             }
@@ -46,11 +47,13 @@ public sealed class LexerAndParserTests
 
         Assert.True(fn.IsExport);
         Assert.Equal("on_greet", fn.Name);
-        Assert.Equal(2, fn.Attributes.Count);
+        Assert.Equal(3, fn.Attributes.Count);
         Assert.Equal("Talk", fn.Attributes[0].Name);
         Assert.Equal(2, fn.Attributes[0].Arguments.Count);
         Assert.Equal("priority", fn.Attributes[0].Arguments[0].Name);
         Assert.Equal("Duel", fn.Attributes[1].Name);
+        Assert.Equal("Once", fn.Attributes[2].Name);
+        Assert.Empty(fn.Attributes[2].Arguments);
 
         Assert.Equal(2, fn.Parameters.Count);
         Assert.Equal("c", fn.Parameters[0].Name);
