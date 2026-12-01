@@ -9,5 +9,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\EraScript\EraScript.csproj" />
+    <ProjectReference Include="..\EraScript.Runtime\EraScript.Runtime.csproj" />
   </ItemGroup>
 </Project>

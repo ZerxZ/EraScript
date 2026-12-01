@@ -158,7 +158,7 @@ public sealed class ErrorRecoveryAndBootstrapTests
             @TALK(PRIORITY: 100)
             @KOJO demo
                 @DO let bad = +
-                aria(not_a_real_expr): 这句应触发语义表情校验
+                aria.not_a_real_expr: 这句应触发语义表情校验
             """;
 
         var result = compiler.Compile(source, "kojo/aria/broken.erk");

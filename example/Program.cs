@@ -155,7 +155,7 @@ internal static class Program
         rt.SetGlobal("guest", guest.ToLuaTable());
         rt.Compiler.Catalog.RegisterGlobal("guest", rt.Compiler.Catalog.NamedTypes["GuestProfile"]);
 
-        // B. 配置脚本模块解析器（支持 ./models.ers 与 data/chara/../base_defaults.erc）
+        // B. 配置脚本模块解析器（支持 ./models.ers 等跨文件模块引用）
         string scriptsDir = Path.Combine(contentRoot, "scripts");
         string dataDir = Path.Combine(contentRoot, "data");
         string charaDir = Path.Combine(dataDir, "chara");

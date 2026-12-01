@@ -10,159 +10,13 @@ using EraScript.Semantics;
 namespace EraScript.Workspace;
 
 /// <summary>
-/// 借鉴 Jai 编译器消息流（<c>compiler_wait_for_message</c>）的工作台阶段与事件类型。
-/// </summary>
-public enum EraWorkspaceMessageKind
-{
-    PhaseChanged,
-    FileAdded,
-    FileParsed,
-    SourceGenerated,
-    TypeChecked,
-    CodeEmitted,
-    ParaTranzExtracted,
-    Diagnostic,
-    Complete,
-}
-
-/// <summary>
-/// 工作台编译期间发出的结构化消息，供外部构建器或元编程脚本拦截、审查甚至动态注入新源码。
-/// </summary>
-public sealed record EraWorkspaceMessage(
-    EraWorkspaceMessageKind Kind,
-    string WorkspaceName,
-    string? FilePath = null,
-    string? Phase = null,
-    EraScriptFile? Ast = null,
-    string? LuaCode = null,
-    EraSourceMap? SourceMap = null,
-    EraDiagnostic? Diagnostic = null,
-    IReadOnlyList<ParaTranzEntry>? ParaTranzEntries = null,
-    EraFileKind? FileKind = null);
-
-/// <summary>
-/// 工作台构建选项（对齐 Jai 的 <c>Build_Options</c>）。
-/// </summary>
-public sealed class EraWorkspaceOptions
-{
-    public string? BaseDirectory { get; set; }
-    public string? OutputDirectory { get; set; }
-    public LuaTarget TargetLua { get; set; } = LuaTarget.Lua52;
-    public bool EmitLuaFiles { get; set; }
-    /// <summary>构建时将源代码生成器产出的 <c>.g.ers</c>/<c>.g.erc</c> 源码同步落盘到 <c>OutputDirectory/generated/</c> 便于审查与调试。</summary>
-    public bool EmitGeneratedSources { get; set; } = true;
-    /// <summary>在生成的 <c>.lua</c> 文件中直接内联 EmmyLua / LuaLS 类型注解（<c>---@class</c>/<c>---@param</c>/<c>---@return</c>）。</summary>
-    public bool EmitLuaAnnotations { get; set; }
-    /// <summary>构建完成后自动输出 <c>meta/&lt;workspace&gt;.meta.lua</c>（标准 <c>---@meta</c> Lua 声明，替代 <c>.d.ers</c>）。</summary>
-    public bool EmitMetaLuaFile { get; set; }
-    /// <summary>构建完成后自动在输出目录生成标准 LuaLS / EmmyLua <c>.luarc.json</c>。</summary>
-    public bool EmitLuaRcJson { get; set; }
-    /// <summary>生成 <c>.luarc.json</c> 时是否默认禁用 Lua 内置库（贴合零标准库沙箱）。</summary>
-    public bool DisableLuaBuiltinsInLuaRc { get; set; } = true;
-    public HashSet<LocalizationFormat> ExportLocalizationFormats { get; } = [];
-    public string SourceLocale { get; set; } = "zh_CN";
-    public string TargetLocale { get; set; } = "en";
-    public bool TreatWarningsAsErrors { get; set; }
-    /// <summary>诊断与非阻塞提示过滤配置（支持关闭 <c>ERA401</c>/<c>ERA214</c>/<c>ERA301</c> 等提示）。</summary>
-    public EraDiagnosticOptions Diagnostics { get; set; } = new();
-    /// <summary>
-    /// 启用后，<c>.ers</c> 文件也严格禁止混写配置块与口上钩子（报 <c>ERA219</c>）；
-    /// <c>.erc</c>（<c>ERA217</c>）与 <c>.erk</c>（<c>ERA218</c>）的边界约束始终生效。
-    /// </summary>
-    public bool StrictFileSeparation { get; set; }
-    public HostTypeCatalog? Catalog { get; set; }
-    /// <summary>
-    /// 沙箱虚拟文件系统（可选）。若未显式指定且配置了 <see cref="BaseDirectory"/>，
-    /// 工作台会自动为 <see cref="BaseDirectory"/> 构建只读牢笼 <see cref="EraVirtualFileSystem"/>，防止恶意路径逃逸。
-    /// </summary>
-    public IEraFileSystem? FileSystem { get; set; }
-    /// <summary>
-    /// 是否强制将所有 <c>import</c>/<c>include</c> 限制在工作区及显式挂载的外部模块（<c>@alias/...</c>）范围内（默认 <c>true</c>）。
-    /// </summary>
-    public bool EnforceWorkspaceImportBoundary { get; set; } = true;
-    public Dictionary<string, object?> ComptimeDefines { get; } = new(StringComparer.Ordinal);
-}
-
-/// <summary>
-/// 工作台单个编译单元（<c>.erc</c> / <c>.erk</c> / <c>.ers</c>）的产出。
-/// </summary>
-public sealed record EraWorkspaceUnit(
-    string VirtualPath,
-    EraCompileResult CompileResult,
-    string? EmittedLuaPath = null)
-{
-    public EraFileKind FileKind => CompileResult.FileKind;
-}
-
-/// <summary>
-/// 工作台完整构建报告。
-/// </summary>
-public sealed record EraWorkspaceBuildResult(
-    string WorkspaceName,
-    bool Success,
-    IReadOnlyList<EraWorkspaceUnit> Units,
-    IReadOnlyList<EraDiagnostic> Diagnostics,
-    IReadOnlyList<ParaTranzEntry> ParaTranzEntries,
-    IReadOnlyList<EraWorkspaceMessage> Messages,
-    IReadOnlyDictionary<LocalizationFormat, string> ExportedLocalizationPaths,
-    string? EmittedMetaLuaPath = null,
-    string? EmittedLuaRcPath = null,
-    IReadOnlyList<EraGeneratedSource>? GeneratedSources = null);
-
-/// <summary>
-/// 工作台全量静态校验与覆盖率诊断报告（由 <see cref="EraWorkspace.CheckAsync"/> 生成，不落盘任何构建产物）。
-/// </summary>
-public sealed record EraWorkspaceCheckReport(
-    string WorkspaceName,
-    bool Success,
-    long ElapsedMs,
-    int TotalFiles,
-    int PassedFiles,
-    int FailedFiles,
-    int ConfigFileCount,
-    int ScriptFileCount,
-    int KojoFileCount,
-    int ErrorCount,
-    int WarningCount,
-    int InfoCount,
-    int ExportedSymbolCount,
-    IReadOnlyDictionary<string, int> DiagnosticsByCode,
-    IReadOnlyDictionary<string, int> RegisteredConfigCounts,
-    IReadOnlyList<string> FailedFilePaths,
-    IReadOnlyList<EraDiagnostic> Diagnostics)
-{
-    public double PassRate => TotalFiles == 0 ? 1.0 : (double)PassedFiles / TotalFiles;
-
-    public string FormatSummary()
-    {
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"[EraWorkspace.Check] {WorkspaceName}: {(Success ? "PASS" : "FAIL")} ({PassedFiles}/{TotalFiles} passed, {PassRate:P1}, {ElapsedMs} ms)");
-        sb.AppendLine($"  Files: .erc={ConfigFileCount}, .ers={ScriptFileCount}, .erk={KojoFileCount} | Exports={ExportedSymbolCount}");
-        sb.AppendLine($"  Diagnostics: Errors={ErrorCount}, Warnings={WarningCount}, Info={InfoCount}");
-        if (DiagnosticsByCode.Count > 0)
-        {
-            var top = DiagnosticsByCode
-                .OrderByDescending(kv => kv.Value)
-                .ThenBy(kv => kv.Key, StringComparer.Ordinal)
-                .Select(kv => $"{kv.Key}={kv.Value}");
-            sb.AppendLine($"  ByCode: {string.Join(", ", top)}");
-        }
-
-        if (FailedFilePaths.Count > 0)
-        {
-            sb.AppendLine($"  FailedFiles: {string.Join(", ", FailedFilePaths.Take(10))}{(FailedFilePaths.Count > 10 ? $" (+{FailedFilePaths.Count - 10} more)" : "")}");
-        }
-
-        return sb.ToString().TrimEnd();
-    }
-}
 
 /// <summary>
 /// 借鉴 Jai 语言 <c>compiler_create_workspace</c> 的编译工作台：
 /// 支持 <c>.erc</c>（角色/配置）→ <c>.ers</c>（通用脚本）→ <c>.erk</c>（角色口上）三层顺序编译，
 /// 自动将 <c>.erc</c> 声明的 <c>trait</c>/<c>chara</c> 注入编译器类型目录，支持消息拦截、动态 <c>AddBuildString</c> 与多格式本地化导出。
 /// </summary>
-public sealed class EraWorkspace
+public sealed partial class EraWorkspace
 {
     private sealed record BuildInput(string VirtualPath, string Source, EraFileKind FileKind, string? BaseRelativePath = null);
 
@@ -522,6 +376,8 @@ public sealed class EraWorkspace
         var messageLog = new List<EraWorkspaceMessage>();
         var compiledExports = new Dictionary<string, EraModuleExports>(StringComparer.OrdinalIgnoreCase);
         var resolvedConfigDefaults = new Dictionary<string, List<ConfigEntry>>(StringComparer.OrdinalIgnoreCase);
+        var ownConfigDefaults = new Dictionary<string, List<ConfigEntry>>(StringComparer.OrdinalIgnoreCase);
+        var resetConfigDefaultsPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var allParsedAsts = new List<EraScriptFile>();
         var allGeneratedSources = new List<EraGeneratedSource>();
         bool generatorsExecuted = false;
@@ -713,19 +569,83 @@ public sealed class EraWorkspace
             foreach (var p in batchPathSet) knownPaths.Add(p);
             foreach (var p in resolvedConfigDefaults.Keys) knownPaths.Add(p);
 
-            var (orderedIndices, cycleDiagsByPath) = OrderBatchByDependencies(parsedNodes, batchPathSet, knownPaths);
+            var (orderedIndices, cycleDiagsByPath) = OrderBatchByDependencies(
+                parsedNodes,
+                batchPathSet,
+                knownPaths,
+                autoIncludeConfigDefaults: batchKind == EraFileKind.Config && Options.AutoIncludeConfigDefaults);
 
-            // 2.5 .erc 批次预登记：先将本批次全部 .erc 声明的 trait / chara 注册到目录，避免 chara/*.erc 与 world.erc 文件名顺序影响跨文件素質校验
+            // 2.5 .erc 批次预登记：先收集全部文件级 defaults、const 类型与实体定义（支持 extends 继承展开），
+            //     再统一注册到目录并执行跨文件重复键/重复 ID/断链引用校验（ERA228 / ERA229）
+            var resolvedEntityBaseEntries = new Dictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>();
+            var configCrossRefDiagsByPath = new Dictionary<string, List<EraDiagnostic>>(StringComparer.OrdinalIgnoreCase);
             if (batchKind == EraFileKind.Config)
             {
+                // 预计算每个 .erc 文件继承后的 defaults（按拓扑顺序，支持祖先 _defaults.erc 自动继承与多层 includes）
+                var preResolvedDefaults = new Dictionary<string, List<ConfigEntry>>(resolvedConfigDefaults, StringComparer.OrdinalIgnoreCase);
+                var preOwnDefaults = new Dictionary<string, List<ConfigEntry>>(ownConfigDefaults, StringComparer.OrdinalIgnoreCase);
+                var preResetPaths = new HashSet<string>(resetConfigDefaultsPaths, StringComparer.OrdinalIgnoreCase);
+                var rawEntityEntries = new Dictionary<(string Kind, string Key), (ConfigDecl Decl, string Path, List<ConfigEntry> Defaults)>();
+
                 foreach (int idx in orderedIndices)
                 {
-                    var (_, preAst, _) = parsedNodes[idx];
-                    if (preAst is not null)
+                    var (preInput, preAst, preDiags) = parsedNodes[idx];
+                    if (preAst is null || preDiags.Count > 0) continue;
+
+                    if (HasResetInheritedDefaults(preAst))
                     {
-                        RegisterConfigSymbolsToCatalog(preAst, Compiler.Catalog);
+                        preResetPaths.Add(preInput.VirtualPath);
+                    }
+
+                    var (inh, explicitInh) = CollectInheritedDefaults(
+                        preInput.VirtualPath,
+                        preAst,
+                        preResolvedDefaults,
+                        preOwnDefaults,
+                        preResetPaths,
+                        Options.AutoIncludeConfigDefaults);
+                    var runningDefaults = new List<ConfigEntry>(inh);
+                    var ownAndExplicit = new List<ConfigEntry>(explicitInh);
+                    var constTypes = CollectFileConstTypes(preAst);
+                    foreach (var d in preAst.Declarations)
+                    {
+                        if (d is DefaultsDecl def)
+                        {
+                            AppendDefaultsEntries(runningDefaults, def);
+                            AppendDefaultsEntries(ownAndExplicit, def);
+                        }
+                        else if (d is ConfigDecl cfg)
+                        {
+                            var snapshotDefaults = new List<ConfigEntry>(runningDefaults);
+                            if (!string.IsNullOrWhiteSpace(cfg.Key))
+                            {
+                                var ek = (cfg.Kind.ToLowerInvariant(), cfg.Key);
+                                rawEntityEntries.TryAdd(ek, (cfg, preInput.VirtualPath, snapshotDefaults));
+                            }
+
+                            Compiler.Catalog.RegisterConfigSchema(cfg, snapshotDefaults, constTypes);
+                        }
+                    }
+
+                    if (ownAndExplicit.Count > 0) preOwnDefaults[preInput.VirtualPath] = ownAndExplicit;
+                    if (runningDefaults.Count > 0) preResolvedDefaults[preInput.VirtualPath] = runningDefaults;
+                }
+
+                // 展开实体级 extends("base_key") 继承链，并复写强类型 Schema
+                foreach (var (ek, info) in rawEntityEntries)
+                {
+                    var chain = ResolveEntityExtendsEntries(ek, rawEntityEntries, configCrossRefDiagsByPath);
+                    if (chain.Count > 0)
+                    {
+                        resolvedEntityBaseEntries[ek] = chain;
+                        var combinedBase = new List<ConfigEntry>(info.Defaults);
+                        combinedBase.AddRange(chain);
+                        Compiler.Catalog.RegisterConfigSchema(info.Decl, combinedBase);
                     }
                 }
+
+                // 工作区级 .erc 唯一性与跨实体断链校验（重复键/重复 id 报 ERA228，悬空引用报 ERA229）
+                ValidateWorkspaceConfigIntegrity(orderedIndices, parsedNodes, Compiler.Catalog, configCrossRefDiagsByPath);
             }
 
             // 3. 按依赖拓扑顺序执行符号注册、跨文件类型检查与 Lua 代码发射
@@ -745,12 +665,6 @@ public sealed class EraWorkspace
                     }
 
                     continue;
-                }
-
-                // .erc 角色与配置先行：自动将声明的 trait / chara 注册到当前工作台类型目录，供后续 .ers/.erk 静态校验！
-                if (ast.FileKind == EraFileKind.Config)
-                {
-                    RegisterConfigSymbolsToCatalog(ast, Compiler.Catalog);
                 }
 
                 await EmitAsync(new EraWorkspaceMessage(EraWorkspaceMessageKind.FileParsed, Name, FilePath: input.VirtualPath, Ast: ast, FileKind: input.FileKind));
@@ -783,6 +697,11 @@ public sealed class EraWorkspace
                     fileDiags.AddRange(cycleDiags);
                 }
 
+                if (configCrossRefDiagsByPath.TryGetValue(input.VirtualPath, out var crossDiags))
+                {
+                    fileDiags.AddRange(crossDiags);
+                }
+
                 fileDiags.AddRange(typeResult.Diagnostics);
                 fileDiags.AddRange(ptDiags);
                 fileDiags = Options.Diagnostics.Filter(fileDiags);
@@ -804,12 +723,33 @@ public sealed class EraWorkspace
                 // 即使后续发射因告警失败，也先登记已解析出的导出符号与默认配置，供下游文件产出准确语义诊断
                 compiledExports[input.VirtualPath] = typeResult.Exports;
 
-                // 静态合并 .erc 跨文件 include 与多级 defaults
-                var inheritedDefaults = CollectInheritedDefaults(input.VirtualPath, ast, resolvedConfigDefaults);
+                // 静态合并 .erc 祖先自动默认（_defaults.erc / defaults.erc）、显式 include 与多级 defaults
+                if (HasResetInheritedDefaults(ast))
+                {
+                    resetConfigDefaultsPaths.Add(input.VirtualPath);
+                }
+
+                var (inheritedDefaults, explicitInheritedDefaults) = CollectInheritedDefaults(
+                    input.VirtualPath,
+                    ast,
+                    resolvedConfigDefaults,
+                    ownConfigDefaults,
+                    resetConfigDefaultsPaths,
+                    batchKind == EraFileKind.Config && Options.AutoIncludeConfigDefaults);
                 var combinedDefaults = new List<ConfigEntry>(inheritedDefaults);
+                var ownDefaults = new List<ConfigEntry>(explicitInheritedDefaults);
                 foreach (var decl in ast.Declarations)
                 {
-                    if (decl is DefaultsDecl def) combinedDefaults.AddRange(def.Entries);
+                    if (decl is DefaultsDecl def)
+                    {
+                        AppendDefaultsEntries(combinedDefaults, def);
+                        AppendDefaultsEntries(ownDefaults, def);
+                    }
+                }
+
+                if (ownDefaults.Count > 0)
+                {
+                    ownConfigDefaults[input.VirtualPath] = ownDefaults;
                 }
 
                 if (combinedDefaults.Count > 0)
@@ -831,7 +771,8 @@ public sealed class EraWorkspace
                     ast,
                     typeResult,
                     EraEmitOptions.ForTarget(Options.TargetLua, Options.EmitLuaAnnotations),
-                    inheritedDefaults.Count > 0 ? inheritedDefaults : null);
+                    inheritedDefaults.Count > 0 ? inheritedDefaults : null,
+                    resolvedEntityBaseEntries.Count > 0 ? resolvedEntityBaseEntries : null);
                 var okResult = new EraCompileResult(true, ast, luaCode, sourceMap, fileDiags, ptEntries, typeResult);
 
                 string? emittedPath = null;
@@ -1020,298 +961,6 @@ public sealed class EraWorkspace
             build.Diagnostics);
     }
 
-    private static (List<int> OrderedIndices, Dictionary<string, List<EraDiagnostic>> CycleDiagsByPath)
-        OrderBatchByDependencies(
-            List<(BuildInput Input, EraScriptFile? Ast, IReadOnlyList<EraDiagnostic> ParseDiags)> nodes,
-            HashSet<string> batchPathSet,
-            HashSet<string> knownPaths)
-    {
-        int n = nodes.Count;
-        var pathToIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < n; i++)
-        {
-            pathToIndex[nodes[i].Input.VirtualPath] = i;
-        }
-
-        // deps[u] = u 依赖的同批节点列表（附带原始声明 Span 供循环依赖精确报错）
-        var deps = new List<(int Target, SourceSpan Span)>[n];
-        for (int i = 0; i < n; i++) deps[i] = [];
-
-        for (int i = 0; i < n; i++)
-        {
-            var ast = nodes[i].Ast;
-            if (ast is null) continue;
-            string curPath = nodes[i].Input.VirtualPath;
-
-            foreach (var decl in ast.Declarations)
-            {
-                string? rawRef = decl switch
-                {
-                    ImportDecl imp => imp.ModulePath,
-                    IncludeDecl inc => inc.Path,
-                    _ => null,
-                };
-                if (rawRef is null) continue;
-
-                string? resolved = ResolveModuleVirtualPath(curPath, rawRef, knownPaths);
-                if (resolved is not null && batchPathSet.Contains(resolved) && pathToIndex.TryGetValue(resolved, out int depIdx))
-                {
-                    deps[i].Add((depIdx, decl.Span));
-                }
-            }
-        }
-
-        // 1. DFS 三色检测循环依赖（ERA220），同时标记回边避免拓扑排序死锁
-        var state = new int[n]; // 0=未访问, 1=访问中, 2=已完成
-        var stack = new List<int>();
-        var brokenEdges = new HashSet<(int From, int To)>();
-        var cycleDiagsByPath = new Dictionary<string, List<EraDiagnostic>>(StringComparer.OrdinalIgnoreCase);
-
-        void Dfs(int u)
-        {
-            state[u] = 1;
-            stack.Add(u);
-            foreach (var (v, span) in deps[u])
-            {
-                if (state[v] == 1)
-                {
-                    brokenEdges.Add((u, v));
-                    int startIdx = stack.IndexOf(v);
-                    var cycleNames = stack.Skip(startIdx).Select(i => nodes[i].Input.VirtualPath).Append(nodes[v].Input.VirtualPath);
-                    string fromPath = nodes[u].Input.VirtualPath;
-                    if (!cycleDiagsByPath.TryGetValue(fromPath, out var list))
-                    {
-                        list = [];
-                        cycleDiagsByPath[fromPath] = list;
-                    }
-
-                    list.Add(new EraDiagnostic(
-                        "ERA220",
-                        DiagnosticSeverity.Error,
-                        $"检测到循环模块依赖：{string.Join(" -> ", cycleNames)}。",
-                        span));
-                }
-                else if (state[v] == 0)
-                {
-                    Dfs(v);
-                }
-            }
-
-            stack.RemoveAt(stack.Count - 1);
-            state[u] = 2;
-        }
-
-        for (int i = 0; i < n; i++)
-        {
-            if (state[i] == 0) Dfs(i);
-        }
-
-        // 2. Kahn 拓扑排序（依赖在前、使用方在后，平局时严格保持原始入队顺序）
-        var inDegree = new int[n];
-        var dependents = new List<int>[n];
-        for (int i = 0; i < n; i++) dependents[i] = [];
-
-        for (int u = 0; u < n; u++)
-        {
-            var seen = new HashSet<int>();
-            foreach (var (v, _) in deps[u])
-            {
-                if (brokenEdges.Contains((u, v)) || !seen.Add(v)) continue;
-                dependents[v].Add(u);
-                inDegree[u]++;
-            }
-        }
-
-        var ready = new PriorityQueue<int, int>();
-        for (int i = 0; i < n; i++)
-        {
-            if (inDegree[i] == 0) ready.Enqueue(i, i);
-        }
-
-        var ordered = new List<int>(n);
-        while (ready.Count > 0)
-        {
-            int cur = ready.Dequeue();
-            ordered.Add(cur);
-            foreach (int next in dependents[cur])
-            {
-                inDegree[next]--;
-                if (inDegree[next] == 0) ready.Enqueue(next, next);
-            }
-        }
-
-        if (ordered.Count < n)
-        {
-            var emitted = new HashSet<int>(ordered);
-            for (int i = 0; i < n; i++)
-            {
-                if (!emitted.Contains(i)) ordered.Add(i);
-            }
-        }
-
-        return (ordered, cycleDiagsByPath);
-    }
-
-    private Dictionary<string, EraModuleExports> BuildFileImportMap(
-        string currentVirtualPath,
-        string boundaryVirtualPath,
-        EraScriptFile ast,
-        Dictionary<string, EraModuleExports> compiledExports,
-        IEraFileSystem? fileSystem)
-    {
-        var map = new Dictionary<string, EraModuleExports>(StringComparer.OrdinalIgnoreCase);
-        var knownKeys = new HashSet<string>(compiledExports.Keys, StringComparer.OrdinalIgnoreCase);
-
-        foreach (var decl in ast.Declarations)
-        {
-            if (decl is not ImportDecl imp) continue;
-            string? resolved = ResolveModuleVirtualPath(currentVirtualPath, imp.ModulePath, knownKeys);
-            if (resolved is not null && compiledExports.TryGetValue(resolved, out var mod))
-            {
-                map[imp.ModulePath] = mod;
-                map[resolved] = mod;
-                continue;
-            }
-
-            // 未在工作台编译队列中的工作区内 .lua 或已挂载外部模块（@alias/...）：通过沙箱 VFS 自动推导/编译导出！
-            if (fileSystem is not null)
-            {
-                try
-                {
-                    string? vfsResolved = fileSystem.ResolveImportPath(imp.ModulePath, boundaryVirtualPath);
-                    if (vfsResolved is null) continue;
-
-                    if (compiledExports.TryGetValue(vfsResolved, out var cachedMod))
-                    {
-                        map[imp.ModulePath] = cachedMod;
-                        map[vfsResolved] = cachedMod;
-                        continue;
-                    }
-
-                    if (vfsResolved.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string luaSrc = fileSystem.ReadAllText(vfsResolved);
-                        var luaExports = LuaAnnotationLoader.AnalyzeModule(luaSrc, vfsResolved, Compiler.Catalog);
-                        compiledExports[vfsResolved] = luaExports;
-                        map[imp.ModulePath] = luaExports;
-                        map[vfsResolved] = luaExports;
-                    }
-                    else if (vfsResolved.StartsWith('@') &&
-                             vfsResolved.EndsWith(".ers", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string extSrc = fileSystem.ReadAllText(vfsResolved);
-                        var extCompiled = Compiler.Compile(
-                            extSrc,
-                            vfsResolved,
-                            useCache: false,
-                            fileSystem: fileSystem,
-                            enforceWorkspaceBoundary: Options.EnforceWorkspaceImportBoundary);
-                        if (extCompiled.TypeInfo is not null)
-                        {
-                            compiledExports[vfsResolved] = extCompiled.TypeInfo.Exports;
-                            map[imp.ModulePath] = extCompiled.TypeInfo.Exports;
-                            map[vfsResolved] = extCompiled.TypeInfo.Exports;
-                        }
-                    }
-                }
-                catch (EraSecurityException)
-                {
-                    // 越界或未授权外部模块交由 EraTypeChecker 统一产出 ERA226 诊断
-                }
-            }
-        }
-
-        return map;
-    }
-
-    private static List<ConfigEntry> CollectInheritedDefaults(
-        string currentVirtualPath,
-        EraScriptFile ast,
-        Dictionary<string, List<ConfigEntry>> resolvedConfigDefaults)
-    {
-        var inherited = new List<ConfigEntry>();
-        var knownKeys = new HashSet<string>(resolvedConfigDefaults.Keys, StringComparer.OrdinalIgnoreCase);
-
-        foreach (var decl in ast.Declarations)
-        {
-            if (decl is not IncludeDecl inc) continue;
-            string? resolved = ResolveModuleVirtualPath(currentVirtualPath, inc.Path, knownKeys);
-            if (resolved is not null && resolvedConfigDefaults.TryGetValue(resolved, out var entries))
-            {
-                inherited.AddRange(entries);
-            }
-        }
-
-        return inherited;
-    }
-
-    private static string? ResolveModuleVirtualPath(string fromVirtualPath, string rawSpecifier, HashSet<string> knownPaths)
-    {
-        string spec = rawSpecifier.Replace('\\', '/').Trim();
-        if (string.IsNullOrEmpty(spec)) return null;
-
-        var candidates = new List<string>();
-        if (spec.StartsWith("./", StringComparison.Ordinal) || spec.StartsWith("../", StringComparison.Ordinal))
-        {
-            string? dir = Path.GetDirectoryName(fromVirtualPath.Replace('\\', '/'))?.Replace('\\', '/');
-            string combined = string.IsNullOrEmpty(dir) ? spec : $"{dir}/{spec}";
-            candidates.Add(NormalizeVirtualPath(combined));
-        }
-        else
-        {
-            string normalized = NormalizeVirtualPath(spec);
-            candidates.Add(normalized);
-
-            // 也支持同目录下无 "./" 前缀的相对引用（如 include "base_defaults.erc"）
-            string? dir = Path.GetDirectoryName(fromVirtualPath.Replace('\\', '/'))?.Replace('\\', '/');
-            if (!string.IsNullOrEmpty(dir))
-            {
-                candidates.Add(NormalizeVirtualPath($"{dir}/{spec}"));
-            }
-        }
-
-        foreach (string cand in candidates)
-        {
-            if (knownPaths.Contains(cand)) return cand;
-            foreach (string ext in new[] { ".ers", ".erc", ".erk" })
-            {
-                string withExt = cand + ext;
-                if (knownPaths.Contains(withExt)) return withExt;
-            }
-        }
-
-        return null;
-    }
-
-    private static string NormalizeVirtualPath(string path)
-    {
-        var segments = path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
-        var stack = new List<string>(segments.Length);
-        foreach (string seg in segments)
-        {
-            if (seg == ".") continue;
-            if (seg == "..")
-            {
-                if (stack.Count > 0) stack.RemoveAt(stack.Count - 1);
-                continue;
-            }
-
-            stack.Add(seg);
-        }
-
-        return string.Join('/', stack);
-    }
-
-    private static void RegisterConfigSymbolsToCatalog(EraScriptFile ast, HostTypeCatalog catalog)
-    {
-        foreach (var decl in ast.Declarations)
-        {
-            if (decl is ConfigDecl cfg)
-            {
-                catalog.RegisterConfigSchema(cfg);
-            }
-        }
-    }
 
     private static string ComputeOutputLuaRelativePath(string virtualPath, EraFileKind kind)
     {

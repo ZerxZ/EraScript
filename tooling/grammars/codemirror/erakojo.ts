@@ -9,8 +9,8 @@ interface EraKojoState {
   lineMode: "start" | "script" | "dialogue";
 }
 const HOOK_DIRECTIVES = new Set(["COMMAND", "DAILY", "EVENT", "KOJO", "TALK"]);
-const CONTROL_DIRECTIVES = new Set(["CHOICE", "DO", "ELSE", "ELSEIF", "IF", "IMPORT", "RETURN"]);
-const CHOICE_META_KEYS = new Set(["ID", "IF", "LOCK", "REASON", "WHEN"]);
+const CONTROL_DIRECTIVES = new Set(["BREAK", "CALL", "CASE", "CHOICE", "CONTINUE", "DO", "ELSE", "ELSEIF", "IF", "IMPORT", "JUMP", "MATCH", "RANDOM", "RETURN", "WHILE"]);
+const CHOICE_META_KEYS = new Set(["ID", "IF", "LOCK", "REASON", "WEIGHT", "WHEN"]);
 
 export const eraKojoStreamParser: EraStreamParser<EraKojoState> = {
   name: "erakojo",
@@ -77,11 +77,11 @@ export const eraKojoStreamParser: EraStreamParser<EraKojoState> = {
         return "meta";
       }
 
-      if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*(?=\s*(?:\([A-Za-z_][A-Za-z0-9_]*\))?\s*[:：])/)) {
+      if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*(?=(?:\.[A-Za-z_][A-Za-z0-9_]*)?\s*[:：](?!\/\/))/)) {
         return "className";
       }
 
-      if (stream.match(/^\([A-Za-z_][A-Za-z0-9_]*\)(?=\s*[:：])/)) {
+      if (stream.match(/^\.[A-Za-z_][A-Za-z0-9_]*(?=\s*[:：])/)) {
         return "atom";
       }
 

@@ -21,7 +21,9 @@ zero legacy EraBasic/ERB ork-tech).
 
 ## 2. Complete Object-First `.erc` Blueprint (Xmake-Style)
 
-### Shared Character Defaults (`data/base_defaults.erc`)
+### Shared Character Defaults (`data/chara/_defaults.erc` — Auto-Inherited)
+Place `_defaults.erc` (or `defaults.erc`) in a directory and every `.erc` file in that directory and its subdirectories inherits it automatically in outer-to-inner order (no repeated `includes(...)` needed; use `defaults("chara")` in root `data/_defaults.erc` to scope defaults by entity kind, or `no_auto_defaults()` to opt out):
+
 ```erc
 set_stamina(1000)
 set_energy(1000)
@@ -29,14 +31,18 @@ add_talents("cheerful")
 set_schedule({ morning: "counter", afternoon: "counter", evening: "terrace" })
 ```
 
-### World & Schema Definitions (`data/world.erc`)
+### Split Domain Data Files (Single Responsibility — Avoid Monolithic `world.erc`)
+Keep each domain in its own `.erc` file (or subfolder with its own `_defaults.erc` for large games): `data/game.erc`, `data/talents.erc`, `data/flags.erc`, `data/items.erc`, `data/locations.erc`, `data/chara/*.erc`. `EraWorkspace` recursively discovers and cross-validates all of them automatically.
+
 ```erc
+// data/game.erc
 game("starlight_cafe")
     set_name("星光咖啡馆")
     set_version("0.2.0")
     set_min_save_version("0.1.0")
     set_starting_coins(300)
 
+// data/talents.erc
 talent("barista_ace")
     set_name("首席咖啡师")
     set_category("skill")
@@ -58,27 +64,28 @@ talent("element")
     set_values("light", "dark", "earth", "water", "fire", "wind")
     set_labels({ light: "光", dark: "暗", earth: "地", water: "水", fire: "炎", wind: "风" })
 
+// data/flags.erc
 flag("vip_guest")
     set_name("星光贵宾")
     set_scope("global")
     set_type("bool")
     set_default(false)
 
+// data/items.erc
 item("star_beans")
     set_name("星尘烘焙豆")
     set_price(120)
     set_consumable(true)
     set_max_stack(99)
 
+// data/locations.erc
 location("counter")
     set_name("吧台主位")
     set_desc("能闻到现磨咖啡香气的木质长吧台。")
 ```
 
-### Character File (`data/chara/aria.erc`)
+### Character File (`data/chara/aria.erc` — Zero `includes` Boilerplate)
 ```erc
-includes("../base_defaults.erc")
-
 chara("aria")
     set_id(1001)
     set_name("艾莉娅")

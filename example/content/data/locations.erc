@@ -1,0 +1,10 @@
+// example/content/data/locations.erc
+// 场景地点定义表（自动参与角色 schedule 与地点 connections 断链校验 ERA229）
+
+location("counter")
+    set_name("吧台主位")
+    set_desc("能闻到现磨咖啡香气的木质长吧台。")
+
+location("terrace")
+    set_name("露台夜席")
+    set_desc("晚风轻拂、抬头即可望见星空的露天座席。")

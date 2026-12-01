@@ -323,21 +323,7 @@ public sealed class EraRuntime : IDisposable
     /// </summary>
     public EraRuntime SuppressHints(params string[] codes)
     {
-        if (codes.Length == 0)
-        {
-            _compiler.DiagnosticOptions = EraDiagnosticOptions.Quiet();
-        }
-        else
-        {
-            foreach (string code in codes)
-            {
-                if (!string.IsNullOrWhiteSpace(code))
-                {
-                    _compiler.DiagnosticOptions.SuppressedCodes.Add(code.Trim());
-                }
-            }
-        }
-
+        EraRuntimeHelpers.SuppressHints(_compiler, codes);
         return this;
     }
 
@@ -356,11 +342,7 @@ public sealed class EraRuntime : IDisposable
     public EraRuntime SetCharacter(string name, LuaValue charaObject)
     {
         _state.Environment[name] = charaObject;
-        if (_compiler.Catalog.NamedTypes.TryGetValue("Chara", out var charaType))
-        {
-            _compiler.Catalog.RegisterGlobal(name, charaType);
-        }
-
+        EraRuntimeHelpers.RegisterCharacterTypeIfMissing(_compiler.Catalog, name);
         return this;
     }
 
@@ -388,13 +370,8 @@ public sealed class EraRuntime : IDisposable
         string configSource,
         string filePath = "<config>.erc",
         bool throwOnCompileErrors = true,
-        CancellationToken ct = default)
-    {
-        string normalized = Path.GetExtension(filePath).Equals(".erc", StringComparison.OrdinalIgnoreCase)
-            ? filePath
-            : $"{filePath}.erc";
-        return ExecuteAsync(configSource, normalized, throwOnCompileErrors, ct);
-    }
+        CancellationToken ct = default) =>
+        ExecuteAsync(configSource, EraRuntimeHelpers.EnsureExtension(filePath, ".erc"), throwOnCompileErrors, ct);
 
     /// <summary>
     /// 加载并执行一份角色口上文件（强制按 <c>.erk</c> 边界校验），自动将特性钩子注册至 <see cref="Hooks"/>。
@@ -403,13 +380,8 @@ public sealed class EraRuntime : IDisposable
         string kojoSource,
         string filePath = "<kojo>.erk",
         bool throwOnCompileErrors = true,
-        CancellationToken ct = default)
-    {
-        string normalized = Path.GetExtension(filePath).Equals(".erk", StringComparison.OrdinalIgnoreCase)
-            ? filePath
-            : $"{filePath}.erk";
-        return ExecuteAsync(kojoSource, normalized, throwOnCompileErrors, ct);
-    }
+        CancellationToken ct = default) =>
+        ExecuteAsync(kojoSource, EraRuntimeHelpers.EnsureExtension(filePath, ".erk"), throwOnCompileErrors, ct);
 
     /// <summary>
     /// 编译并执行一段 EraScript 源码（自动按后缀识别 <c>.erc</c> 角色配置 / <c>.erk</c> 口上 / <c>.ers</c> 通用脚本）。
@@ -611,7 +583,8 @@ public sealed class EraRuntime : IDisposable
             LuaTable? argsTable = ctx.HasArgument(2) && ctx.GetArgument(2).TryRead<LuaTable>(out var t) ? t : null;
             var handler = ctx.GetArgument<LuaFunction>(3);
 
-            Hooks.Register(attrName, funcName, argsTable, handler);
+            string? currentFile = _executingFileStack.Count > 0 ? _executingFileStack.Peek() : null;
+            Hooks.Register(attrName, funcName, argsTable, handler, currentFile);
             return new(ctx.Return());
         });
 
@@ -740,8 +713,13 @@ public sealed class EraRuntime : IDisposable
     private void HydrateTypedConfigGlobal(string kind, string? key, LuaTable data)
     {
         string kindLower = kind.ToLowerInvariant();
-        if (kindLower == "game" && string.IsNullOrWhiteSpace(key))
+        if (kindLower == "game")
         {
+            if (!string.IsNullOrWhiteSpace(key) && data["id"].Type == LuaValueType.Nil)
+            {
+                data["id"] = key;
+            }
+
             if (_state.Environment["Game"].TryRead<LuaTable>(out var existing))
             {
                 foreach (var kv in data)
@@ -789,8 +767,43 @@ public sealed class EraRuntime : IDisposable
         return d.ToString("G", CultureInfo.InvariantCulture);
     }
 
+    /// <summary>当前运行时内置的一等协程挂起调度器（随 <see cref="Dispose"/> 自动安全取消全部挂起协程）。</summary>
+    public EraCoroutineScheduler Coroutines { get; } = new();
+
+    /// <summary>
+    /// 零解析、零磁盘 IO 直接加载离线预编译 <see cref="Packaging.EraBundle"/>（完整保留 SourceMap 行号与标识符还原）。
+    /// </summary>
+    public async ValueTask LoadBundleAsync(Packaging.EraBundle bundle, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(bundle);
+        foreach (var entry in bundle.Entries)
+        {
+            _sourceMaps[entry.VirtualPath] = entry.SourceMap;
+            _executingFileStack.Push(entry.VirtualPath);
+            try
+            {
+                var retVals = await _state.DoStringAsync(entry.LuaCode, chunkName: entry.VirtualPath, ct);
+                if (entry.FileKind == Ast.EraFileKind.Script && retVals.Length > 0)
+                {
+                    _moduleCache[entry.VirtualPath] = retVals[0];
+                    _moduleCache["./" + entry.VirtualPath] = retVals[0];
+                    _moduleCache["./" + Path.GetFileName(entry.VirtualPath)] = retVals[0];
+                }
+            }
+            catch (LuaRuntimeException ex)
+            {
+                throw RemapRuntimeException(entry.VirtualPath, ex);
+            }
+            finally
+            {
+                if (_executingFileStack.Count > 0) _executingFileStack.Pop();
+            }
+        }
+    }
+
     public void Dispose()
     {
+        Coroutines.Dispose();
         _state.Dispose();
     }
 }

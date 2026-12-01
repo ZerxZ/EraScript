@@ -66,11 +66,14 @@ public sealed record IncludeDecl(
 public sealed record ConfigEntry(
     string Key,
     EraExpr Value,
-    SourceSpan Span);
+    SourceSpan Span,
+    string? TargetKind = null);
 
 public sealed record DefaultsDecl(
     IReadOnlyList<ConfigEntry> Entries,
-    SourceSpan Span) : EraDecl(Span);
+    SourceSpan Span,
+    string? TargetKind = null,
+    bool ResetInherited = false) : EraDecl(Span);
 
 public sealed record ConfigDecl(
     string Kind,

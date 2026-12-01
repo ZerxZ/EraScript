@@ -109,17 +109,17 @@ KOJO first_meet
     DO bgm("night_theme")
 
     夜色降临，街道外下起了细雨。
-    alice(surprised): 咦？[-]你这么晚还在这里吗？
-    rival(smirk)：哼，[shake]别浪费时间了。
-    (smile): 一起加油吧，{player}！
+    alice.surprised: 咦？[-]你这么晚还在这里吗？
+    rival.smirk：哼，[shake]别浪费时间了。
+    .smile: 一起加油吧，{player}！
 
     IF alice.traits.lover
-        (blush): 有你在真好！
+        .blush: 有你在真好！
 
     CHOICE "solo" 独自迎战
         DO world.dp += 100
     CHOICE "coop" 和搭档配合 [LOCK: alice.favor < 50, REASON: "需要好感 >= 50"]
-        alice(happy): 交给我吧！
+        alice.happy: 交给我吧！
 
     DO {
         const bonus = Math.floor(alice.favor / 5)

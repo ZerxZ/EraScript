@@ -19,6 +19,10 @@ public sealed record LspRange(LspPosition Start, LspPosition End);
 
 public sealed record LspLocation(string Uri, LspRange Range);
 
+public sealed record LspTextEdit(LspRange Range, string NewText);
+
+public sealed record LspWorkspaceEdit(IReadOnlyDictionary<string, IReadOnlyList<LspTextEdit>> Changes);
+
 public sealed record LspDiagnostic(
     LspRange Range,
     int Severity,

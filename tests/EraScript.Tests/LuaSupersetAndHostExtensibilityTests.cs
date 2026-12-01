@@ -315,21 +315,21 @@ public sealed class LuaSupersetAndHostExtensibilityTests
                 夜风轻拂过街道。
                 If you listen closely, the rain is stopping.
                 DO NOT DISTURB signs hang on the door.
-                alice(surprised)：咦？这么晚还没休息吗？
-                (smile)：那我们一起聊聊吧！
+                alice.surprised：咦？这么晚还没休息吗？
+                .smile：那我们一起聊聊吧！
 
                 @IF alice.favor >= 50
-                    (blush)：其实一直很想见你。
+                    .blush：其实一直很想见你。
                 @ELSEIF alice.favor >= 10
-                    (happy)：今天也很开心。
+                    .happy：今天也很开心。
                 @ELSE
-                    (smile)：初次见面，请多指教。
+                    .smile：初次见面，请多指教。
 
                 @CHOICE "chat" 一起喝茶 [LOCK: alice.favor < 20, REASON: "需要好感 >= 20"]
-                    alice(happy)：太好了！
+                    alice.happy：太好了！
                     @DO alice.favor += 10
                 @CHOICE "bye" 下次再见
-                    (smile)：晚安！
+                    .smile：晚安！
 
                 @RETURN true
             """;
@@ -483,7 +483,7 @@ public sealed class LuaSupersetAndHostExtensibilityTests
             @KOJO ace_summon
                 @IF ctx.by_player && ctx.card_code == 38033121
                     @DO duel_cutin("王牌降临！")
-                    (excited)：就决定是你了！
+                    .excited：就决定是你了！
             """;
         var (erkCompiled, _) = await rt.LoadKojoAsync(duelErk, "kojo/alice/duel.erk");
         Assert.True(erkCompiled.Success, string.Join("; ", erkCompiled.Diagnostics));

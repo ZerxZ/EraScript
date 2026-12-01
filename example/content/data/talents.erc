@@ -1,0 +1,32 @@
+// example/content/data/talents.erc
+// 素質定义表（支持 bool / graded / enum 三形态，编译期静态校验）
+
+// 1. 布尔型素質（默认 kind = "bool"）
+talent("barista_ace")
+    set_name("首席咖啡师")
+    set_category("skill")
+    set_desc("擅长手冲与拉花，冲泡评分获得额外加成。")
+    set_order(10)
+
+talent("regular_magnet")
+    set_name("常客引力")
+    set_category("personality")
+    set_desc("温和亲切的气场，容易让访客放松下来。")
+    set_order(20)
+
+// 2. 分级 / 双向极性素質（kind = "graded"）
+talent("bravery")
+    set_name("胆量")
+    set_category("personality")
+    set_kind("graded")
+    set_range(-1, 1)
+    set_default(0)
+    set_labels({ "-1": "怯懦", "0": "普通", "1": "坚毅" })
+
+// 3. 离散枚举素質（kind = "enum"）
+talent("element")
+    set_name("属性")
+    set_category("faction")
+    set_kind("enum")
+    set_values("light", "dark", "earth", "water", "fire", "wind")
+    set_labels({ light: "光", dark: "暗", earth: "地", water: "水", fire: "炎", wind: "风" })

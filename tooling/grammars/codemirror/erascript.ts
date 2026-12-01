@@ -27,7 +27,7 @@ interface EraScriptState {
   inTemplate: boolean;
   templateExprDepth: number;
 }
-const CONTROL_KEYWORDS = new Set(["break", "case", "continue", "defaults", "defer", "do", "else", "elseif", "end", "export", "for", "from", "if", "import", "include", "of", "repeat", "return", "switch", "then", "until", "using", "when", "while", "with"]);
+const CONTROL_KEYWORDS = new Set(["break", "case", "continue", "defer", "do", "else", "elseif", "end", "export", "for", "from", "if", "import", "of", "repeat", "return", "switch", "then", "until", "using", "when", "while", "with"]);
 const WORD_OPERATORS = new Set(["and", "in", "is", "not", "or"]);
 const STORAGE_TYPES = new Set(["class", "const", "enum", "function", "interface", "let", "local", "record"]);
 const STORAGE_MODIFIERS = new Set(["constructor", "get", "new", "partial", "private", "public", "readonly", "set", "static"]);

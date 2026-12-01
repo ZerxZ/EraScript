@@ -84,9 +84,9 @@ public sealed class NuLuaBackendTests
             @TALK(PRIORITY: 250, ONCE: true)
             @KOJO evening_greeting
                 夜风吹过咖啡馆的露台。
-                aria(smile): 辛苦了，{player}！
+                aria.smile: 辛苦了，{player}！
                 @IF aria.favor >= 50
-                    (happy): 今天特别为你准备了特调！
+                    .happy: 今天特别为你准备了特调！
                     @DO aria.favor += 5
                 @RETURN true
             """;

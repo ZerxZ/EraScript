@@ -1,0 +1,9 @@
+// example/content/data/flags.erc
+// 游戏状态标志定义（自动同步至 FlagBag 供 world.flags.<key> 强类型检查）
+
+flag("vip_guest")
+    set_name("星光贵宾")
+    set_scope("global")
+    set_type("bool")
+    set_default(false)
+    set_desc("已解锁夜间隐藏特调菜单。")

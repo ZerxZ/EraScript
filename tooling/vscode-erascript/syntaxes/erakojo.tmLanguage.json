@@ -147,7 +147,7 @@
     "control-directives": {
       "patterns": [
         {
-          "match": "^\\s*(@(?:ELSEIF|ELSE\\s+IF|IF))\\s+(.+)$",
+          "match": "^\\s*(@(?:ELSEIF|ELSE\\s+IF|IF|MATCH|WHILE|CALL|JUMP))\\s+(.+)$",
           "captures": {
             "1": {
               "name": "keyword.control.conditional.erakojo"
@@ -162,7 +162,21 @@
           }
         },
         {
-          "match": "^\\s*(@ELSE)\\b",
+          "begin": "^\\s*(@CASE)\\b",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.control.conditional.erakojo"
+            }
+          },
+          "patterns": [
+            {
+              "include": "source.erascript"
+            }
+          ]
+        },
+        {
+          "match": "^\\s*(@(?:ELSE|RANDOM|BREAK|CONTINUE))\\b",
           "captures": {
             "1": {
               "name": "keyword.control.conditional.erakojo"
@@ -184,7 +198,7 @@
           "patterns": [
             {
               "name": "meta.choice.metadata.erakojo",
-              "begin": "\\[(?=\\s*(?:REASON|LOCK|WHEN|ID|IF)\\s*:)",
+              "begin": "\\[(?=\\s*(?:REASON|WEIGHT|LOCK|WHEN|ID|IF)\\s*:)",
               "end": "\\]",
               "beginCaptures": {
                 "0": {
@@ -198,7 +212,7 @@
               },
               "patterns": [
                 {
-                  "match": "\\b(REASON|LOCK|WHEN|ID|IF)\\s*(:)",
+                  "match": "\\b(REASON|WEIGHT|LOCK|WHEN|ID|IF)\\s*(:)",
                   "captures": {
                     "1": {
                       "name": "variable.parameter.meta.erakojo"
@@ -297,22 +311,19 @@
     "dialogue-line": {
       "patterns": [
         {
-          "begin": "^\\s*([A-Za-z_][A-Za-z0-9_]*)(\\()([A-Za-z_][A-Za-z0-9_]*)(\\))\\s*([:：])",
+          "begin": "^\\s*([A-Za-z_][A-Za-z0-9_]*)(\\.)([A-Za-z_][A-Za-z0-9_]*)\\s*([:：])(?!//)",
           "end": "$",
           "beginCaptures": {
             "1": {
               "name": "entity.name.type.class.speaker.erakojo"
             },
             "2": {
-              "name": "punctuation.section.parens.begin.erakojo"
+              "name": "punctuation.accessor.erakojo"
             },
             "3": {
               "name": "support.constant.expression.erakojo"
             },
             "4": {
-              "name": "punctuation.section.parens.end.erakojo"
-            },
-            "5": {
               "name": "punctuation.separator.dialogue.erakojo"
             }
           },
@@ -324,19 +335,16 @@
           ]
         },
         {
-          "begin": "^\\s*(\\()([A-Za-z_][A-Za-z0-9_]*)(\\))\\s*([:：])",
+          "begin": "^\\s*(\\.)([A-Za-z_][A-Za-z0-9_]*)\\s*([:：])",
           "end": "$",
           "beginCaptures": {
             "1": {
-              "name": "punctuation.section.parens.begin.erakojo"
+              "name": "punctuation.accessor.erakojo"
             },
             "2": {
               "name": "support.constant.expression.erakojo"
             },
             "3": {
-              "name": "punctuation.section.parens.end.erakojo"
-            },
-            "4": {
               "name": "punctuation.separator.dialogue.erakojo"
             }
           },

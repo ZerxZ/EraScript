@@ -172,8 +172,8 @@ public static class EraHighlightJsGenerator
         sb.AppendLine($"      {{ className: \"meta\", begin: /^\\s*@(?:{hooksAlt})\\b/ }},");
         sb.AppendLine($"      {{ className: \"keyword\", begin: /^\\s*@(?:{directivesAlt}|ELSE\\s+IF)\\b/ }},");
         sb.AppendLine($"      {{ className: \"attr\", begin: /\\b(?:{metaAlt})(?=\\s*:)/ }},");
-        sb.AppendLine("      { className: \"title.class\", begin: /^\\s*[A-Za-z_][A-Za-z0-9_]*(?=\\s*(?:\\([A-Za-z_][A-Za-z0-9_]*\\))?\\s*[:：])/ },");
-        sb.AppendLine("      { className: \"symbol\", begin: /\\([A-Za-z_][A-Za-z0-9_]*\\)(?=\\s*[:：])/ },");
+        sb.AppendLine("      { className: \"title.class\", begin: /^\\s*[A-Za-z_][A-Za-z0-9_]*(?=(?:\\.[A-Za-z_][A-Za-z0-9_]*)?\\s*[:：](?!\\/\\/))/ },");
+        sb.AppendLine("      { className: \"symbol\", begin: /\\.[A-Za-z_][A-Za-z0-9_]*(?=\\s*[:：])/ },");
         sb.AppendLine("      { className: \"variable\", begin: /\\{[A-Za-z_][A-Za-z0-9_.]*\\}/ },");
         sb.AppendLine("      { className: \"meta\", begin: /\\[(?:-|&gt;|>|wait|clear|br|shake|flash|color=[^\\]]+)\\]/ },");
         sb.AppendLine("      hljs.QUOTE_STRING_MODE,");

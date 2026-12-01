@@ -1,7 +1,5 @@
 // example/content/data/chara/leo.erc
-// Xmake 风格角色实体对象声明：通过 includes 继承公共默认配置并覆盖素質集合
-
-includes("../base_defaults.erc")
+// Xmake 风格角色实体对象声明：自动继承同目录 _defaults.erc 并覆盖素質集合
 
 chara("leo")
     set_id(1002)

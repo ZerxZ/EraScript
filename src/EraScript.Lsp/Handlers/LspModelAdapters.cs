@@ -82,6 +82,23 @@ internal static class LspModelAdapters
         Range = loc.Range.ToOmni(),
     };
 
+    public static TextEdit ToOmni(this LspTextEdit edit) => new()
+    {
+        Range = edit.Range.ToOmni(),
+        NewText = edit.NewText,
+    };
+
+    public static WorkspaceEdit ToOmni(this LspWorkspaceEdit edit)
+    {
+        var changes = new Dictionary<DocumentUri, IEnumerable<TextEdit>>();
+        foreach (var (uri, edits) in edit.Changes)
+        {
+            changes[DocumentUri.From(uri)] = edits.Select(ToOmni).ToArray();
+        }
+
+        return new WorkspaceEdit { Changes = changes };
+    }
+
     public static SignatureHelp ToOmni(this LspSignatureHelp sig) => new()
     {
         ActiveSignature = sig.ActiveSignature,

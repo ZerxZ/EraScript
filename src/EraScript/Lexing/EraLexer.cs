@@ -58,8 +58,6 @@ public static class EraLexer
             ["export"] = EraTokenKind.Export,
             ["partial"] = EraTokenKind.Partial,
             ["from"] = EraTokenKind.From,
-            ["include"] = EraTokenKind.Include,
-            ["defaults"] = EraTokenKind.Defaults,
             ["true"] = EraTokenKind.True,
             ["false"] = EraTokenKind.False,
             ["null"] = EraTokenKind.Null,
@@ -68,12 +66,6 @@ public static class EraLexer
             ["continue"] = EraTokenKind.Continue,
             ["defer"] = EraTokenKind.Defer,
             ["using"] = EraTokenKind.Using,
-            ["chara"] = EraTokenKind.Chara,
-            ["talent"] = EraTokenKind.Talent,
-            ["flag"] = EraTokenKind.Flag,
-            ["item"] = EraTokenKind.Item,
-            ["location"] = EraTokenKind.Location,
-            ["game"] = EraTokenKind.Game,
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
     private static readonly FrozenDictionary<string, EraTokenKind> Directives =
@@ -278,16 +270,11 @@ public static class EraLexer
                     customConfigKindAliases is not null &&
                     customConfigKindAliases.TryGetValue(ident, out var canonicalCustom))
                 {
-                    tokens.Add(new EraToken(EraTokenKind.CustomConfigKind, canonicalCustom, new SourceSpan(filePath, line, startCol, ident.Length)));
+                    tokens.Add(new EraToken(EraTokenKind.Identifier, canonicalCustom, new SourceSpan(filePath, line, startCol, ident.Length)));
                     continue;
                 }
 
                 var kind = Keywords.GetValueOrDefault(ident, EraTokenKind.Identifier);
-                if (kind == EraTokenKind.Identifier && customConfigKinds is not null && customConfigKinds.Contains(ident))
-                {
-                    kind = EraTokenKind.CustomConfigKind;
-                }
-
                 tokens.Add(new EraToken(kind, ident, new SourceSpan(filePath, line, startCol, ident.Length)));
                 continue;
             }

@@ -14,6 +14,7 @@ public sealed class EraHookEntry
     public required IReadOnlyDictionary<string, LuaValue> NamedArgs { get; init; }
     public required IReadOnlyList<LuaValue> PositionalArgs { get; init; }
     public required LuaFunction Handler { get; init; }
+    public string? SourceFile { get; init; }
     public bool HasFired { get; internal set; }
 }
 
@@ -25,7 +26,7 @@ public sealed class EraHookRegistry
 {
     private readonly Dictionary<string, List<EraHookEntry>> _hooks = new(StringComparer.Ordinal);
 
-    public void Register(string attributeName, string functionName, LuaTable? argsTable, LuaFunction handler)
+    public void Register(string attributeName, string functionName, LuaTable? argsTable, LuaFunction handler, string? sourceFile = null)
     {
         int priority = 0;
         bool once = false;
@@ -74,6 +75,7 @@ public sealed class EraHookRegistry
             NamedArgs = named,
             PositionalArgs = positional,
             Handler = handler,
+            SourceFile = sourceFile,
         });
 
         // 稳定按优先级降序排序（高优先级先执行）
@@ -123,4 +125,19 @@ public sealed class EraHookRegistry
     }
 
     public void Clear() => _hooks.Clear();
+
+    /// <summary>
+    /// 移除由指定源文件注册的全部钩子（供热重载按文件无痕替换钩子使用），返回实际移除条数。
+    /// </summary>
+    public int UnregisterBySourceFile(string sourceFile)
+    {
+        if (string.IsNullOrWhiteSpace(sourceFile)) return 0;
+        int removed = 0;
+        foreach (var list in _hooks.Values)
+        {
+            removed += list.RemoveAll(e => string.Equals(e.SourceFile, sourceFile, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return removed;
+    }
 }

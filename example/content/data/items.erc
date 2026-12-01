@@ -1,0 +1,10 @@
+// example/content/data/items.erc
+// 道具定义表（大型项目亦可拆分为 data/items/*.erc + data/items/_defaults.erc）
+
+item("star_beans")
+    set_name("星尘烘焙豆")
+    set_category("ingredient")
+    set_consumable(true)
+    set_max_stack(99)
+    set_desc("散发淡淡柑橘与焦糖香气的限量咖啡豆。")
+    set_price(120)

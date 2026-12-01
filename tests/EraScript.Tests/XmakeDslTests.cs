@@ -59,13 +59,13 @@ public sealed class XmakeDslTests
             File.WriteAllText(Path.Combine(tempRoot, "kojo", "aria", "opening.erk"), """
                 @TALK(priority: 100)
                 @KOJO opening
-                aria(smile): 早安！
+                aria.smile: 早安！
                 """);
 
             File.WriteAllText(Path.Combine(tempRoot, "kojo", "aria", "debug_test.erk"), """
                 @TALK(priority: 10)
                 @KOJO debug_only
-                aria(smile): 调试用台词。
+                aria.smile: 调试用台词。
                 """);
 
             const string buildScript = """
@@ -284,6 +284,9 @@ public sealed class XmakeDslTests
 
             location("counter")
                 set_name("吧台")
+
+            location("terrace")
+                set_name("露台")
 
             flag("vip")
                 set_name("贵宾")

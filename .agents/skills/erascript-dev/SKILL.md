@@ -28,19 +28,19 @@ Maintainer runbook for the standalone `EraScript` repository (`C:\RiderProject\E
 4. **0 warnings, 0 errors**: `Directory.Build.props` sets `<Nullable>enable</Nullable>` and
    `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`.
 
-## Compiler Pipeline & Source Map
+## Compiler Pipeline & Source Map (SRP Modularized)
 
 | Stage | Primary Files | Key Responsibilities |
 | :--- | :--- | :--- |
-| 1. Lexer | `src/EraScript/Lexing/EraToken.cs`, `EraLexer.cs` | `ReadOnlySpan<char>` tokenization, `SourceSpan`, diagnostics `ERA001`–`ERA005` |
-| 2. AST | `src/EraScript/Ast/AstNodes.cs`, `EraFileKind.cs` | Immutable `sealed record` AST nodes + three-file role model (`.erc` Config, `.erk` Kojo, `.ers` Script) |
-| 3. Parser | `src/EraScript/Parsing/EraParser.cs`, `ErkKojoParser.cs` | Pidgin `Parser<EraToken, T>` for `.ers`/`.erc` + Modern EraBasic text-first `ErkKojoParser` for `.erk` (`ERA100`, `ERA218`) |
-| 4. Semantics | `src/EraScript/Semantics/EraType.cs`, `EraTypeChecker.cs`, `ComptimeEvaluator.cs` | Gradual type inference, call-site untyped specialization, generics & `<T: Constraint>` unification, `ObjectShapeType`, flow narrowing, `#assert`/`#run`/`#complete`/`#through`, `.erc`/`.erk`/`.ers` boundary enforcement (`ERA217`–`ERA219`), `TypeInfo` / `InferredTypeHint` (`ERA201`–`ERA219`, `ERA301`) |
-| 5. Localization | `src/EraScript/Localization/ParaTranzExtractor.cs`, `LocalizationFormats.cs` | AST dialogue/config extraction, round-trip ParaTranz JSON / PO / CSV / TSV / Godot CSV (`ERA302`–`ERA303`) |
-| 6. CodeGen & LuaInterop | `src/EraScript/CodeGen/*`, `src/EraScript/LuaInterop/*` | Target-aware Lua emission + inline EmmyLua/LuaLS annotations, `LuaStdLibCatalog`, `LuaAnnotationLoader` (EmmyLua/LuaLS + plain Lua inference), `LuaRcConfig` (`.luarc.json`), `LuaAnnotationEmitter` (`---@meta`) |
-| 7. Workspace | `src/EraScript/Workspace/EraWorkspace.cs`, `src/EraScript.Runtime/Workspace/EraWorkspaceModule.cs` | Isolated workspaces, `ComptimeDefines`, message interception, dynamic `AddBuildString` |
-| 8. Generators | `src/EraScript.Generators/EraBindingGenerator.cs` | Roslyn `IIncrementalGenerator` (`netstandard2.0`), auto `snake_case` + `Async` stripping |
-| 9. Runtimes | `src/EraScript/Runtime/*`, `src/EraScript.Runtime/*`, `src/EraScript.Runtime.NLua/*`, `src/EraScript.Runtime.MoonSharp/*` | `IEraLuaBackend`, `EraEngine`, `EraRuntimeBootstrap`, `EraRuntime`, `CoreStd` |
+| 1. Lexer | `src/EraScript/Lexing/EraToken.cs`, `EraLexer.cs` | `ReadOnlySpan<char>` tokenization, `SourceSpan`, `BuiltInConfigKinds` (domain metadata only — zero `.erc` lexer keywords!), `ERA001`–`ERA005` |
+| 2. AST | `src/EraScript/Ast/AstNodes.cs`, `EraFileKind.cs` | Immutable `sealed record` AST nodes (`DefaultsDecl` with `TargetKind`/`ResetInherited`, `ConfigEntry`, etc.) + three-file role model |
+| 3. Parser | `src/EraScript/Parsing/EraParser.cs`, `ErcXmakeDesugarer.cs`, `EraParser.Recovery.cs`, `ErkKojoParser.cs` (+ `Directives`, `Scanning`) | Pidgin combinators for `.ers`/`.erc`, standalone `.erc` Xmake desugaring (`defaults("kind")`/`no_auto_defaults()`), multi-error recovery, and Modern EraBasic `.erk` kojo frontend |
+| 4. Semantics | `src/EraScript/Semantics/EraType.cs`, `HostTypeCatalog.cs` (+ `ConfigSchema`), `EraTypeChecker.cs` (+ `Declarations`, `Statements`, `Expressions`, `Calls`, `Configs`), `ComptimeEvaluator.cs` | Gradual type inference, `.erc` schema export & validation (`ERA222`/`ERA228`/`ERA229`), flow narrowing, `Result<T, E>`, `#assert`/`#run`/`#complete`/`#through`, boundary enforcement (`ERA217`–`ERA219`) |
+| 5. Localization | `src/EraScript/Localization/ParaTranzExtractor.cs`, `LocalizationFormats.cs` | AST dialogue/config (`labels` + `${expr}` templates) extraction, round-trip ParaTranz JSON / PO / CSV / TSV / Godot CSV (`ERA302`–`ERA303`) |
+| 6. CodeGen & LuaInterop | `src/EraScript/CodeGen/LuaEmitter.cs` (+ `Declarations`, `Statements`, `Expressions`), `SourceMap.cs`, `src/EraScript/LuaInterop/LuaAnnotationLoader.cs` (+ `Inference`, `SyntaxUtils`) | 6-target Lua emission, O(1) `switch`/`match` dispatch tables, 200-local spill, Unicode SourceMap demangling, EmmyLua/LuaLS & `.luarc.json` interop |
+| 7. Workspace | `src/EraScript/Workspace/EraWorkspaceModels.cs`, `EraWorkspace.cs` (+ `Dependencies`, `ConfigDefaults`), `src/EraScript.Runtime/Workspace/EraBuildDslGlobals.cs` (+ `Execution`) | Isolated workspaces, `CheckAsync()`, DAG topological sort, directory `_defaults.erc` auto-include & `extends` resolution, `build.ers` DSL |
+| 8. LSP & Grammars | `src/EraScript.Lsp/Grammars/EraGrammarSpec.cs` (single source for TextMate/CodeMirror/highlight.js), `Services/EraLspFeatures.cs` (+ `Completion`, `Navigation`, `TypeResolution`, `LookupAndUtils`), `EraLspWorkspace.cs` (+ `Indexing`, `Analysis`) | Single-source 3-editor grammar generation & modular LSP language services |
+| 9. Generators & Runtimes | `src/EraScript.Generators/EraBindingGenerator.cs`, `src/EraScript/Runtime/` (`IEraLuaBackend`, `EraEngine`, `EraRuntimeBootstrap`, `EraRuntimeHelpers`, `EraFlowPrimitives`), `EraScript.Runtime.*` (`LuaCSharp`, `NuLua`, `NLua`, `MoonSharp`) | Zero-reflection Roslyn bindings, shared runtime helpers, `Flow` stage loop, 4 sandboxed Lua VM backends |
 
 ## Workflow for Adding a Language Feature
 

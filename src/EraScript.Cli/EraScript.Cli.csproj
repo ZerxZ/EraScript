@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14</LangVersion>
+    <RootNamespace>EraScript.Cli</RootNamespace>
+    <AssemblyName>ers</AssemblyName>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>ers</ToolCommandName>
+    <PackageId>EraScript.Cli</PackageId>
+    <Description>EraScript (.ers / .erc / .erk) standalone CLI tool for check, build, sandbox run, and multi-format i18n.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EraScript\EraScript.csproj" />
+    <ProjectReference Include="..\EraScript.Runtime\EraScript.Runtime.csproj" />
+    <ProjectReference Include="..\EraScript.Runtime.NLua\EraScript.Runtime.NLua.csproj" />
+    <ProjectReference Include="..\EraScript.Runtime.MoonSharp\EraScript.Runtime.MoonSharp.csproj" />
+    <ProjectReference Include="..\EraScript.Runtime.NuLua\EraScript.Runtime.NuLua.csproj" />
+  </ItemGroup>
+</Project>

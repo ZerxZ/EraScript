@@ -12,13 +12,13 @@ namespace EraScript.Parsing;
 /// <list type="bullet">
 ///   <item><description>特性与段头：<c>@TALK(PRIORITY: 250, ONCE: true)</c> / <c>@EVENT(...)</c> / <c>@COMMAND(...)</c> + <c>@KOJO name</c></description></item>
 ///   <item><description>导入：<c>@IMPORT { a } FROM "./mod.ers"</c></description></item>
-///   <item><description>对话：纯文本旁白、<c>角色(表情): 台词</c>、<c>(表情): 台词</c>、<c>角色: 台词</c>（兼容全角冒号 <c>：</c>）</description></item>
+///   <item><description>对话：纯文本旁白、<c>角色.表情: 台词</c>、<c>.表情: 台词</c>、<c>角色: 台词</c>（兼容全角冒号 <c>：</c>）</description></item>
 ///   <item><description>条件：<c>@IF</c> / <c>@ELSEIF</c>（或 <c>@ELSE IF</c>） / <c>@ELSE</c></description></item>
 ///   <item><description>选项：<c>@CHOICE</c>（元数据使用大写键 <c>[WHEN: ..., LOCK: ..., REASON: "..."]</c>）</description></item>
 ///   <item><description>动作：<c>@RETURN ...</c>、<c>@DO stmt</c> 单行语句与 <c>@DO { ... }</c> 多行 EraScript 代码块</description></item>
 /// </list>
 /// </summary>
-public static class ErkKojoParser
+public static partial class ErkKojoParser
 {
     private readonly record struct SourceLine(int LineNumber, int Indent, string Raw, string Trimmed);
 
@@ -32,13 +32,22 @@ public static class ErkKojoParser
     private static readonly string[] IfKeywords = ["@IF"];
     private static readonly string[] ElseIfPrefixes = ["@ELSEIF", "@ELSE IF"];
     private static readonly string[] ElseKeywords = ["@ELSE"];
+    private static readonly string[] MatchKeywords = ["@MATCH"];
+    private static readonly string[] CaseKeywords = ["@CASE"];
+    private static readonly string[] RandomKeywords = ["@RANDOM"];
+    private static readonly string[] WhileKeywords = ["@WHILE"];
+    private static readonly string[] BreakKeywords = ["@BREAK"];
+    private static readonly string[] ContinueKeywords = ["@CONTINUE"];
+    private static readonly string[] CallKeywords = ["@CALL"];
+    private static readonly string[] JumpKeywords = ["@JUMP"];
     private static readonly string[] ChoiceKeywords = ["@CHOICE"];
     private static readonly string[] DoKeywords = ["@DO"];
     private static readonly string[] ReturnKeywords = ["@RETURN"];
 
     private static readonly HashSet<string> ReservedDirectiveNames = new(StringComparer.Ordinal)
     {
-        "IMPORT", "IF", "ELSEIF", "ELSE", "CHOICE", "DO", "RETURN",
+        "IMPORT", "IF", "ELSEIF", "ELSE", "MATCH", "CASE", "RANDOM",
+        "WHILE", "BREAK", "CONTINUE", "CALL", "JUMP", "CHOICE", "DO", "RETURN",
     };
 
     private static readonly Dictionary<string, string> BuiltInHookCanonicalNames = new(StringComparer.Ordinal)
@@ -62,8 +71,8 @@ public static class ErkKojoParser
     /// <summary>内置 <c>.erk</c> 控制/语句指令名集合（不含 <c>@</c> 前缀）。</summary>
     public static IReadOnlyCollection<string> ReservedKojoDirectiveNames => ReservedDirectiveNames;
 
-    /// <summary>内置 <c>.erk</c> <c>@CHOICE</c> 元数据键集合。</summary>
-    public static IReadOnlyList<string> ChoiceMetadataKeys { get; } = ["WHEN", "LOCK", "REASON", "IF", "ID"];
+    /// <summary>内置 <c>.erk</c> <c>@CHOICE</c> / <c>@CASE</c> 元数据键集合。</summary>
+    public static IReadOnlyList<string> ChoiceMetadataKeys { get; } = ["WHEN", "LOCK", "REASON", "IF", "ID", "WEIGHT"];
 
     private sealed class ParserState(string filePath, List<SourceLine> lines, HostTypeCatalog? catalog)
     {
@@ -74,6 +83,7 @@ public static class ErkKojoParser
         public List<EraDiagnostic> Diagnostics { get; } = [];
         public int Index { get; set; }
         public int ChoiceGroupCounter { get; set; }
+        public int RandomGroupCounter { get; set; }
 
         public bool Eof => Index >= Lines.Count;
         public SourceLine Current => Lines[Index];
@@ -345,12 +355,12 @@ public static class ErkKojoParser
                 }
             }
 
-            if (IsElseLine(line.Trimmed) || TryStripElseIf(line.Trimmed, out _))
+            if (IsElseLine(line.Trimmed) || TryStripElseIf(line.Trimmed, out _) || TryStripCaseLine(line.Trimmed, out _))
             {
                 break;
             }
 
-            // 1. IF 条件分支
+            // 1. @IF 条件分支
             if (TryStripIf(line.Trimmed, out _))
             {
                 var ifStmt = ParseIfBlock(state, line.Indent);
@@ -358,14 +368,66 @@ public static class ErkKojoParser
                 continue;
             }
 
-            // 2. ? / CHOICE 交互选项块
+            // 1.5 @MATCH 模式匹配分发块
+            if (TryStripMatchLine(line.Trimmed, out _))
+            {
+                var matchStmt = ParseMatchBlock(state, line.Indent);
+                if (matchStmt is not null) stmts.Add(matchStmt);
+                continue;
+            }
+
+            // 1.6 @RANDOM 随机/加权/带条件台词池
+            if (IsRandomLine(line.Trimmed))
+            {
+                stmts.AddRange(ParseRandomBlock(state, line.Indent));
+                continue;
+            }
+
+            // 1.7 @WHILE 循环与 @BREAK / @CONTINUE
+            if (TryStripWhileLine(line.Trimmed, out _))
+            {
+                var whileStmt = ParseWhileBlock(state, line.Indent);
+                if (whileStmt is not null) stmts.Add(whileStmt);
+                continue;
+            }
+
+            if (IsBreakLine(line.Trimmed))
+            {
+                stmts.Add(new BreakStmt(state.LineSpan(line)));
+                state.Index++;
+                continue;
+            }
+
+            if (IsContinueLine(line.Trimmed))
+            {
+                stmts.Add(new ContinueStmt(state.LineSpan(line)));
+                state.Index++;
+                continue;
+            }
+
+            // 1.8 @CALL / @JUMP 段落调用与跳转
+            if (TryStripCallLine(line.Trimmed, out string callRest))
+            {
+                var callStmt = ParseCallOrJump(state, callRest, isJump: false);
+                if (callStmt is not null) stmts.Add(callStmt);
+                continue;
+            }
+
+            if (TryStripJumpLine(line.Trimmed, out string jumpRest))
+            {
+                var jumpStmt = ParseCallOrJump(state, jumpRest, isJump: true);
+                if (jumpStmt is not null) stmts.Add(jumpStmt);
+                continue;
+            }
+
+            // 2. @CHOICE 交互选项块
             if (TryStripChoiceLine(line.Trimmed, out _))
             {
                 stmts.AddRange(ParseChoiceGroup(state, line.Indent));
                 continue;
             }
 
-            // 3. RETURN 独立返回指令
+            // 3. @RETURN 独立返回指令
             if (TryStripReturnLine(line.Trimmed, out string returnExpr))
             {
                 state.Index++;
@@ -380,847 +442,19 @@ public static class ErkKojoParser
                 continue;
             }
 
-            // 4. DO 动作语句与 DO { ... } 多行 EraScript 代码块
+            // 4. @DO 动作语句与 @DO { ... } 多行 EraScript 代码块
             if (TryStripDoLine(line.Trimmed, out string afterDo))
             {
                 stmts.AddRange(ParseDoAction(state, afterDo));
                 continue;
             }
 
-            // 5. 文本优先对话与旁白行
-            stmts.Add(ParseDialogueOrNarrationLine(line, state.LineSpan(line)));
+            // 5. 文本优先对话与旁白行（支持 > 显式旁白转义与 ${expr} 动态插值）
+            stmts.Add(ParseDialogueOrNarrationLine(line, state.LineSpan(line), state));
             state.Index++;
         }
 
         return stmts;
     }
 
-    private static IfStmt? ParseIfBlock(ParserState state, int baseIndent)
-    {
-        var ifLine = state.Current;
-        var span = state.LineSpan(ifLine);
-        state.Index++;
-
-        TryStripIf(ifLine.Trimmed, out string condText);
-        if (condText.EndsWith(':'))
-        {
-            condText = condText[..^1].Trim();
-        }
-
-        var (condExpr, condDiags) = EraParser.ParseExpressionSnippet(
-            condText,
-            state.FilePath,
-            ifLine.LineNumber,
-            state.CustomConfigKinds);
-        state.Diagnostics.AddRange(condDiags);
-
-        // 条件表达式解析出错时仍继续吞并缩进体与配对的 @ELSEIF/@ELSE，避免孤立分支与卡死
-        var thenStmts = ParseIndentedBody(state, baseIndent);
-        var thenBlock = new BlockStmt(thenStmts, span);
-
-        EraStmt? elseBranch = null;
-        SkipBlankAndComments(state);
-        if (!state.Eof && state.Current.Indent == baseIndent)
-        {
-            if (TryStripElseIf(state.Current.Trimmed, out string elseIfCond))
-            {
-                var next = state.Current;
-                state.Lines[state.Index] = next with { Trimmed = "@IF " + elseIfCond };
-                elseBranch = ParseIfBlock(state, baseIndent);
-            }
-            else if (IsElseLine(state.Current.Trimmed))
-            {
-                var elseLine = state.Current;
-                var elseSpan = state.LineSpan(elseLine);
-                state.Index++;
-                var elseStmts = ParseIndentedBody(state, baseIndent);
-                elseBranch = new BlockStmt(elseStmts, elseSpan);
-            }
-        }
-
-        return condExpr is null ? null : new IfStmt(condExpr, thenBlock, elseBranch, span);
-    }
-
-    private static List<EraStmt> ParseChoiceGroup(ParserState state, int baseIndent)
-    {
-        var groupStartSpan = state.LineSpan(state.Current);
-        int groupId = ++state.ChoiceGroupCounter;
-        string pickVarName = $"__erk_choice_{groupId}";
-
-        var optionObjects = new List<ArrayElement>();
-        var branches = new List<(string Id, List<EraStmt> Body, SourceSpan Span)>();
-        int optionSeq = 0;
-
-        while (!state.Eof)
-        {
-            SkipBlankAndComments(state);
-            if (state.Eof) break;
-
-            var line = state.Current;
-            if (line.Indent != baseIndent || !TryStripChoiceLine(line.Trimmed, out string rest)) break;
-
-            optionSeq++;
-            var span = state.LineSpan(line);
-            state.Index++;
-
-            var (customId, labelText, metaEntries) = ParseChoiceHeader(rest, line.LineNumber, span, state);
-            string choiceId = customId ?? $"choice_{optionSeq}";
-
-            var entries = new List<ObjectEntry>
-            {
-                new(false, "id", new StringLiteralExpr(choiceId, span), span),
-                new(false, "label", new StringLiteralExpr(labelText, span), span),
-            };
-            entries.AddRange(metaEntries);
-
-            optionObjects.Add(new ArrayElement(false, new ObjectLiteralExpr(entries, span)));
-
-            var body = ParseIndentedBody(state, baseIndent);
-            branches.Add((choiceId, body, span));
-        }
-
-        var result = new List<EraStmt>();
-        var askCall = new CallExpr(
-            new IdentExpr("ask", groupStartSpan),
-            [new EraCallArg(null, new ArrayLiteralExpr(optionObjects, groupStartSpan), groupStartSpan)],
-            false,
-            groupStartSpan);
-
-        result.Add(new VarDeclStmt(true, pickVarName, null, askCall, groupStartSpan));
-
-        EraStmt? chain = null;
-        for (int i = branches.Count - 1; i >= 0; i--)
-        {
-            var (id, body, bSpan) = branches[i];
-            if (body.Count == 0 && chain is null) continue;
-            var cmp = new BinaryExpr(
-                "==",
-                new IdentExpr(pickVarName, bSpan),
-                new StringLiteralExpr(id, bSpan),
-                bSpan);
-            chain = new IfStmt(cmp, new BlockStmt(body, bSpan), chain, bSpan);
-        }
-
-        if (chain is not null) result.Add(chain);
-        return result;
-    }
-
-    private static (string? CustomId, string LabelText, List<ObjectEntry> MetaEntries) ParseChoiceHeader(
-        string rest,
-        int lineNumber,
-        SourceSpan span,
-        ParserState state)
-    {
-        string? customId = null;
-        var metaEntries = new List<ObjectEntry>();
-
-        // 1. 可选前置显式 ID：? "solo" 独自迎战
-        if (rest.StartsWith('"'))
-        {
-            int closeQuote = FindClosingQuote(rest, 0);
-            if (closeQuote > 0 && closeQuote + 1 < rest.Length && char.IsWhiteSpace(rest[closeQuote + 1]))
-            {
-                customId = UnquoteIfWrapped(rest[..(closeQuote + 1)]);
-                rest = rest[(closeQuote + 1)..].Trim();
-            }
-        }
-
-        // 2. 可选尾随条件/锁定元数据：[LOCK: ..., REASON: "...", WHEN: ...]
-        if (rest.EndsWith(']'))
-        {
-            int openBracket = FindMatchingOpeningBracketFromEnd(rest);
-            if (openBracket > 0 && char.IsWhiteSpace(rest[openBracket - 1]))
-            {
-                string inside = rest[(openBracket + 1)..^1].Trim();
-                if (LooksLikeChoiceMeta(inside))
-                {
-                    rest = rest[..openBracket].Trim();
-                    var (objExpr, diags) = EraParser.ParseExpressionSnippet(
-                        $"{{ {inside} }}",
-                        state.FilePath,
-                        lineNumber,
-                        state.CustomConfigKinds);
-                    state.Diagnostics.AddRange(diags);
-                    if (objExpr is ObjectLiteralExpr obj)
-                    {
-                        foreach (var e in obj.Entries)
-                        {
-                            string normKey = e.Key switch
-                            {
-                                "ID" => "id",
-                                "IF" or "WHEN" => "when",
-                                "LOCK" => "lock",
-                                "REASON" => "reason",
-                                _ => e.Key ?? "",
-                            };
-
-                            if (normKey == "id" && e.Value is StringLiteralExpr idStr)
-                            {
-                                customId = idStr.Value;
-                            }
-                            else
-                            {
-                                metaEntries.Add(e with { Key = normKey });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        string label = UnquoteIfWrapped(rest.Trim());
-        return (customId, label, metaEntries);
-    }
-
-    private static List<EraStmt> ParseDoAction(ParserState state, string afterDo)
-    {
-        var line = state.Current;
-        var span = state.LineSpan(line);
-
-        // 多行代码块：DO { ... }
-        if (afterDo.StartsWith('{'))
-        {
-            int startLineNum = line.LineNumber;
-            state.Index++;
-            var sb = new StringBuilder();
-            int braceDepth = 0;
-            bool started = false;
-
-            void Consume(string seg)
-            {
-                foreach (char ch in seg)
-                {
-                    if (!started)
-                    {
-                        if (ch == '{') { started = true; braceDepth = 1; }
-                        continue;
-                    }
-
-                    if (ch == '{') { braceDepth++; sb.Append(ch); }
-                    else if (ch == '}')
-                    {
-                        braceDepth--;
-                        if (braceDepth > 0) sb.Append(ch);
-                    }
-                    else
-                    {
-                        sb.Append(ch);
-                    }
-                }
-            }
-
-            Consume(afterDo);
-            if (started && braceDepth > 0) sb.Append('\n');
-
-            while (!state.Eof && (!started || braceDepth > 0))
-            {
-                var cur = state.Current;
-                state.Index++;
-                Consume(cur.Raw);
-                if (braceDepth > 0) sb.Append('\n');
-            }
-
-            if (!started || braceDepth != 0)
-            {
-                state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, "'@DO { ... }' 嵌入代码块缺少闭合 '}'。", span));
-                return [];
-            }
-
-            var (subFile, diags) = EraParser.ParseEraCode(
-                sb.ToString(),
-                state.FilePath,
-                EraFileKind.Script,
-                startLineNum,
-                state.CustomConfigKinds);
-            state.Diagnostics.AddRange(diags);
-            var stmts = new List<EraStmt>();
-            if (subFile is not null)
-            {
-                foreach (var d in subFile.Declarations)
-                {
-                    if (d is TopLevelStmtDecl top) stmts.Add(top.Statement);
-                }
-            }
-
-            return stmts;
-        }
-
-        // 单行语句：@DO aria.favor += 10 / @DO bgm("night")
-        state.Index++;
-        if (string.IsNullOrWhiteSpace(afterDo))
-        {
-            state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, "'@DO' 后缺少动作语句。", span));
-            return [];
-        }
-
-        string normalizedStmt = NormalizeReturnPrefix(afterDo);
-        var (stmt, stmtDiags) = EraParser.ParseStatementSnippet(
-            normalizedStmt,
-            state.FilePath,
-            line.LineNumber,
-            state.CustomConfigKinds);
-        state.Diagnostics.AddRange(stmtDiags);
-        return stmt is not null ? [stmt] : [];
-    }
-
-    private static EraStmt ParseDialogueOrNarrationLine(SourceLine line, SourceSpan span)
-    {
-        string text = line.Trimmed;
-
-        // 1. 省略角色名的表情直呼：(smile): 台词 / (smile)：台词 -> self.smile("台词")
-        if (text.StartsWith('('))
-        {
-            int close = text.IndexOf(')');
-            if (close > 1)
-            {
-                string exprName = text[1..close].Trim();
-                if (IsSimpleIdent(exprName))
-                {
-                    int afterParen = SkipSpaces(text, close + 1);
-                    if (afterParen < text.Length && (text[afterParen] == ':' || text[afterParen] == '：'))
-                    {
-                        string dialogue = TrimLeadingSingleSpace(text[(afterParen + 1)..]);
-                        return MakeSayStmt("self", exprName, dialogue, span);
-                    }
-                }
-            }
-        }
-
-        // 2. 剧本式角色+表情：alice(surprised): 台词 / alice(surprised)：台词
-        //    以及角色默认表情：alice: 台词 / alice：台词
-        if (text.Length > 0 && IsIdentStart(text[0]))
-        {
-            int pos = 1;
-            while (pos < text.Length && IsIdentChar(text[pos])) pos++;
-            string speaker = text[..pos];
-
-            if (pos < text.Length && text[pos] == '(')
-            {
-                int close = text.IndexOf(')', pos + 1);
-                if (close > pos + 1)
-                {
-                    string exprName = text[(pos + 1)..close].Trim();
-                    if (IsSimpleIdent(exprName))
-                    {
-                        int afterParen = SkipSpaces(text, close + 1);
-                        if (afterParen < text.Length && (text[afterParen] == ':' || text[afterParen] == '：'))
-                        {
-                            string dialogue = TrimLeadingSingleSpace(text[(afterParen + 1)..]);
-                            return MakeSayStmt(speaker, exprName, dialogue, span);
-                        }
-                    }
-                }
-            }
-            else
-            {
-                int afterIdent = SkipSpaces(text, pos);
-                if (afterIdent < text.Length && (text[afterIdent] == ':' || text[afterIdent] == '：'))
-                {
-                    bool isUrlScheme = text[afterIdent] == ':' &&
-                                       afterIdent + 2 < text.Length &&
-                                       text[afterIdent + 1] == '/' &&
-                                       text[afterIdent + 2] == '/';
-                    if (!isUrlScheme)
-                    {
-                        string dialogue = TrimLeadingSingleSpace(text[(afterIdent + 1)..]);
-                        return MakeSayStmt(speaker, "normal", dialogue, span);
-                    }
-                }
-            }
-        }
-
-        // 3. 纯文本旁白行 -> nar("...")
-        return new ExprStmt(
-            new CallExpr(
-                new IdentExpr("nar", span),
-                [new EraCallArg(null, new StringLiteralExpr(text, span), span)],
-                false,
-                span),
-            span);
-    }
-
-    private static (IReadOnlyList<EraAttribute>? Attributes, IReadOnlyList<EraDiagnostic> Diagnostics) ParseNormalizedAttributes(
-        string raw,
-        string filePath,
-        int lineNumber,
-        HostTypeCatalog? catalog)
-    {
-        var (attrs, diags) = EraParser.ParseAttributesSnippet(raw, filePath, lineNumber, catalog?.CustomConfigKinds);
-        if (attrs is null) return (null, diags);
-
-        var mapped = new List<EraAttribute>(attrs.Count);
-        foreach (var a in attrs)
-        {
-            string mappedName = a.Name;
-            if (BuiltInHookCanonicalNames.TryGetValue(a.Name, out var builtIn))
-            {
-                mappedName = builtIn;
-            }
-            else if (catalog is not null)
-            {
-                if (catalog.HookAttributeAliases.TryGetValue(a.Name, out var hostAlias))
-                {
-                    mappedName = hostAlias;
-                }
-                else
-                {
-                    foreach (string registeredHook in catalog.KojoHookAttributes)
-                    {
-                        if (registeredHook.Equals(a.Name, StringComparison.OrdinalIgnoreCase))
-                        {
-                            mappedName = registeredHook;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            var mappedArgs = a.Arguments.Select(arg =>
-                arg.Name is not null && AttributeArgCanonicalNames.TryGetValue(arg.Name, out var argCanonical)
-                    ? arg with { Name = argCanonical }
-                    : arg).ToArray();
-            mapped.Add(a with { Name = mappedName, Arguments = mappedArgs });
-        }
-
-        return (mapped, diags);
-    }
-
-    private static EraStmt MakeSayStmt(string speaker, string exprName, string dialogue, SourceSpan span)
-    {
-        return new ExprStmt(
-            new CallExpr(
-                new MemberExpr(new IdentExpr(speaker, span), exprName, false, span),
-                [new EraCallArg(null, new StringLiteralExpr(dialogue, span), span)],
-                false,
-                span),
-            span);
-    }
-
-    private static List<EraStmt> ParseIndentedBody(ParserState state, int parentIndent)
-    {
-        SkipBlankAndComments(state);
-        if (state.Eof || state.Current.Indent <= parentIndent)
-        {
-            return [];
-        }
-
-        return ParseStatementsBlock(state, minIndent: state.Current.Indent, stopAtTopLevelSection: false);
-    }
-
-    private static void ParseEmbeddedCodeDecl(ParserState state, List<EraAttribute> leadingAttrs, List<EraDecl> decls)
-    {
-        int startLine = state.Current.LineNumber;
-        var sb = new StringBuilder();
-        int braceDepth = 0;
-        bool sawBrace = false;
-
-        while (!state.Eof)
-        {
-            var line = state.Current;
-            sb.AppendLine(line.Raw);
-            state.Index++;
-
-            foreach (char c in line.Raw)
-            {
-                if (c == '{') { braceDepth++; sawBrace = true; }
-                else if (c == '}') { braceDepth--; }
-            }
-
-            if (sawBrace && braceDepth <= 0) break;
-        }
-
-        var (subFile, diags) = EraParser.ParseEraCode(
-            sb.ToString(),
-            state.FilePath,
-            EraFileKind.Kojo,
-            startLine,
-            state.CustomConfigKinds);
-        state.Diagnostics.AddRange(diags);
-        if (subFile is not null)
-        {
-            foreach (var d in subFile.Declarations)
-            {
-                if (d is FunctionDecl fn && leadingAttrs.Count > 0)
-                {
-                    decls.Add(fn with { Attributes = [.. leadingAttrs, .. fn.Attributes] });
-                }
-                else
-                {
-                    decls.Add(d);
-                }
-            }
-        }
-    }
-
-    private static List<SourceLine> SplitLines(string source)
-    {
-        var normalized = source.Replace("\r\n", "\n").Replace('\r', '\n');
-        var rawParts = normalized.Split('\n');
-        var list = new List<SourceLine>(rawParts.Length);
-        for (int i = 0; i < rawParts.Length; i++)
-        {
-            string raw = rawParts[i];
-            int indent = 0;
-            foreach (char c in raw)
-            {
-                if (c == ' ') indent++;
-                else if (c == '\t') indent += 4;
-                else break;
-            }
-
-            list.Add(new SourceLine(i + 1, indent, raw, raw.Trim()));
-        }
-
-        return list;
-    }
-
-    private static void SkipBlankAndComments(ParserState state)
-    {
-        while (!state.Eof)
-        {
-            string t = state.Current.Trimmed;
-            if (t.Length == 0 || t.StartsWith("//", StringComparison.Ordinal))
-            {
-                state.Index++;
-            }
-            else
-            {
-                break;
-            }
-        }
-    }
-
-    private static void SkipBalancedBlockOrLine(ParserState state)
-    {
-        int braceDepth = 0;
-        bool sawBrace = false;
-        while (!state.Eof)
-        {
-            string raw = state.Current.Raw;
-            state.Index++;
-            foreach (char c in raw)
-            {
-                if (c == '{') { braceDepth++; sawBrace = true; }
-                else if (c == '}') { braceDepth--; }
-            }
-
-            if (!sawBrace || braceDepth <= 0) break;
-        }
-    }
-
-    private static bool TryStripLeadingKeyword(string trimmed, string[] keywords, out string rest)
-    {
-        foreach (string kw in keywords)
-        {
-            if (trimmed.StartsWith(kw, StringComparison.Ordinal) &&
-                trimmed.Length > kw.Length &&
-                char.IsWhiteSpace(trimmed[kw.Length]))
-            {
-                rest = trimmed[kw.Length..].Trim();
-                return true;
-            }
-        }
-
-        rest = "";
-        return false;
-    }
-
-    private static bool TryStripKojoHeader(string trimmed, out string rest) =>
-        TryStripLeadingKeyword(trimmed, KojoHeaderKeywords, out rest);
-
-    private static bool TryStripIf(string trimmed, out string cond)
-    {
-        foreach (string kw in IfKeywords)
-        {
-            if (trimmed.StartsWith(kw, StringComparison.Ordinal) &&
-                trimmed.Length > kw.Length &&
-                (char.IsWhiteSpace(trimmed[kw.Length]) || trimmed[kw.Length] == '('))
-            {
-                cond = trimmed[kw.Length..].Trim();
-                return true;
-            }
-        }
-
-        cond = "";
-        return false;
-    }
-
-    private static bool TryStripElseIf(string trimmed, out string cond)
-    {
-        foreach (string kw in ElseIfPrefixes)
-        {
-            if (trimmed.StartsWith(kw, StringComparison.Ordinal) &&
-                trimmed.Length > kw.Length &&
-                (char.IsWhiteSpace(trimmed[kw.Length]) || trimmed[kw.Length] == '('))
-            {
-                cond = trimmed[kw.Length..].Trim();
-                return true;
-            }
-        }
-
-        cond = "";
-        return false;
-    }
-
-    private static bool IsElseLine(string trimmed)
-    {
-        string clean = trimmed.TrimEnd(':').Trim();
-        foreach (string kw in ElseKeywords)
-        {
-            if (clean == kw) return true;
-        }
-
-        return false;
-    }
-
-    private static bool TryStripChoiceLine(string trimmed, out string rest) =>
-        TryStripLeadingKeyword(trimmed, ChoiceKeywords, out rest);
-
-    private static bool TryStripDoLine(string trimmed, out string rest)
-    {
-        foreach (string kw in DoKeywords)
-        {
-            if (trimmed == kw)
-            {
-                rest = "";
-                return true;
-            }
-
-            if (trimmed.StartsWith(kw, StringComparison.Ordinal) &&
-                trimmed.Length > kw.Length &&
-                (char.IsWhiteSpace(trimmed[kw.Length]) || trimmed[kw.Length] == '{'))
-            {
-                rest = trimmed[kw.Length..].Trim();
-                return true;
-            }
-        }
-
-        rest = "";
-        return false;
-    }
-
-    private static bool TryStripReturnLine(string trimmed, out string expr)
-    {
-        foreach (string kw in ReturnKeywords)
-        {
-            if (trimmed == kw)
-            {
-                expr = "";
-                return true;
-            }
-
-            if (trimmed.StartsWith(kw, StringComparison.Ordinal) &&
-                trimmed.Length > kw.Length &&
-                char.IsWhiteSpace(trimmed[kw.Length]))
-            {
-                expr = trimmed[kw.Length..].Trim();
-                return true;
-            }
-        }
-
-        expr = "";
-        return false;
-    }
-
-    private static string NormalizeReturnPrefix(string stmt)
-    {
-        foreach (string kw in ReturnKeywords)
-        {
-            if (stmt == kw) return "return";
-            if (stmt.StartsWith(kw, StringComparison.Ordinal) &&
-                stmt.Length > kw.Length &&
-                char.IsWhiteSpace(stmt[kw.Length]))
-            {
-                return "return " + stmt[kw.Length..].Trim();
-            }
-        }
-
-        return stmt;
-    }
-
-    private static string NormalizeImportRest(string rest)
-    {
-        // 将顶层 IMPORT { a } FROM "./m.ers" 中的 FROM 归一化为标准 from
-        int idx = rest.IndexOf(" FROM ", StringComparison.Ordinal);
-        if (idx >= 0)
-        {
-            return rest[..idx] + " from " + rest[(idx + 6)..];
-        }
-
-        return rest;
-    }
-
-    private static bool IsAttributeLine(string trimmed) =>
-        TryConsumeAttributesPrefix(trimmed, out int endPos) && endPos == trimmed.Length;
-
-    private static bool TryConsumeAttributesPrefix(string trimmed, out int endPos)
-    {
-        endPos = 0;
-        if (trimmed.Length < 2 || trimmed[0] != '@') return false;
-
-        int pos = 0;
-        int count = 0;
-        while (pos < trimmed.Length && trimmed[pos] == '@')
-        {
-            int nameStart = pos + 1;
-            if (nameStart >= trimmed.Length || !char.IsAsciiLetterUpper(trimmed[nameStart]))
-            {
-                return false;
-            }
-
-            int nameEnd = nameStart + 1;
-            while (nameEnd < trimmed.Length && IsIdentChar(trimmed[nameEnd])) nameEnd++;
-            string name = trimmed[nameStart..nameEnd];
-
-            if (ReservedDirectiveNames.Contains(name))
-            {
-                return false;
-            }
-
-            // @KOJO <name> 是段头声明，不是特性（除非显式写 @KOJO(...)）
-            if (name == "KOJO" && (nameEnd >= trimmed.Length || trimmed[nameEnd] != '('))
-            {
-                return false;
-            }
-
-            pos = nameEnd;
-            if (pos < trimmed.Length && trimmed[pos] == '(')
-            {
-                int closeParen = FindMatchingDelimiter(trimmed, pos, '(', ')');
-                if (closeParen < 0) return false;
-                pos = closeParen + 1;
-            }
-
-            count++;
-            pos = SkipSpaces(trimmed, pos);
-        }
-
-        endPos = pos;
-        return count > 0;
-    }
-
-    private static bool LooksLikeForbiddenConfigBlock(string trimmed, HostTypeCatalog? catalog)
-    {
-        int pos = 0;
-        while (pos < trimmed.Length && IsIdentChar(trimmed[pos])) pos++;
-        if (pos == 0) return false;
-        string head = trimmed[..pos];
-        bool isForbiddenHead = ForbiddenConfigHeads.Contains(head) ||
-                               (catalog is not null &&
-                                (catalog.CustomConfigKinds.Contains(head) ||
-                                 catalog.CustomConfigKindAliases.ContainsKey(head)));
-        if (!isForbiddenHead) return false;
-
-        string rest = trimmed[pos..].Trim();
-        if (head == "include") return rest.StartsWith('"');
-        if (head == "defaults") return rest.StartsWith('{');
-        return rest.Contains('{');
-    }
-
-    private static bool LooksLikeCodeDecl(string trimmed)
-    {
-        string check = trimmed;
-        if (TryConsumeAttributesPrefix(trimmed, out int endPos) && endPos < trimmed.Length)
-        {
-            check = trimmed[endPos..];
-        }
-
-        return check.StartsWith("function ", StringComparison.Ordinal) ||
-               check.StartsWith("export ", StringComparison.Ordinal) ||
-               check.StartsWith("enum ", StringComparison.Ordinal) ||
-               check.StartsWith("record ", StringComparison.Ordinal) ||
-               check.StartsWith("class ", StringComparison.Ordinal) ||
-               check.StartsWith("interface ", StringComparison.Ordinal);
-    }
-
-    private static bool LooksLikeChoiceMeta(string inside)
-    {
-        int colon = inside.IndexOf(':');
-        if (colon <= 0) return false;
-        string firstKey = inside[..colon].Trim();
-        return firstKey is "WHEN" or "IF" or "LOCK" or "REASON" or "ID";
-    }
-
-    private static int FindClosingQuote(string text, int startQuote)
-    {
-        for (int i = startQuote + 1; i < text.Length; i++)
-        {
-            if (text[i] == '"' && text[i - 1] != '\\') return i;
-        }
-
-        return -1;
-    }
-
-    private static int FindMatchingOpeningBracketFromEnd(string text)
-    {
-        int depth = 0;
-        bool inQuotes = false;
-        for (int i = text.Length - 1; i >= 0; i--)
-        {
-            char c = text[i];
-            if (c == '"' && (i == 0 || text[i - 1] != '\\')) inQuotes = !inQuotes;
-            if (inQuotes) continue;
-            if (c == ']') depth++;
-            else if (c == '[')
-            {
-                depth--;
-                if (depth == 0) return i;
-            }
-        }
-
-        return -1;
-    }
-
-    private static int FindMatchingDelimiter(string text, int openIndex, char open, char close)
-    {
-        int depth = 0;
-        bool inQuotes = false;
-        for (int i = openIndex; i < text.Length; i++)
-        {
-            char c = text[i];
-            if (c == '"' && (i == 0 || text[i - 1] != '\\')) inQuotes = !inQuotes;
-            if (inQuotes) continue;
-            if (c == open) depth++;
-            else if (c == close)
-            {
-                depth--;
-                if (depth == 0) return i;
-            }
-        }
-
-        return -1;
-    }
-
-    private static string UnquoteIfWrapped(string s)
-    {
-        if (s.Length >= 2 && s[0] == '"' && s[^1] == '"')
-        {
-            return s[1..^1].Replace("\\\"", "\"").Replace("\\n", "\n").Replace("\\\\", "\\");
-        }
-
-        return s;
-    }
-
-    private static int SkipSpaces(string s, int index)
-    {
-        while (index < s.Length && (s[index] == ' ' || s[index] == '\t')) index++;
-        return index;
-    }
-
-    private static string TrimLeadingSingleSpace(string s) =>
-        s.Length > 0 && s[0] == ' ' ? s[1..] : s;
-
-    private static bool IsIdentStart(char c) => c == '_' || char.IsLetter(c);
-    private static bool IsIdentChar(char c) => c == '_' || char.IsLetterOrDigit(c);
-
-    private static bool IsSimpleIdent(string s)
-    {
-        if (s.Length == 0 || !IsIdentStart(s[0])) return false;
-        for (int i = 1; i < s.Length; i++)
-        {
-            if (!IsIdentChar(s[i])) return false;
-        }
-
-        return true;
-    }
 }

@@ -199,7 +199,7 @@ public sealed class LspServerTests
         string erkCode = """
             @KOJO demo
                 @
-                aria(
+                aria.
                 @DO aria.talents.
             """;
         ws.OpenDocument(erkUri, erkCode);
@@ -303,17 +303,20 @@ public sealed class LspServerTests
         Assert.Contains(ercComp.Items, i => i.Label == "set_name");
         Assert.Contains(ercComp.Items, i => i.Label == "add_talents");
 
+        string[] ercLines = EraLspWorkspace.SplitLines(ercText);
+        int setNameLine = Array.FindIndex(ercLines, l => l.Contains("set_name", StringComparison.Ordinal));
+        Assert.True(setNameLine >= 0);
         var ercHover = await client.TextDocument.RequestHover(new HoverParams
         {
             TextDocument = new TextDocumentIdentifier(ercUri),
-            Position = new Position(7, 6), // set_name
+            Position = new Position(setNameLine, 6), // set_name
         });
         Assert.NotNull(ercHover);
         Assert.Contains("set_name", ercHover!.Contents.MarkupContent?.Value ?? "");
 
         string erkPath = Path.Combine(exampleRoot, "content", "kojo", "aria", "opening.erk");
         var erkUri = DocumentUri.FromFileSystemPath(erkPath);
-        string erkText = File.ReadAllText(erkPath) + "\n    @\n    aria(\n    欢迎光临，{\n";
+        string erkText = File.ReadAllText(erkPath) + "\n    @\n    aria.\n    欢迎光临，{\n";
         client.TextDocument.DidOpenTextDocument(new DidOpenTextDocumentParams
         {
             TextDocument = new TextDocumentItem

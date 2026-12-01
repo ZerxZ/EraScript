@@ -1,0 +1,11 @@
+// example/content/data/game.erc
+// 游戏全局元信息与编译期常量断言
+
+const MAX_REPUTATION = 1000
+#assert(MAX_REPUTATION == 1000, "最大声望上限必须为 1000")
+
+game("starlight_cafe")
+    set_name("星光咖啡馆")
+    set_version("0.2.0")
+    set_min_save_version("0.1.0")
+    set_starting_coins(300)

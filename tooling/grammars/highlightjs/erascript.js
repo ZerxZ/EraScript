@@ -15,7 +15,7 @@ export default function erascript(hljs) {
     contains: [hljs.BACKSLASH_ESCAPE, SUBST],
   };
   const KEYWORDS = {
-    keyword: ["and", "break", "case", "class", "const", "constructor", "continue", "defaults", "defer", "do", "else", "elseif", "end", "enum", "export", "for", "from", "function", "get", "if", "import", "in", "include", "interface", "is", "let", "local", "new", "not", "of", "or", "partial", "private", "public", "readonly", "record", "repeat", "return", "set", "static", "switch", "then", "until", "using", "when", "while", "with"],
+    keyword: ["and", "break", "case", "class", "const", "constructor", "continue", "defer", "do", "else", "elseif", "end", "enum", "export", "for", "from", "function", "get", "if", "import", "in", "interface", "is", "let", "local", "new", "not", "of", "or", "partial", "private", "public", "readonly", "record", "repeat", "return", "set", "static", "switch", "then", "until", "using", "when", "while", "with"],
     literal: ["false", "nil", "null", "true"],
     type: ["any", "bool", "float", "int", "string", "void"],
     built_in: ["Chara", "ConfigKind", "EraGenerator", "EraRule", "Err", "I18n", "LuaTarget", "Map", "Math", "Ok", "Rng", "Str", "StringBuilder", "World", "add_build_string", "add_defines", "add_files", "add_generators", "add_i18n", "add_lua_lib", "add_rules", "after_build", "before_build", "build_all", "build_target", "generator", "generator_end", "get_config", "has_config", "includes", "on_diagnostic", "on_file_parsed", "on_generate", "on_message", "option", "option_end", "remove_files", "rule", "rule_end", "set_config", "set_default", "set_description", "set_outdir", "set_project", "set_target_lua", "set_values", "set_version", "suppress_diagnostic", "target", "target_end", "use_luarc"],

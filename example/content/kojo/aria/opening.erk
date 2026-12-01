@@ -7,25 +7,25 @@
     @DO bgm("morning_bossa")
 
     风铃轻轻晃动，柔和的晨光洒在木质吧台上。
-    aria(surprised): 欢迎光临！[-]今天起得真早呢，{player}。
-    leo(smirk)：哼，刚磨好的豆子可别浪费了。
-    (smile): 别理他啦，先坐下来休息一会儿吧！[>]
+    aria.surprised: 欢迎光临！[-]今天起得真早呢，{player}。
+    leo.smirk：哼，刚磨好的豆子可别浪费了。
+    .smile: 别理他啦，先坐下来休息一会儿吧！[>]
 
     @IF aria.talents.barista_ace
-        (happy): 今天由首席咖啡师亲自为你手冲哦。
+        .happy: 今天由首席咖啡师亲自为你手冲哦。
     @ELSE
-        (normal): 我来为你准备今天的招牌咖啡。
+        .normal: 我来为你准备今天的招牌咖啡。
 
     @CHOICE "latte" 点一杯焦糖拿铁
-        aria(smile): 好的，立刻为你拉花！
+        aria.smile: 好的，立刻为你拉花！
         @DO aria.favor += 8
         @DO world.dp += 50
     @CHOICE "special" 尝试隐藏的星尘手冲 [LOCK: aria.favor < 30, REASON: "需要艾莉娅好感 >= 30"]
-        aria(excited): 居然点名星尘手冲，眼光真好！
+        aria.excited: 居然点名星尘手冲，眼光真好！
         @DO aria.favor += 15
         @DO world.dp += 120
     @CHOICE "vip" 询问夜间贵宾席 [WHEN: world.flags.vip_guest]
-        aria(blush): 露台已经为你留好最安静的位置了。
+        aria.blush: 露台已经为你留好最安静的位置了。
         @DO aria.favor += 20
         @DO world.dp += 200
 

@@ -35,107 +35,111 @@ EraScript 原生按职责将源码拆分为三种独立文件，并由编译器�
 | **`.erk`** | `Kojo` | `[TALK]` / `[EVENT]` / `[COMMAND]` + `KOJO` 角色口上与演出钩子、对话分支、表情直呼与选项 | 零冗余前缀符号，统一采用 **全大写英文口上关键字**（`KOJO`、`IF`/`ELSEIF`/`ELSE`、`CHOICE`/`?`、`[WHEN:/LOCK:/REASON:]`、`DO stmt`、`DO { ... }`、`RETURN`），台词与旁白支持任意语言，编译后统一归一化为英文规范钩子（`Talk`/`Event`/`Command` 等）；特定游戏钩子与文本函数通过 `HostTypeCatalog.RegisterHookAttribute` / `RegisterLocalizationFunction` 外部注册；禁止声明静态配置块（**`ERA218`**）；位于 `kojo/<chara_key>/*.erk` 时自动绑定 `self`/`<chara_key>` 为 `Chara`，ParaTranz 自动生成 `kojo.<chara_key>.*` 词条键 |
 | **`.ers`** | `Script` | 通用脚本逻辑、`export function`、泛型 `record`/`class`/`interface` 工具库、`build.ers` 元编程构建 | 兼容标准 Lua 语法（合法可运行但**不推荐**，产出非阻塞 `ERA401` Info 提示，推荐优先使用 EraScript 现代强类型语法）；位于 `.erc` 与 `.erk` 之间编译；启用 `StrictFileSeparation` 时禁止混入配置块与口上钩子（**`ERA219`**） |
 
-### 2.2 静态配置与角色声明（`.erc` — 替代全部 Era `*.csv` + 自动绑定）
+### 2.2 静态配置与角色声明（`.erc` — 精简 6 块、零词法关键字冲突、目录级 `_defaults.erc` 自动继承）
 
-支持文件顶层 `defaults { ... }` 共享默认值、`include` 模板组合、单文件多实体声明，文本字段由编译器自动按 `<kind>.<key>.<field>` 派生 i18n Key（零手写 `t(...)`）：
+`.erc` 采用 **Xmake 风格声明式 DSL**（同时兼容花括号块），**词法层不将 `game`/`chara`/`talent`/`flag`/`item`/`location`/`include`/`defaults` 设为关键字**，彻底避免与 `.ers` 变量/函数名或 DSL 函数调用冲突。文本字段由编译器自动按 `<kind>.<key>.<field>` 派生 i18n Key（含 `talent` 的 `labels` 字典），并在工作台编译期自动导出强类型全局 Schema（`Game`/`Flags`/`Items`/`Locations`/`Charas`/`Talents`）与跨实体一致性校验（重复键/ID 报 `ERA228`、悬空 `extends`/`relations`/`schedule`/`connections` 引用报 `ERA229`）：
 
-```ts
-// content/scripts/characters/archetypes/dragonmaid.erc
-include "templates/monster_spirit.erc"
+- **目录级自动继承（Auto-Include Defaults）**：任意目录中放置 `_defaults.erc` 或 `defaults.erc`，同目录与所有子目录的 `.erc` 自动按 **祖先 → 子目录（由外向内）** 静态合并默认配置，无需在每个角色文件顶部重复写 `includes(...)`（亦可通过 `no_auto_defaults()` 显式阻断继承，或通过 `EraWorkspaceOptions.AutoIncludeConfigDefaults = false` 全局关闭）；
+- **按实体类型限定默认**：支持 `defaults("chara")` / `defaults("item")`（与 `defaults_end()` 或花括号 `defaults chara { ... }`），允许在根目录 `data/_defaults.erc` 统一声明多种实体的默认字段且互不污染；
+- **实体级继承与单项设置动词**：支持 `extends("base_key")` / `inherit("base_key")` 继承同类型实体，并提供 `set_talent(k, v)`、`set_relation(k, v)`、`set_skill(k, v)`、`set_schedule_slot(slot, loc)`、`set_expressions(...)`、`add_expressions(...)`。
 
-defaults {
-    traits: ["female", "maid"]
-    deck: "ai_dragonmaid"
-    schedule: { morning: "mansion_hall", afternoon: "card_shop", night: "mansion_hall" }
-}
+```erc
+// content/data/_defaults.erc（根目录按实体类型自动继承）
+defaults("chara")
+    set_stamina(1000)
+    set_energy(1000)
+    add_talents("cheerful")
+    set_schedule({ morning: "counter", evening: "terrace" })
 
-chara dragonmaid_kitchen {
-    id: 3001
-    card: [88453933, 41232647]   // 自动从 cards.cdb 带出多语种卡名、龙族/炎属性/字段与兜底卡图
-    call_name: "小蓝"             // 自动派生 Key: chara.dragonmaid_kitchen.call_name
-    base: { stamina: 1100, energy: 1200 }
-    add_traits: ["energetic", "cooking_lover"]
-    relations: { dragonmaid_house: 150, dragonmaid_parlor: 130 }
-}
-
-chara dragonmaid_parlor {
-    id: 3002
-    card: [88453934, 15848542]
-    call_name: "小绿"
-    base: { stamina: 1000, energy: 1100 }
-    add_traits: ["gentle", "polite"]
-    relations: { dragonmaid_house: 150, dragonmaid_kitchen: 130 }
-}
+defaults("item")
+    set_max_stack(99)
 ```
 
-其他 Era 配置（`game` / `base_stat` / `trait` / `flag` / `item` / `location` / `command`，以及下游宿主通过 `HostTypeCatalog.RegisterConfigKind(...)` 外部注册的自定义配置块）采用完全一致的花括号配置块：
-
-```ts
-// content/data/schemas/traits.erc
-defaults { category: "relationship" }
-
-trait affection {
-    name: "好感"
-    desc: "对你产生了明显的信任与亲近感。"
-    color: "#F472B6"
-    order: 10
-}
-
-trait lover {
-    name: "恋慕"
-    desc: "愿意与你并肩作战的特别存在。"
-    color: "#FB7185"
-    order: 20
-    requires: ["affection"]
-    conflicts: ["hostile", "estranged"]
-    modifiers: { favor_gain_mul: 1.25 }
-}
+```erc
+// content/data/chara/aria.erc（无需写 includes，自动继承上层 _defaults.erc）
+chara("aria")
+    set_id(1001)
+    set_name("艾莉娅")
+    set_call_name("艾莉娅")
+    set_color("#60a5fa")
+    set_expressions("neutral", "smile", "blush", "surprised")
+    add_talents("barista_ace")
+    set_talent("bravery", 1)
+    set_talent("element", "light")
+    set_skill("cooking", 3)
+    set_relation("leo", 130)
 ```
 
-### 2.3 现代 EraBasic 文本优先口上（`.erk` — 告别 `PRINTFORMW` / `PRINTBUTTON` / `INPUT`）
+6 种内置核心块（`game` / `chara` / `talent` / `flag` / `item` / `location`，另可通过 `HostTypeCatalog.RegisterConfigKind(...)` 按需注册宿主自定义块）推荐**按领域拆分独立文件或子目录**（如 `data/game.erc`、`data/talents.erc`、`data/flags.erc`、`data/items.erc`、`data/locations.erc`、`data/chara/*.erc`，大型项目亦可拆为 `data/items/*.erc` + `data/items/_defaults.erc`），`EraWorkspace` 自动递归聚合全工作区 `.erc`：
 
-`.erk` 由独立前端 **`ErkKojoParser`** 解析为标准 EraScript AST，零冗余前缀符号（无 `~` / 无 `@`），直接用 **全大写英文口上关键字** 与任意语种台词自然分层，保持与 `.ers`/`.erc` 一脉相承的原创现代 EraBasic 语法（`//` 注释、`[ATTRIBUTE]`、`KOJO`/`IF`/`CHOICE`/`DO`/`RETURN`）：
-- **口上段落头**：`[TALK(PRIORITY: 250, ONCE: true)]` + `KOJO first_meet`（或同行 `KOJO first_meet [TALK(...)]`）；段落名直接锚定 `once` Flag、ParaTranz Key 与调试堆栈；
-- **零引号文本直写**：纯文本行直接作为旁白输出（替代 `PRINTFORML`/`PRINTFORMW`）；`alice(surprised): 台词` / `rival(smirk)：台词`（兼容中英文冒号）、`(smile): 省略角色直呼`（在 `kojo/<chara_key>/*.erk` 自动绑定 `self` 与 `<chara_key>`）、`alice: 默认表情`；
-- **全大写控制流与选项**：`IF` / `ELSEIF` / `ELSE` 缩进条件分支；`CHOICE ["id"] 选项文本 [WHEN: ..., LOCK: ..., REASON: "..."]`（亦支持 `?` 简写，现代替代 `PRINTBUTTON` + `INPUT` + `SELECTCASE`，自动聚合并派发 `ask([...])`）；因关键字全大写，不与常规中/英/日文旁白冲突；
-- **清晰动作指令 `DO` 与 `RETURN`**：单行 `DO dmg.favor += 10` / `DO bgm("night")` / `RETURN true`，多行复杂逻辑直接写 `DO { ... }` 嵌入标准 `.ers` 代码块；
-- **依然享有完整静态校验**：写错表情（`alice(smiel): ...`）报 `ERA206`、写错素質（`IF alice.traits.lovre`）报 `ERA207`、混写静态配置块报 `ERA218`，全部精确指向 `.erk` 真实行号！
+```erc
+// content/data/game.erc
+game("starlight_cafe")
+    set_name("星光咖啡馆")
+    set_version("0.2.0")
+
+// content/data/talents.erc
+talent("bravery")
+    set_name("胆量")
+    set_kind("graded")
+    set_range(-1, 1)
+    set_default(0)
+    set_labels({ "-1": "怯懦", "0": "普通", "1": "坚毅" })
+
+// content/data/flags.erc
+flag("vip_guest")
+    set_name("星光贵宾")
+    set_scope("global")
+    set_type("bool")
+    set_default(false)
+```
+
+### 2.3 现代 EraBasic 文本优先口上（`.erk` — 统一 `@` 全大写指令 + `aria.smile:` 点号表情）
+
+`.erk` 由独立前端 **`ErkKojoParser`** 解析为标准 EraScript AST，所有指令与钩子统一采用 **`@` 前缀 + 全大写英文**，清晰隔离控制流与任意语种台词，支持 `//` 单行注释与 `/* ... */` 块注释：
+- **口上段落头与目录自动绑定**：`@TALK(PRIORITY: 250, ONCE: true)` + `@KOJO first_meet`；位于 `kojo/<chara_key>/*.erk` 时自动将 `self` 与 `<chara_key>` 绑定为该角色的强类型对象（含专属 `expressions` 白名单），并自动派生 `kojo.<chara_key>.*` 本地化键；
+- **零引号台词、点号表情与 `${expr}` 插值**：纯文本行直接作为旁白输出（`> 文本` 可显式转义以 `@` 或含冒号开头的纯旁白）；`alice.surprised: 台词` / `rival.smirk：台词`（兼容中英文冒号）、`.smile: 省略角色直呼`、`alice: 默认表情`；支持 `${expr}` 实时表达式插值与 `{placeholder}` 模板占位符（ParaTranz 自动归一化提取）；
+- **完整控制流与演出指令**：
+  - `@IF` / `@ELSEIF` / `@ELSE` 条件分支；
+  - `@MATCH expr` / `@CASE pat` 多路分支；
+  - `@RANDOM`（支持 `[WEIGHT: n]` 加权随机台词/分支块）；
+  - `@WHILE cond` / `@BREAK` / `@CONTINUE` 循环控制；
+  - `@CALL section(args)`（调用子口上段）与 `@JUMP section(args)`（尾跳转并直接返回）；
+  - `@CHOICE ["id"] 选项文本 [WHEN: ..., LOCK: ..., REASON: "..."]`（静态校验重复选项 ID `ERA228` 与元数据布尔/字符串类型 `ERA204`）；
+  - `@DO 语句` / `@DO { ... }` 嵌入标准 `.ers` 代码、`@RETURN`、`@IMPORT`；
+- **完整静态校验**：写错表情（`alice.smiel: ...`）报 `ERA206`、写错素質（`@IF alice.talents.lovre`）报 `ERA207`、混写静态配置块报 `ERA218`，全部精确指向 `.erk` 真实行号！
 
 ```erk
 // content/kojo/alice/daily_talk.erk
-[TALK(PRIORITY: 250, ONCE: true)]
-KOJO first_meet
-    DO trans("fade", { time: 1.5, clear_chars: true, bg: "night_street", fx: "rain" })
-    DO bgm("night_theme")
+@TALK(PRIORITY: 250, ONCE: true)
+@KOJO first_meet
+    @DO trans("fade", { time: 1.5, clear_chars: true, bg: "night_street", fx: "rain" })
+    @DO bgm("night_theme")
 
     夜色降临，街道外下起了细雨。
-    alice(surprised): 咦？[-]你这么晚还在这里吗？
-    rival(smirk)：哼，[shake][se boom]别浪费时间了。
+    > 时间: 晚上九点，街灯刚刚亮起。
+    alice.surprised: 咦？[-]你这么晚还在这里吗？
+    rival.smirk：哼，[shake][se boom]别浪费时间了。
 
-    IF alice.traits.lover
-        (blush): 有你在身边，我一点都不怕，{player}！[>]
-    ELSE
-        (smile): 我们一起加油吧！[>]
+    @MATCH world.slot
+        @CASE "morning"
+            .smile: 早安，{player}！
+        @CASE "evening"
+            .blush: 晚安！现在好感 ${alice.favor}。
 
-    CHOICE "solo" 独自迎战
-        DO world.dp += 100
-    CHOICE "coop" 和搭档配合 [LOCK: alice.favor < 50, REASON: "需要好感 >= 50"]
-        alice(happy): 让我们并肩作战吧！
-        DO alice.favor += 15
-    ? "secret" 隐藏路线 [WHEN: world.flags.has_secret]
-        DO world.dp += 999
+    @RANDOM
+        [WEIGHT: 3]
+            .happy: 今天天气真不错！
+        [WEIGHT: 1]
+            .excited: 难得的稀有台词！
 
-    DO {
-        const bonus = Math.floor(alice.favor / 5)
-        world.dp += bonus
-    }
+    @CHOICE "solo" 独自迎战
+        @DO world.dp += 100
+    @CHOICE "coop" 和搭档配合 [LOCK: alice.favor < 50, REASON: "需要好感 >= 50"]
+        alice.happy: 让我们并肩作战吧！
+        @CALL reward_bonus(15)
 
-[EVENT("morning_visit")]
-KOJO on_visit(ctx)
-    IF !ctx.allowed
-        RETURN
-    (excited): 欢迎回来，{player}！
-    DO self.favor += 5
+    @RETURN true
 ```
 
 ### 2.3 现代 C# + 现代 JavaScript/TS 核心特性融合
@@ -496,10 +500,14 @@ flowchart LR
    - 当函数或顶层脚本声明的局部变量数量超过 `EraEmitOptions.LocalSpillThreshold`（默认 `150`）时，自动分配单张 `__era_locals` 表承载溢出变量，彻底规避 Lua 5.1–5.4 VM 的 200 局部变量硬上限。
 4. **SourceMap Unicode 标识符反向还原**（[SourceMap.cs](../src/EraScript/CodeGen/SourceMap.cs)）：
    - 自动记录 `_u_xxxx` 混淆名到原始中文/Unicode 标识符的映射，运行期报错时同时还原 `.ers` 精确行号与原始变量名。
-5. **`.erc` Schema 自动导出强类型符号**（[EraType.cs](../src/EraScript/Semantics/EraType.cs)、[EraWorkspace.cs](../src/EraScript/Workspace/EraWorkspace.cs)）：
-   - `HostTypeCatalog.RegisterConfigSchema` 自动为 `.erc` 中的 `game`、`flag`、`item`、`location`、`chara`、`talent` 生成强类型全局注册表（`Game` / `Flags` / `Items` / `Locations` / `Charas` / `Talents`），编译期拦截字段拼写错误（`ERA206`），运行期由 `EraRuntime` 与 `EraEngine` 自动水合。
+5. **`.erc` 零关键字化、目录级自动默认与 Schema 自动导出**（[ErcXmakeDesugarer.cs](../src/EraScript/Parsing/ErcXmakeDesugarer.cs)、[HostTypeCatalog.ConfigSchema.cs](../src/EraScript/Semantics/HostTypeCatalog.ConfigSchema.cs)、[EraWorkspace.ConfigDefaults.cs](../src/EraScript/Workspace/EraWorkspace.ConfigDefaults.cs)）：
+   - 词法层无 `.erc` 专属关键字（`game`/`chara`/`talent`/`flag`/`item`/`location`/`include`/`defaults` 均为普通 `Identifier`），零变量名/DSL 冲突；
+   - 目录级 `_defaults.erc` / `defaults.erc` 自动按祖先 → 子目录静态合并（支持 `defaults("chara")` 按实体类型限定与 `no_auto_defaults()` 显式阻断）；
+   - `HostTypeCatalog.RegisterConfigSchema` 自动合并 `defaults`、`extends("base_key")` 与文件级 `const`，导出强类型全局注册表（`Game` / `Flags` / `Items` / `Locations` / `Charas` / `Talents`）、同步 `flag` 至 `FlagBag`（`world.flags.<key>`）并保留角色专属 `expressions` 白名单；工作区级检查重复实体键/ID（`ERA228`）与断链引用（`ERA229`）。
 6. **一等 `Result<T, E>` 类型与零标准库原语**（[EraRuntimeBootstrap.cs](../src/EraScript/Runtime/EraRuntimeBootstrap.cs)）：
    - 内建 `Result<T, E>`（省略 `E` 默认 `string`）与 `Ok(v)` / `Err(e)` 构造器，提供 `.is_ok` / `.is_err` / `.value` / `.error` / `.unwrap()` / `.unwrap_or(fallback)` / `.map(fn)` / `.map_err(fn)` / `.and_then(fn)`，跨全部 VM 后端一致可用。
 7. **一等交互挂起与阶段状态机原语（`EraFlowController`）与工作台体检（`EraWorkspace.CheckAsync`）**：
    - `EraRuntime.UseFlow()` / `EraEngine.UseFlow()` 注入强类型 `Flow` 模块（`Flow.suspend` / `Flow.transition` / `Flow.current_stage`），配合 `RunStageLoopAsync(...)` 实现后端无关的异步挂起/恢复与跨栈阶段切换（[EraFlowPrimitives.cs](../src/EraScript/Runtime/EraFlowPrimitives.cs)）。
    - `EraWorkspace.CheckAsync()` 执行全量不落盘静态校验并产出结构化 `EraWorkspaceCheckReport`（文件通过率、按诊断码统计、导出符号数与配置 Schema 统计）。
+8. **单一职责（SRP）编译器与工具链模块化架构**：
+   - `EraParser` / `ErcXmakeDesugarer` / `EraParser.Recovery`、`ErkKojoParser` / `Directives` / `Scanning`、`EraType` / `HostTypeCatalog` / `ConfigSchema`、`EraTypeChecker`（Core / Declarations / Statements / Expressions / Calls / Configs）、`LuaEmitter`（Core / Declarations / Statements / Expressions）、`EraWorkspace`（Models / Core / Dependencies / ConfigDefaults）、`LuaAnnotationLoader`（Core / Inference / SyntaxUtils）、`EraLspFeatures` & `EraLspWorkspace` 均按单一职责拆分为低耦合模块，`EraRuntimeHelpers` 与 `EraGrammarSpec` 统一收敛跨运行时与三端高亮单点真源。

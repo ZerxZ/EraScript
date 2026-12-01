@@ -2,20 +2,14 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using EraScript.Lexing;
 using EraScript.Parsing;
-using EraScript.Runtime.CoreStd;
-using EraScript.Runtime.Workspace;
-using EraScript.Semantics;
 
 namespace EraScript.Lsp.Grammars;
 
 /// <summary>
 /// 编译器单点真源 TextMate 语法生成器：
-/// 直接从 <see cref="EraLexer"/>、<see cref="ErkKojoParser"/>、<see cref="HostTypeCatalog"/>、
-/// <see cref="EraMathModule"/>/<see cref="EraStrModule"/>/<see cref="EraRngModule"/> 与 <see cref="EraBuildDslGlobals"/>
-/// 自动派生 <c>erascript.tmLanguage.json</c>、<c>eraconfig.tmLanguage.json</c> 与 <c>erakojo.tmLanguage.json</c>，
-/// 彻底消除语法演进与编辑器高亮之间的漂移。
+/// 直接从 <see cref="EraGrammarSpec.Capture"/> 统一派生 <c>erascript.tmLanguage.json</c>、
+/// <c>eraconfig.tmLanguage.json</c> 与 <c>erakojo.tmLanguage.json</c>，彻底消除语法演进与编辑器高亮之间的漂移。
 /// </summary>
 public static class EraTextMateGenerator
 {
@@ -72,66 +66,17 @@ public static class EraTextMateGenerator
 
     private static object BuildEraScriptGrammar()
     {
-        var kw = EraLexer.KeywordKinds;
-
-        var controlFlowKeywords = kw
-            .Where(kv => kv.Value is EraTokenKind.If or EraTokenKind.Else or EraTokenKind.ElseIf or EraTokenKind.Then
-                or EraTokenKind.End or EraTokenKind.Switch or EraTokenKind.Case or EraTokenKind.When
-                or EraTokenKind.For or EraTokenKind.Of or EraTokenKind.While or EraTokenKind.Do
-                or EraTokenKind.Repeat or EraTokenKind.Until or EraTokenKind.Return or EraTokenKind.Break
-                or EraTokenKind.Continue or EraTokenKind.Defer or EraTokenKind.Using or EraTokenKind.With
-                or EraTokenKind.Import or EraTokenKind.Export or EraTokenKind.From
-                or EraTokenKind.Include or EraTokenKind.Defaults)
-            .Select(kv => kv.Key);
-
-        var wordOperators = kw
-            .Where(kv => kv.Value is EraTokenKind.In or EraTokenKind.Not or EraTokenKind.And or EraTokenKind.Or or EraTokenKind.Is)
-            .Select(kv => kv.Key);
-
-        var storageTypes = kw
-            .Where(kv => kv.Value is EraTokenKind.Let or EraTokenKind.Const or EraTokenKind.Local
-                or EraTokenKind.Function or EraTokenKind.Class or EraTokenKind.Record
-                or EraTokenKind.Interface or EraTokenKind.Enum)
-            .Select(kv => kv.Key);
-
-        var storageModifiers = kw
-            .Where(kv => kv.Value is EraTokenKind.Public or EraTokenKind.Private or EraTokenKind.ReadOnly
-                or EraTokenKind.Static or EraTokenKind.Partial or EraTokenKind.Get or EraTokenKind.Set
-                or EraTokenKind.Constructor or EraTokenKind.New)
-            .Select(kv => kv.Key);
-
-        var boolKeywords = kw
-            .Where(kv => kv.Value is EraTokenKind.True or EraTokenKind.False)
-            .Select(kv => kv.Key);
-
-        var nullKeywords = kw
-            .Where(kv => kv.Value is EraTokenKind.Null)
-            .Select(kv => kv.Key);
-
-        var directiveAlt = Alt(EraLexer.DirectiveKinds.Keys);
-
-        // 从单源 HostTypeCatalog + CoreStd + BuildDsl 收集内置标量类型、内置类/模块与构建 DSL 函数
-        var defaultCat = HostTypeCatalog.CreateDefault();
-        EraMathModule.RegisterToCatalog(defaultCat);
-        EraStrModule.RegisterToCatalog(defaultCat);
-        EraRngModule.RegisterToCatalog(defaultCat);
-
-        var primitiveTypes = defaultCat.NamedTypes
-            .Where(kv => kv.Value is PrimitiveType)
-            .Select(kv => kv.Key);
-
-        var builtInClasses = defaultCat.NamedTypes
-            .Where(kv => kv.Value is not PrimitiveType)
-            .Select(kv => kv.Key)
-            .Concat(["Map"])
-            .Concat(EraBuildDslGlobals.BuiltInConstantGroups.Keys)
-            .Concat(defaultCat.Globals
-                .Where(kv => kv.Value is HostObjectType { IsCharacter: false } && char.IsUpper(kv.Key[0]))
-                .Select(kv => kv.Key));
-
-        var buildCat = HostTypeCatalog.CreateStandalone();
-        EraBuildDslGlobals.RegisterToCatalog(buildCat);
-        var buildDslFunctions = buildCat.Globals.Keys;
+        var spec = EraGrammarSpec.Capture();
+        var controlFlowKeywords = spec.ControlFlowKeywords;
+        var wordOperators = spec.WordOperators;
+        var storageTypes = spec.StorageTypes;
+        var storageModifiers = spec.StorageModifiers;
+        var boolKeywords = spec.BoolLiterals;
+        var nullKeywords = spec.NullLiterals;
+        var directiveAlt = Alt(spec.Directives);
+        var primitiveTypes = spec.PrimitiveTypes;
+        var builtInClasses = spec.BuiltInClasses;
+        var buildDslFunctions = spec.BuildDslFunctions;
 
         return new Dictionary<string, object>
         {
@@ -308,14 +253,11 @@ public static class EraTextMateGenerator
 
     private static object BuildEraConfigGrammar()
     {
-        string configKindsAlt = Alt(EraLexer.BuiltInConfigKinds);
-        string directivesAlt = Alt(EraLexer.DirectiveKinds.Keys.Where(k => k is "assert" or "run"));
-        var boolKeywords = EraLexer.KeywordKinds
-            .Where(kv => kv.Value is EraTokenKind.True or EraTokenKind.False)
-            .Select(kv => kv.Key);
-        var nullKeywords = EraLexer.KeywordKinds
-            .Where(kv => kv.Value is EraTokenKind.Null)
-            .Select(kv => kv.Key);
+        var spec = EraGrammarSpec.Capture();
+        string configKindsAlt = Alt(spec.ConfigBlockKinds);
+        string directivesAlt = Alt(spec.Directives.Where(k => k is "assert" or "run"));
+        var boolKeywords = spec.BoolLiterals;
+        var nullKeywords = spec.NullLiterals;
 
         return new Dictionary<string, object>
         {
@@ -499,7 +441,7 @@ public static class EraTextMateGenerator
                 ["control-directives"] = Patterns(
                     new Dictionary<string, object>
                     {
-                        ["match"] = "^\\s*(@(?:ELSEIF|ELSE\\s+IF|IF))\\s+(.+)$",
+                        ["match"] = "^\\s*(@(?:ELSEIF|ELSE\\s+IF|IF|MATCH|WHILE|CALL|JUMP))\\s+(.+)$",
                         ["captures"] = new Dictionary<string, object>
                         {
                             ["1"] = new Dictionary<string, object> { ["name"] = "keyword.control.conditional.erakojo" },
@@ -509,7 +451,14 @@ public static class EraTextMateGenerator
                             },
                         },
                     },
-                    CaptureRule("^\\s*(@ELSE)\\b", ("1", "keyword.control.conditional.erakojo"))),
+                    new Dictionary<string, object>
+                    {
+                        ["begin"] = "^\\s*(@CASE)\\b",
+                        ["end"] = "$",
+                        ["beginCaptures"] = Captures(("1", "keyword.control.conditional.erakojo")),
+                        ["patterns"] = new object[] { Include("source.erascript") },
+                    },
+                    CaptureRule("^\\s*(@(?:ELSE|RANDOM|BREAK|CONTINUE))\\b", ("1", "keyword.control.conditional.erakojo"))),
 
                 ["choice-directive"] = Patterns(
                     new Dictionary<string, object>
@@ -578,26 +527,24 @@ public static class EraTextMateGenerator
                 ["dialogue-line"] = Patterns(
                     new Dictionary<string, object>
                     {
-                        ["begin"] = "^\\s*([A-Za-z_][A-Za-z0-9_]*)(\\()([A-Za-z_][A-Za-z0-9_]*)(\\))\\s*([:：])",
+                        ["begin"] = "^\\s*([A-Za-z_][A-Za-z0-9_]*)(\\.)([A-Za-z_][A-Za-z0-9_]*)\\s*([:：])(?!//)",
                         ["end"] = "$",
                         ["beginCaptures"] = Captures(
                             ("1", "entity.name.type.class.speaker.erakojo"),
-                            ("2", "punctuation.section.parens.begin.erakojo"),
+                            ("2", "punctuation.accessor.erakojo"),
                             ("3", "support.constant.expression.erakojo"),
-                            ("4", "punctuation.section.parens.end.erakojo"),
-                            ("5", "punctuation.separator.dialogue.erakojo")),
+                            ("4", "punctuation.separator.dialogue.erakojo")),
                         ["contentName"] = "string.unquoted.dialogue.erakojo",
                         ["patterns"] = new object[] { Include("#narration-inline") },
                     },
                     new Dictionary<string, object>
                     {
-                        ["begin"] = "^\\s*(\\()([A-Za-z_][A-Za-z0-9_]*)(\\))\\s*([:：])",
+                        ["begin"] = "^\\s*(\\.)([A-Za-z_][A-Za-z0-9_]*)\\s*([:：])",
                         ["end"] = "$",
                         ["beginCaptures"] = Captures(
-                            ("1", "punctuation.section.parens.begin.erakojo"),
+                            ("1", "punctuation.accessor.erakojo"),
                             ("2", "support.constant.expression.erakojo"),
-                            ("3", "punctuation.section.parens.end.erakojo"),
-                            ("4", "punctuation.separator.dialogue.erakojo")),
+                            ("3", "punctuation.separator.dialogue.erakojo")),
                         ["contentName"] = "string.unquoted.dialogue.erakojo",
                         ["patterns"] = new object[] { Include("#narration-inline") },
                     },

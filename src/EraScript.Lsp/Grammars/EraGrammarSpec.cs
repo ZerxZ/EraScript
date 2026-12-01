@@ -47,8 +47,7 @@ public sealed record EraGrammarSpec(
                 or EraTokenKind.For or EraTokenKind.Of or EraTokenKind.While or EraTokenKind.Do
                 or EraTokenKind.Repeat or EraTokenKind.Until or EraTokenKind.Return or EraTokenKind.Break
                 or EraTokenKind.Continue or EraTokenKind.Defer or EraTokenKind.Using or EraTokenKind.With
-                or EraTokenKind.Import or EraTokenKind.Export or EraTokenKind.From
-                or EraTokenKind.Include or EraTokenKind.Defaults)
+                or EraTokenKind.Import or EraTokenKind.Export or EraTokenKind.From)
             .Select(kv => kv.Key));
 
         var wordOps = Sorted(kw

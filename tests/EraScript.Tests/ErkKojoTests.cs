@@ -70,20 +70,20 @@ public sealed class ErkKojoTests
                 @DO bgm("night_theme")
 
                 夜色降临，街道外下起了细雨。
-                alice(surprised): 咦？[-]你这么晚还在这里吗？
-                rival(smirk)：哼，[shake][se boom]别浪费时间了。
-                (smile): 别在意他，我们一起行动吧！[>]
+                alice.surprised: 咦？[-]你这么晚还在这里吗？
+                rival.smirk：哼，[shake][se boom]别浪费时间了。
+                .smile: 别在意他，我们一起行动吧！[>]
 
                 @IF alice.talents.lover
-                    (blush): 有你在身边，我一点都不怕，{player}！
+                    .blush: 有你在身边，我一点都不怕，{player}！
                 @ELSE
-                    (smile): 我们一起加油吧！
+                    .smile: 我们一起加油吧！
 
                 @CHOICE "solo" 独自迎战
-                    alice(excited): 交给你了！
+                    alice.excited: 交给你了！
                     @DO world.dp += 100
                 @CHOICE "coop" 和搭档配合 [LOCK: alice.favor < 50, REASON: "需要好感 >= 50"]
-                    alice(happy): 让我们并肩作战吧！
+                    alice.happy: 让我们并肩作战吧！
                     @DO alice.favor += 15
                     @DO world.dp += 300
                 @CHOICE "secret" 隐藏路线 [WHEN: world.flags.has_secret]
@@ -101,7 +101,7 @@ public sealed class ErkKojoTests
         Assert.True(compiled.Success, string.Join("; ", compiled.Diagnostics));
         Assert.Equal(EraFileKind.Kojo, compiled.FileKind);
 
-        // ParaTranz AST 提取（旁白、角色(表情)、(表情)省略角色、中文冒号、? 选项与 reason 全部精准入库！）
+        // ParaTranz AST 提取（旁白、角色.表情、.表情省略角色、中文冒号、? 选项与 reason 全部精准入库！）
         Assert.Contains(compiled.ParaTranzEntries, e => e.Original == "夜色降临，街道外下起了细雨。" && e.Key.StartsWith("kojo.alice.daily_talk.first_meet."));
         Assert.Contains(compiled.ParaTranzEntries, e => e.Original.Contains("这么晚") && e.Context.Contains("expr: surprised"));
         Assert.Contains(compiled.ParaTranzEntries, e => e.Original.Contains("浪费时间") && e.Context.Contains("speaker: rival"));
@@ -138,10 +138,10 @@ public sealed class ErkKojoTests
         // 第 3 行表情拼错（smiel），第 4 行素質拼错（lovre）
         string badKojo = """
             @KOJO check_errors @TALK(PRIORITY: 100)
-                alice(smile): 这句没问题
-                alice(smiel): 表情拼错了！
+                alice.smile: 这句没问题
+                alice.smiel: 表情拼错了！
                 @IF alice.talents.lovre
-                    (happy): 素質拼错了！
+                    .happy: 素質拼错了！
             """;
 
         var res = compiler.Compile(badKojo, "kojo/alice/err.erk");
@@ -167,7 +167,7 @@ public sealed class ErkKojoTests
             @KOJO on_visit(ctx)
                 @IF !ctx.allowed
                     @RETURN
-                (excited): 欢迎回来，{player}！
+                .excited: 欢迎回来，{player}！
                 @DO self.favor += 5
             """;
 

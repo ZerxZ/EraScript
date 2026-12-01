@@ -99,6 +99,22 @@ public static class ParaTranzExtractor
                                 $"{cfg.Kind}: {keyBase} | field: {entry.Key} | file: {str.Span.FilePath}:{str.Span.Line}"));
                             ValidateTagsAndPlaceholders(str.Value, str.Span, ctx.Diagnostics);
                         }
+                        else if (entry.Key == "labels" && entry.Value is ObjectLiteralExpr labelsObj)
+                        {
+                            foreach (var le in labelsObj.Entries)
+                            {
+                                if (!le.IsSpread && le.Key is not null && le.Value is StringLiteralExpr lstr)
+                                {
+                                    string ptKey = ctx.MakeUniqueKey($"{cfg.Kind}.{keyBase}.labels.{le.Key}");
+                                    ctx.Entries.Add(new ParaTranzEntry(
+                                        ptKey,
+                                        lstr.Value,
+                                        "",
+                                        $"{cfg.Kind}: {keyBase} | field: labels.{le.Key} | file: {lstr.Span.FilePath}:{lstr.Span.Line}"));
+                                    ValidateTagsAndPlaceholders(lstr.Value, lstr.Span, ctx.Diagnostics);
+                                }
+                            }
+                        }
                     }
 
                     foreach (var m in cfg.Methods)
@@ -210,24 +226,27 @@ public static class ParaTranzExtractor
     {
         if (expr is CallExpr call)
         {
-            // 1. 角色表情直呼：dmg.smile("...")
+            // 1. 角色表情直呼：dmg.smile("...") 或模板字符串
             if (call.Callee is MemberExpr { Target: IdentExpr speaker } mem &&
                 call.Arguments.Count > 0 &&
-                call.Arguments[0].Value is StringLiteralExpr line &&
+                TryExtractTextExpr(call.Arguments[0].Value, out string lineText, out SourceSpan lineSpan) &&
                 IsCharacterSpeakerTarget(mem.Target, ctx))
             {
                 string resolvedSpeaker = speaker.Name == "self" && ctx.KojoChara is not null ? ctx.KojoChara : speaker.Name;
-                AddDialogueEntry(keyPrefix, funcName, resolvedSpeaker, mem.MemberName, line, ctx);
+                AddDialogueEntry(keyPrefix, funcName, resolvedSpeaker, mem.MemberName, lineText, lineSpan, ctx);
                 return;
             }
 
             // 2. 全局演出调用（默认 nar / toast，以及宿主外部注册的本地化文本函数）
             if (call.Callee is IdentExpr fnId && ctx.IsLocalizableGlobalFunction(fnId.Name))
             {
-                var strArg = call.Arguments.Select(a => a.Value).OfType<StringLiteralExpr>().FirstOrDefault();
-                if (strArg is not null)
+                foreach (var a in call.Arguments)
                 {
-                    AddDialogueEntry(keyPrefix, funcName, fnId.Name, "default", strArg, ctx);
+                    if (TryExtractTextExpr(a.Value, out string narText, out SourceSpan narSpan))
+                    {
+                        AddDialogueEntry(keyPrefix, funcName, fnId.Name, "default", narText, narSpan, ctx);
+                        break;
+                    }
                 }
 
                 return;
@@ -244,9 +263,10 @@ public static class ParaTranzExtractor
                     {
                         foreach (var kv in obj.Entries)
                         {
-                            if (kv.Key is "label" or "reason" && kv.Value is StringLiteralExpr choiceText)
+                            if (kv.Key is "label" or "reason" &&
+                                TryExtractTextExpr(kv.Value, out string choiceText, out SourceSpan choiceSpan))
                             {
-                                AddDialogueEntry(keyPrefix, funcName, "choice", kv.Key, choiceText, ctx);
+                                AddDialogueEntry(keyPrefix, funcName, "choice", kv.Key, choiceText, choiceSpan, ctx);
                             }
                         }
                     }
@@ -259,13 +279,47 @@ public static class ParaTranzExtractor
             if (call.Callee is IdentExpr exprIdent &&
                 usingSpeaker is not null &&
                 call.Arguments.Count > 0 &&
-                call.Arguments[0].Value is StringLiteralExpr usingLine &&
+                TryExtractTextExpr(call.Arguments[0].Value, out string usingText, out SourceSpan usingSpan) &&
                 IsUsingCharacterExpression(exprIdent, ctx))
             {
                 string resolvedSpeaker = usingSpeaker == "self" && ctx.KojoChara is not null ? ctx.KojoChara : usingSpeaker;
-                AddDialogueEntry(keyPrefix, funcName, resolvedSpeaker, exprIdent.Name, usingLine, ctx);
+                AddDialogueEntry(keyPrefix, funcName, resolvedSpeaker, exprIdent.Name, usingText, usingSpan, ctx);
             }
         }
+    }
+
+    private static bool TryExtractTextExpr(EraExpr expr, out string text, out SourceSpan span)
+    {
+        if (expr is StringLiteralExpr s)
+        {
+            text = s.Value;
+            span = s.Span;
+            return true;
+        }
+
+        if (expr is TemplateStringExpr tpl)
+        {
+            var sb = new StringBuilder();
+            foreach (var part in tpl.Parts)
+            {
+                if (part.IsExpression)
+                {
+                    sb.Append('{').Append(part.RawText.Trim()).Append('}');
+                }
+                else
+                {
+                    sb.Append(part.RawText);
+                }
+            }
+
+            text = sb.ToString();
+            span = tpl.Span;
+            return true;
+        }
+
+        text = "";
+        span = expr.Span;
+        return false;
     }
 
     private static bool IsCharacterSpeakerTarget(EraExpr target, ExtractContext ctx)
@@ -290,15 +344,16 @@ public static class ParaTranzExtractor
         string funcName,
         string speaker,
         string exprName,
-        StringLiteralExpr literal,
+        string text,
+        SourceSpan span,
         ExtractContext ctx)
     {
-        string hash = ShortHash($"{speaker}:{exprName}:{literal.Value}");
+        string hash = ShortHash($"{speaker}:{exprName}:{text}");
         string key = ctx.MakeUniqueKey($"{keyPrefix}.{funcName}.{hash}");
         string kojoTag = ctx.KojoChara is not null ? $"kojo: {ctx.KojoChara} | " : "";
-        string context = $"{kojoTag}speaker: {speaker} | expr: {exprName} | func: {funcName} | file: {literal.Span.FilePath}:{literal.Span.Line}";
-        ctx.Entries.Add(new ParaTranzEntry(key, literal.Value, "", context));
-        ValidateTagsAndPlaceholders(literal.Value, literal.Span, ctx.Diagnostics);
+        string context = $"{kojoTag}speaker: {speaker} | expr: {exprName} | func: {funcName} | file: {span.FilePath}:{span.Line}";
+        ctx.Entries.Add(new ParaTranzEntry(key, text, "", context));
+        ValidateTagsAndPlaceholders(text, span, ctx.Diagnostics);
     }
 
     private static void ValidateTagsAndPlaceholders(string text, SourceSpan span, List<EraDiagnostic> diagnostics)

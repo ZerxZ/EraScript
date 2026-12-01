@@ -83,10 +83,18 @@ target_end()
 // Executed via EraRuntime.RunBuildScriptAsync(...) — auto-runs build_all() with zero footer boilerplate!
 ```
 
-### `.erc` (Xmake-Style Declarative Data — Coexists Losslessly with `{ ... }`)
-```erc
-includes("../base_defaults.erc")
+### `.erc` (Xmake-Style Declarative Data — Zero Lexer Keywords + Auto-Include `_defaults.erc`)
+Put shared defaults in `_defaults.erc` or `defaults.erc` inside a directory (or use `defaults("chara")` / `defaults("item")` in root `data/_defaults.erc`) — all descendant `.erc` files inherit them automatically with zero repeated `includes(...)` boilerplate! Use `no_auto_defaults()` to opt out of ancestor defaults, or `includes("...")` only for custom-named templates:
 
+```erc
+// data/chara/_defaults.erc (auto-inherited by data/chara/**/*.erc)
+set_stamina(1000)
+set_energy(1000)
+add_talents("cheerful")
+```
+
+```erc
+// data/chara/aria.erc (zero includes boilerplate!)
 chara("aria")
     set_id(1001)
     set_name("艾莉娅")

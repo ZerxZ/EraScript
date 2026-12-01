@@ -14,30 +14,30 @@ namespace EraScript.Parsing;
 /// 基于 <c>Pidgin</c>（Parser Combinators）的 EraScript 语法解析器。
 /// 消费 <see cref="EraLexer"/> 产出的 <see cref="EraToken"/> 序列，构建不可变强类型 AST。
 /// </summary>
-public static class EraParser
+public static partial class EraParser
 {
+    [ThreadStatic]
+    private static IReadOnlySet<string>? _activeCustomConfigKinds;
+
+    private static bool IsActiveConfigKind(string name) =>
+        BuiltInConfigKinds.Contains(name) || (_activeCustomConfigKinds?.Contains(name) ?? false);
+
     private static Parser<EraToken, EraToken> Tok(EraTokenKind kind) =>
         Token(t => t.Kind == kind).Labelled(kind.ToString());
 
     /// <summary>
-    /// 表达式与参数/变量位允许的标识符（包含仅在顶层配置块或类属性位才作关键字的上下文词，如 item / chara / flag / location）。
+    /// 表达式与参数/变量位允许的标识符（所有 .erc 领域名如 item/chara/flag/location/game/talent/include/defaults 均已为普通 Identifier，零关键字冲突）。
     /// </summary>
     private static Parser<EraToken, EraToken> ExprIdent =>
         Token(t => t.Kind is EraTokenKind.Identifier
-            or EraTokenKind.Chara or EraTokenKind.Talent
-            or EraTokenKind.Flag or EraTokenKind.Item or EraTokenKind.Location
-            or EraTokenKind.Game or EraTokenKind.CustomConfigKind
             or EraTokenKind.Get or EraTokenKind.Set or EraTokenKind.Partial)
             .Labelled("identifier");
 
     private static Parser<EraToken, EraToken> IdentOrKeywordAsName =>
         Token(t => t.Kind is EraTokenKind.Identifier
-            or EraTokenKind.Chara or EraTokenKind.Talent
-            or EraTokenKind.Flag or EraTokenKind.Item or EraTokenKind.Location
-            or EraTokenKind.Game or EraTokenKind.CustomConfigKind
             or EraTokenKind.Get or EraTokenKind.Set or EraTokenKind.Partial
-            or EraTokenKind.From or EraTokenKind.Of or EraTokenKind.Defaults
-            or EraTokenKind.Include or EraTokenKind.When or EraTokenKind.With)
+            or EraTokenKind.From or EraTokenKind.Of
+            or EraTokenKind.When or EraTokenKind.With)
             .Labelled("identifier");
 
     private static readonly Parser<EraToken, Unit> OptionalSemi =
@@ -929,11 +929,11 @@ public static class EraParser
             Tok(EraTokenKind.StringLiteral),
             OptionalSemi);
 
-        var includeDecl = Map(
+        var includeDecl = Try(Map(
             (kw, path, _) => (EraDecl)new IncludeDecl(path.Text, kw.Span.Merge(path.Span)),
-            Tok(EraTokenKind.Include),
+            Tok(EraTokenKind.Identifier).Where(t => t.Text == "include"),
             Tok(EraTokenKind.StringLiteral),
-            OptionalSemi);
+            OptionalSemi));
 
         // 配置条目（允许省略逗号，换行或逗号皆可分隔；所有配置键统一使用英文规范）
         var configEntry = Map(
@@ -953,21 +953,18 @@ public static class EraParser
             lazyBlock,
             Tok(EraTokenKind.Comma).Optional()));
 
-        var defaultsDecl = Map(
-            (kw, _, entries, close) => (EraDecl)new DefaultsDecl(entries.ToArray(), kw.Span.Merge(close.Span)),
-            Tok(EraTokenKind.Defaults),
+        var defaultsDecl = Try(Map(
+            (kw, kindOpt, _, entries, close) => (EraDecl)new DefaultsDecl(
+                entries.ToArray(),
+                kw.Span.Merge(close.Span),
+                TargetKind: kindOpt.HasValue ? kindOpt.Value.Text : null),
+            Tok(EraTokenKind.Identifier).Where(t => t.Text == "defaults"),
+            OneOf(IdentOrKeywordAsName, Tok(EraTokenKind.StringLiteral)).Optional(),
             Tok(EraTokenKind.LBrace),
             configEntry.Many(),
-            Tok(EraTokenKind.RBrace));
+            Tok(EraTokenKind.RBrace)));
 
-        var configKind = OneOf(
-            Tok(EraTokenKind.Chara),
-            Tok(EraTokenKind.Talent),
-            Tok(EraTokenKind.Flag),
-            Tok(EraTokenKind.Item),
-            Tok(EraTokenKind.Location),
-            Tok(EraTokenKind.Game),
-            Tok(EraTokenKind.CustomConfigKind));
+        var configKind = Tok(EraTokenKind.Identifier).Where(t => IsActiveConfigKind(t.Text));
 
         var configItem = OneOf(
             configMethod.Select(m => (Entry: (ConfigEntry?)null, Method: (FunctionDecl?)m)),
@@ -1256,912 +1253,45 @@ public static class EraParser
             return (null, lexDiags);
         }
 
-        // 快速路径：无语法错误时零额外开销直接返回
-        var result = FileDeclsParser.Parse(tokens);
-        if (result.Success)
+        var prevCustom = _activeCustomConfigKinds;
+        _activeCustomConfigKinds = customConfigKinds;
+        try
         {
-            IReadOnlyList<EraDecl> finalDecls = result.Value;
-            if (fileKind == EraFileKind.Config)
+            // 快速路径：无语法错误时零额外开销直接返回
+            var result = FileDeclsParser.Parse(tokens);
+            if (result.Success)
             {
-                var desugarDiags = new List<EraDiagnostic>();
-                finalDecls = DesugarXmakeConfigDecls(finalDecls, customConfigKinds, desugarDiags);
-                if (desugarDiags.Count > 0)
+                IReadOnlyList<EraDecl> finalDecls = result.Value;
+                if (fileKind == EraFileKind.Config)
                 {
-                    return (new EraScriptFile(filePath, finalDecls, fileKind), desugarDiags);
-                }
-            }
-
-            return (new EraScriptFile(filePath, finalDecls, fileKind), []);
-        }
-
-        // 多错误恢复路径：在顶层声明与函数语句块边界同步恢复，一次性收集全部语法错误并保留有效部分 AST
-        var tokenArray = tokens as EraToken[] ?? tokens.ToArray();
-        var (recoveredDecls, parseDiags) = ParseDeclsWithRecovery(tokenArray, filePath, startLine, result.Error!);
-        IReadOnlyList<EraDecl> finalRecovered = recoveredDecls;
-        if (fileKind == EraFileKind.Config && recoveredDecls.Count > 0)
-        {
-            finalRecovered = DesugarXmakeConfigDecls(recoveredDecls, customConfigKinds, parseDiags);
-        }
-
-        var partialAst = finalRecovered.Count > 0 ? new EraScriptFile(filePath, finalRecovered, fileKind) : null;
-        return (partialAst, parseDiags);
-    }
-
-    private static readonly HashSet<string> BuiltInConfigKinds = new(StringComparer.Ordinal)
-    {
-        "game", "chara", "talent", "item", "location", "flag",
-    };
-
-    /// <summary>
-    /// 在 <c>.erc</c> 文件中将 Xmake 风格声明式作用域语句（<c>includes(...)</c>、顶层 <c>set_*</c>/<c>add_*</c>、
-    /// <c>chara("aria")</c> / <c>talent("bravery")</c> / <c>set_range(min, max)</c> / <c>set_talent(k, v)</c> /
-    /// <c>set_*</c> / <c>add_*</c> / <c>remove_*</c> / <c>*_end()</c>）无损去糖为标准 <see cref="IncludeDecl"/> /
-    /// <see cref="DefaultsDecl"/> / <see cref="ConfigDecl"/> AST 节点，与花括号风格无损共存且零运行期开销。
-    /// </summary>
-    private static readonly HashSet<string> SymbolicConfigFields = new(StringComparer.Ordinal)
-    {
-        "kind", "scope", "type", "category", "kojo_style", "default",
-        "values", "talents", "expressions", "connections", "tags", "schedule",
-    };
-
-    private static readonly HashSet<string> ArrayConfigFields = new(StringComparer.Ordinal)
-    {
-        "values", "talents", "expressions", "connections", "tags",
-    };
-
-    private static EraExpr NormalizeSymbolicConfigExpr(EraExpr expr, HashSet<string> declaredConsts, bool recurseObjects = false)
-    {
-        switch (expr)
-        {
-            case IdentExpr id when !declaredConsts.Contains(id.Name):
-                return new StringLiteralExpr(id.Name, id.Span);
-
-            case MemberExpr { Target: IdentExpr owner, MemberName: var mem }
-                when owner.Name is "TalentKind" or "FlagScope" or "FlagType":
-                return new StringLiteralExpr(mem.ToLowerInvariant(), expr.Span);
-
-            case ArrayLiteralExpr arr:
-                return new ArrayLiteralExpr(
-                    arr.Elements.Select(el => el.IsSpread
-                        ? el
-                        : el with { Expression = NormalizeSymbolicConfigExpr(el.Expression, declaredConsts, recurseObjects) }).ToArray(),
-                    arr.Span);
-
-            case ObjectLiteralExpr obj when recurseObjects:
-                return new ObjectLiteralExpr(
-                    obj.Entries.Select(e => e.IsSpread
-                        ? e
-                        : e with { Value = NormalizeSymbolicConfigExpr(e.Value, declaredConsts, recurseObjects: false) }).ToArray(),
-                    obj.Span);
-
-            default:
-                return expr;
-        }
-    }
-
-    private static IReadOnlyList<EraDecl> DesugarXmakeConfigDecls(
-        IReadOnlyList<EraDecl> decls,
-        IReadOnlySet<string>? customConfigKinds,
-        List<EraDiagnostic> diagnostics)
-    {
-        bool IsConfigKindName(string name) =>
-            BuiltInConfigKinds.Contains(name) || (customConfigKinds?.Contains(name) ?? false);
-
-        var declaredConsts = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var d in decls)
-        {
-            if (d is TopLevelStmtDecl { Statement: VarDeclStmt { IsConst: true } v })
-            {
-                declaredConsts.Add(v.Name);
-            }
-        }
-
-        var output = new List<EraDecl>(decls.Count);
-        var rootDefaultEntries = new List<ConfigEntry>();
-        SourceSpan? rootDefaultStartSpan = null;
-        SourceSpan? rootDefaultEndSpan = null;
-
-        string? openKind = null;
-        string? openKey = null;
-        SourceSpan? openStartSpan = null;
-        SourceSpan? openEndSpan = null;
-        List<ConfigEntry>? openEntries = null;
-        List<ObjectEntry>? pendingTalentPairs = null;
-        SourceSpan? pendingTalentStartSpan = null;
-        SourceSpan? pendingTalentEndSpan = null;
-
-        void FlushPendingTalentPairs()
-        {
-            if (pendingTalentPairs is null || pendingTalentPairs.Count == 0) return;
-            var span = pendingTalentStartSpan!.Value.Merge(pendingTalentEndSpan!.Value);
-            var objExpr = new ObjectLiteralExpr(pendingTalentPairs.ToArray(), span);
-            var entry = new ConfigEntry("add_talents", objExpr, span);
-            if (openEntries is not null)
-            {
-                openEntries.Add(entry);
-                openEndSpan = span;
-            }
-            else
-            {
-                rootDefaultEntries.Add(entry);
-                rootDefaultStartSpan ??= span;
-                rootDefaultEndSpan = span;
-            }
-
-            pendingTalentPairs = null;
-            pendingTalentStartSpan = null;
-            pendingTalentEndSpan = null;
-        }
-
-        void FlushRootDefaults()
-        {
-            FlushPendingTalentPairs();
-            if (rootDefaultEntries.Count == 0) return;
-            var span = rootDefaultStartSpan!.Value.Merge(rootDefaultEndSpan!.Value);
-            output.Add(new DefaultsDecl(rootDefaultEntries.ToArray(), span));
-            rootDefaultEntries.Clear();
-            rootDefaultStartSpan = null;
-            rootDefaultEndSpan = null;
-        }
-
-        void FlushOpenEntity()
-        {
-            FlushPendingTalentPairs();
-            if (openKind is null || openEntries is null) return;
-            var span = openStartSpan!.Value.Merge(openEndSpan ?? openStartSpan.Value);
-            output.Add(new ConfigDecl(openKind, openKey, openEntries.ToArray(), [], span));
-            openKind = null;
-            openKey = null;
-            openStartSpan = null;
-            openEndSpan = null;
-            openEntries = null;
-        }
-
-        void AppendEntry(ConfigEntry entry)
-        {
-            FlushPendingTalentPairs();
-            if (openEntries is not null)
-            {
-                openEntries.Add(entry);
-                openEndSpan = entry.Span;
-            }
-            else
-            {
-                rootDefaultEntries.Add(entry);
-                rootDefaultStartSpan ??= entry.Span;
-                rootDefaultEndSpan = entry.Span;
-            }
-        }
-
-        foreach (var decl in decls)
-        {
-            if (decl is TopLevelStmtDecl
-                {
-                    IsExport: false,
-                    Statement: ExprStmt
+                    var desugarDiags = new List<EraDiagnostic>();
+                    finalDecls = ErcXmakeDesugarer.Desugar(finalDecls, customConfigKinds, desugarDiags);
+                    if (desugarDiags.Count > 0)
                     {
-                        Expression: CallExpr
-                        {
-                            IsOptional: false,
-                            IsColonCall: false,
-                            TypeArguments: null,
-                            Callee: IdentExpr callee,
-                        } call
-                    }
-                })
-            {
-                string name = callee.Name;
-
-                // 1. includes("a.erc", "b.erc") -> IncludeDecl[]
-                if (name == "includes")
-                {
-                    FlushOpenEntity();
-                    FlushRootDefaults();
-                    if (call.Arguments.Count == 0)
-                    {
-                        diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
-                            "includes() 至少需要一个配置文件路径字符串。", call.Span));
-                        continue;
-                    }
-
-                    foreach (var arg in call.Arguments)
-                    {
-                        if (arg.Name is null && arg.Value is StringLiteralExpr s)
-                        {
-                            output.Add(new IncludeDecl(s.Value, arg.Span));
-                        }
-                        else
-                        {
-                            diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
-                                "includes() 仅接受字符串路径字面量。", arg.Span));
-                        }
-                    }
-
-                    continue;
-                }
-
-                // 2. <kind>_end() -> 显式闭合当前配置块作用域
-                if (name.EndsWith("_end", StringComparison.Ordinal) && name.Length > 4 && call.Arguments.Count == 0)
-                {
-                    string kindPrefix = name[..^4];
-                    if (IsConfigKindName(kindPrefix))
-                    {
-                        FlushOpenEntity();
-                        continue;
+                        return (new EraScriptFile(filePath, finalDecls, fileKind), desugarDiags);
                     }
                 }
 
-                // 3. <kind>("key") / <kind>() -> 开启新的 Xmake 风格配置块作用域
-                if (IsConfigKindName(name))
-                {
-                    FlushOpenEntity();
-                    FlushRootDefaults();
-
-                    string? key = null;
-                    if (call.Arguments.Count == 1 && call.Arguments[0].Name is null)
-                    {
-                        key = call.Arguments[0].Value switch
-                        {
-                            StringLiteralExpr s => s.Value,
-                            IdentExpr id => id.Name,
-                            _ => null,
-                        };
-                        if (key is null)
-                        {
-                            diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
-                                $"{name}(...) 的键名必须是字符串字面量或标识符。", call.Arguments[0].Span));
-                        }
-                    }
-                    else if (call.Arguments.Count > 1)
-                    {
-                        diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
-                            $"{name}(...) 最多接受一个键名参数。", call.Span));
-                    }
-
-                    openKind = name;
-                    openKey = key;
-                    openStartSpan = call.Span;
-                    openEndSpan = call.Span;
-                    openEntries = [];
-                    continue;
-                }
-
-                // 4. set_range(min, max) -> min + max 两个配置条目
-                if (name == "set_range")
-                {
-                    if (call.Arguments.Count == 2 && call.Arguments[0].Name is null && call.Arguments[1].Name is null)
-                    {
-                        AppendEntry(new ConfigEntry("min", call.Arguments[0].Value, call.Arguments[0].Span));
-                        AppendEntry(new ConfigEntry("max", call.Arguments[1].Value, call.Arguments[1].Span));
-                    }
-                    else
-                    {
-                        diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
-                            "set_range(min, max) 需要正好传入 2 个边界参数。", call.Span));
-                    }
-
-                    continue;
-                }
-
-                // 5. set_talent("bravery", 1) / set_talent(bravery, 1) / set_talent(element, light) -> 聚合进 add_talents 对象
-                if (name == "set_talent")
-                {
-                    string? talentKeyName = call.Arguments.Count is 1 or 2 && call.Arguments[0].Name is null
-                        ? call.Arguments[0].Value switch
-                        {
-                            StringLiteralExpr s => s.Value,
-                            IdentExpr id when !declaredConsts.Contains(id.Name) => id.Name,
-                            _ => null,
-                        }
-                        : null;
-
-                    if (talentKeyName is not null &&
-                        (call.Arguments.Count == 1 || call.Arguments[1].Name is null))
-                    {
-                        EraExpr valExpr = call.Arguments.Count == 2
-                            ? NormalizeSymbolicConfigExpr(call.Arguments[1].Value, declaredConsts)
-                            : new BoolLiteralExpr(true, call.Span);
-                        pendingTalentPairs ??= [];
-                        pendingTalentStartSpan ??= call.Span;
-                        pendingTalentEndSpan = call.Span;
-                        pendingTalentPairs.Add(new ObjectEntry(false, talentKeyName, valExpr, call.Span));
-                    }
-                    else
-                    {
-                        diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
-                            "set_talent(key, value?) 的第一个参数必须是素質标识符或字符串。", call.Span));
-                    }
-
-                    continue;
-                }
-
-                // 6. set_<key>(v) / set_<key>(v1, v2, ...)
-                if (name.StartsWith("set_", StringComparison.Ordinal) && name.Length > 4)
-                {
-                    string fieldKey = name[4..];
-                    if (call.Arguments.Count == 0)
-                    {
-                        diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
-                            $"{name}() 至少需要 1 个参数。", call.Span));
-                        continue;
-                    }
-
-                    bool isSymbolic = SymbolicConfigFields.Contains(fieldKey);
-                    bool recurseObj = fieldKey is "schedule" or "talents";
-                    EraExpr Wrap(EraExpr e) => isSymbolic ? NormalizeSymbolicConfigExpr(e, declaredConsts, recurseObj) : e;
-
-                    EraExpr valExpr;
-                    if (call.Arguments.Count == 1)
-                    {
-                        var single = Wrap(call.Arguments[0].Value);
-                        valExpr = ArrayConfigFields.Contains(fieldKey) && single is not ArrayLiteralExpr and not ObjectLiteralExpr
-                            ? new ArrayLiteralExpr([new ArrayElement(false, single)], call.Span)
-                            : single;
-                    }
-                    else
-                    {
-                        valExpr = new ArrayLiteralExpr(
-                            call.Arguments.Select(a => new ArrayElement(false, Wrap(a.Value))).ToArray(),
-                            call.Span);
-                    }
-                    AppendEntry(new ConfigEntry(fieldKey, valExpr, call.Span));
-                    continue;
-                }
-
-                // 7. add_<key>(a, b, ...)
-                if (name.StartsWith("add_", StringComparison.Ordinal) && name.Length > 4)
-                {
-                    if (call.Arguments.Count == 0)
-                    {
-                        diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
-                            $"{name}() 至少需要 1 个参数。", call.Span));
-                        continue;
-                    }
-
-                    string fieldKey = name[4..];
-                    bool isSymbolic = SymbolicConfigFields.Contains(fieldKey);
-                    bool recurseObj = fieldKey is "schedule" or "talents";
-                    EraExpr Wrap(EraExpr e) => isSymbolic ? NormalizeSymbolicConfigExpr(e, declaredConsts, recurseObj) : e;
-
-                    EraExpr valExpr = call.Arguments.Count == 1 && call.Arguments[0].Value is ArrayLiteralExpr or ObjectLiteralExpr
-                        ? Wrap(call.Arguments[0].Value)
-                        : new ArrayLiteralExpr(
-                            call.Arguments.Select(a => new ArrayElement(false, Wrap(a.Value))).ToArray(),
-                            call.Span);
-                    AppendEntry(new ConfigEntry(name, valExpr, call.Span));
-                    continue;
-                }
-
-                // 8. remove_<key>(a, b, ...)
-                if (name.StartsWith("remove_", StringComparison.Ordinal) && name.Length > 7)
-                {
-                    if (call.Arguments.Count == 0)
-                    {
-                        diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
-                            $"{name}() 至少需要 1 个参数。", call.Span));
-                        continue;
-                    }
-
-                    string fieldKey = name[7..];
-                    bool isSymbolic = SymbolicConfigFields.Contains(fieldKey);
-                    EraExpr Wrap(EraExpr e) => isSymbolic ? NormalizeSymbolicConfigExpr(e, declaredConsts) : e;
-
-                    EraExpr valExpr = call.Arguments.Count == 1 && call.Arguments[0].Value is ArrayLiteralExpr
-                        ? Wrap(call.Arguments[0].Value)
-                        : new ArrayLiteralExpr(
-                            call.Arguments.Select(a => new ArrayElement(false, Wrap(a.Value))).ToArray(),
-                            call.Span);
-                    AppendEntry(new ConfigEntry(name, valExpr, call.Span));
-                    continue;
-                }
+                return (new EraScriptFile(filePath, finalDecls, fileKind), []);
             }
 
-            // 非 Xmake 指令（标准花括号 ConfigDecl / DefaultsDecl / IncludeDecl / const / enum / #assert 或非法运行期语句）
-            FlushOpenEntity();
-            FlushRootDefaults();
-            output.Add(decl);
-        }
-
-        FlushOpenEntity();
-        FlushRootDefaults();
-        return output;
-    }
-
-    private const int MaxRecoveredErrors = 32;
-
-    private static (List<EraDecl> Decls, List<EraDiagnostic> Diagnostics) ParseDeclsWithRecovery(
-        EraToken[] tokens,
-        string filePath,
-        int startLine,
-        ParseError<EraToken> initialError)
-    {
-        var decls = new List<EraDecl>();
-        var diagnostics = new List<EraDiagnostic>();
-        var seenLocations = new HashSet<(int Line, int Col)>();
-        int pos = 0;
-
-        while (pos < tokens.Length && diagnostics.Count < MaxRecoveredErrors)
-        {
-            var slice = tokens.AsSpan(pos);
-            var declResult = SingleTopLevelDeclParser.Parse(slice);
-            if (declResult.Success && declResult.Value.EndOffset > 0)
+            // 多错误恢复路径：在顶层声明与函数语句块边界同步恢复，一次性收集全部语法错误并保留有效部分 AST
+            var tokenArray = tokens as EraToken[] ?? tokens.ToArray();
+            var (recoveredDecls, parseDiags) = ParseDeclsWithRecovery(tokenArray, filePath, startLine, result.Error!);
+            IReadOnlyList<EraDecl> finalRecovered = recoveredDecls;
+            if (fileKind == EraFileKind.Config && recoveredDecls.Count > 0)
             {
-                decls.Add(declResult.Value.Decl);
-                pos += declResult.Value.EndOffset;
-                continue;
+                finalRecovered = ErcXmakeDesugarer.Desugar(recoveredDecls, customConfigKinds, parseDiags);
             }
 
-            // 若当前位置是函数头 + `{`，深入函数体执行语句级错误恢复，保留有效语句并收集函数内所有语法错误
-            var fnHdrResult = FunctionHeaderBeforeBraceParser.Parse(slice);
-            if (fnHdrResult.Success && fnHdrResult.Value.BodyStartOffset > 0)
-            {
-                var h = fnHdrResult.Value;
-                int openBraceIdx = pos + h.BodyStartOffset - 1;
-                int bodyStart = pos + h.BodyStartOffset;
-                int closeBraceIdx = FindMatchingCloseBrace(tokens, openBraceIdx);
-                int bodyEnd = closeBraceIdx >= 0 ? closeBraceIdx : tokens.Length;
-
-                var bodyStmts = ParseStatementsWithRecovery(
-                    tokens, bodyStart, bodyEnd, filePath, startLine, diagnostics, seenLocations);
-
-                if (closeBraceIdx < 0)
-                {
-                    var eofSpan = tokens.Length > 0
-                        ? tokens[^1].Span
-                        : new SourceSpan(filePath, startLine, 1, 0);
-                    AddUniqueSyntaxError(
-                        diagnostics,
-                        seenLocations,
-                        eofSpan,
-                        $"函数 '{h.Name.Text}' 缺少闭合花括号 '}}'。");
-                }
-
-                var endSpan = closeBraceIdx >= 0 ? tokens[closeBraceIdx].Span : h.OpenBrace.Span;
-                var block = new BlockStmt(bodyStmts, h.OpenBrace.Span.Merge(endSpan));
-                decls.Add(new FunctionDecl(
-                    h.Attrs,
-                    h.IsExport,
-                    h.Name.Text,
-                    h.Params,
-                    h.ReturnType,
-                    block,
-                    h.Name.Span.Merge(endSpan),
-                    h.TypeParams));
-
-                pos = closeBraceIdx >= 0 ? closeBraceIdx + 1 : tokens.Length;
-                continue;
-            }
-
-            // 顶层声明或顶层语句失败：记录精确诊断并同步跳转到下一个顶层声明边界
-            var err = declResult.Error ?? initialError;
-            var errSpan = ResolveErrorSpan(err, tokens, pos, tokens.Length, filePath, startLine);
-            AddUniqueSyntaxError(diagnostics, seenLocations, errSpan, $"语法错误: {err.RenderErrorMessage()}");
-
-            int nextPos = AdvanceToNextTopLevelSync(tokens, pos);
-            pos = nextPos > pos ? nextPos : pos + 1;
+            var partialAst = finalRecovered.Count > 0 ? new EraScriptFile(filePath, finalRecovered, fileKind) : null;
+            return (partialAst, parseDiags);
         }
-
-        if (diagnostics.Count == 0)
+        finally
         {
-            var fallbackSpan = ResolveErrorSpan(initialError, tokens, 0, tokens.Length, filePath, startLine);
-            diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, $"语法错误: {initialError.RenderErrorMessage()}", fallbackSpan));
-        }
-
-        return (decls, diagnostics);
-    }
-
-    private static List<EraStmt> ParseStatementsWithRecovery(
-        EraToken[] tokens,
-        int start,
-        int end,
-        string filePath,
-        int startLine,
-        List<EraDiagnostic> diagnostics,
-        HashSet<(int Line, int Col)> seenLocations)
-    {
-        var stmts = new List<EraStmt>();
-        int cur = start;
-
-        while (cur < end && diagnostics.Count < MaxRecoveredErrors)
-        {
-            // 跳过孤立分号
-            if (tokens[cur].Kind == EraTokenKind.Semicolon)
-            {
-                cur++;
-                continue;
-            }
-
-            var slice = tokens.AsSpan(cur, end - cur);
-            var stmtResult = SingleStmtWithOffsetParser.Parse(slice);
-            if (stmtResult.Success && stmtResult.Value.EndOffset > 0)
-            {
-                stmts.Add(stmtResult.Value.Stmt);
-                cur += stmtResult.Value.EndOffset;
-                continue;
-            }
-
-            var err = stmtResult.Error!;
-            var errSpan = ResolveErrorSpan(err, tokens, cur, end, filePath, startLine);
-            AddUniqueSyntaxError(diagnostics, seenLocations, errSpan, $"语法错误: {err.RenderErrorMessage()}");
-
-            int nextCur = AdvanceToNextStatementSync(tokens, cur, end);
-            cur = nextCur > cur ? nextCur : cur + 1;
-        }
-
-        return stmts;
-    }
-
-    private static int FindMatchingCloseBrace(EraToken[] tokens, int openBraceIdx)
-    {
-        int depth = 1;
-        for (int i = openBraceIdx + 1; i < tokens.Length; i++)
-        {
-            if (tokens[i].Kind == EraTokenKind.LBrace) depth++;
-            else if (tokens[i].Kind == EraTokenKind.RBrace)
-            {
-                depth--;
-                if (depth == 0) return i;
-            }
-        }
-
-        return -1;
-    }
-
-    private static int AdvanceToNextTopLevelSync(EraToken[] tokens, int start)
-    {
-        if (start >= tokens.Length) return tokens.Length;
-
-        int startLine = tokens[start].Span.Line;
-        int braceDepth = 0;
-        int parenDepth = 0;
-        int bracketDepth = 0;
-
-        if (tokens[start].Kind == EraTokenKind.LBrace) braceDepth = 1;
-        else if (tokens[start].Kind == EraTokenKind.LParen) parenDepth = 1;
-        else if (tokens[start].Kind == EraTokenKind.LBracket) bracketDepth = 1;
-        else if (tokens[start].Kind is EraTokenKind.RBrace or EraTokenKind.Semicolon) return start + 1;
-
-        for (int i = start + 1; i < tokens.Length; i++)
-        {
-            var tok = tokens[i];
-            int totalDepth = braceDepth + parenDepth + bracketDepth;
-
-            if (totalDepth == 0)
-            {
-                if (tok.Kind == EraTokenKind.Semicolon) return i + 1;
-                if (tok.Kind == EraTokenKind.RBrace) return i + 1;
-                if (IsTopLevelDeclarationStarter(tok.Kind) && tok.Span.Line > startLine) return i;
-                if (tok.Span.Line > startLine) return i;
-            }
-
-            switch (tok.Kind)
-            {
-                case EraTokenKind.LBrace:
-                    braceDepth++;
-                    break;
-                case EraTokenKind.RBrace:
-                    if (braceDepth > 0)
-                    {
-                        braceDepth--;
-                        if (braceDepth == 0 && parenDepth == 0 && bracketDepth == 0) return i + 1;
-                    }
-                    break;
-                case EraTokenKind.LParen:
-                    parenDepth++;
-                    break;
-                case EraTokenKind.RParen:
-                    if (parenDepth > 0) parenDepth--;
-                    break;
-                case EraTokenKind.LBracket:
-                    bracketDepth++;
-                    break;
-                case EraTokenKind.RBracket:
-                    if (bracketDepth > 0) bracketDepth--;
-                    break;
-            }
-        }
-
-        return tokens.Length;
-    }
-
-    private static int AdvanceToNextStatementSync(EraToken[] tokens, int start, int end)
-    {
-        if (start >= end) return end;
-
-        int startLine = tokens[start].Span.Line;
-        int braceDepth = 0;
-        int parenDepth = 0;
-        int bracketDepth = 0;
-
-        if (tokens[start].Kind == EraTokenKind.LBrace) braceDepth = 1;
-        else if (tokens[start].Kind == EraTokenKind.LParen) parenDepth = 1;
-        else if (tokens[start].Kind == EraTokenKind.LBracket) bracketDepth = 1;
-        else if (tokens[start].Kind is EraTokenKind.RBrace or EraTokenKind.Semicolon) return start + 1;
-
-        for (int i = start + 1; i < end; i++)
-        {
-            var tok = tokens[i];
-            int totalDepth = braceDepth + parenDepth + bracketDepth;
-
-            if (totalDepth == 0)
-            {
-                if (tok.Kind == EraTokenKind.Semicolon) return i + 1;
-                if (tok.Kind == EraTokenKind.RBrace) return i + 1;
-                if (IsStatementStarter(tok.Kind) && tok.Span.Line > startLine) return i;
-                if (tok.Span.Line > startLine) return i;
-            }
-
-            switch (tok.Kind)
-            {
-                case EraTokenKind.LBrace:
-                    braceDepth++;
-                    break;
-                case EraTokenKind.RBrace:
-                    if (braceDepth > 0)
-                    {
-                        braceDepth--;
-                        if (braceDepth == 0 && parenDepth == 0 && bracketDepth == 0) return i + 1;
-                    }
-                    break;
-                case EraTokenKind.LParen:
-                    parenDepth++;
-                    break;
-                case EraTokenKind.RParen:
-                    if (parenDepth > 0) parenDepth--;
-                    break;
-                case EraTokenKind.LBracket:
-                    bracketDepth++;
-                    break;
-                case EraTokenKind.RBracket:
-                    if (bracketDepth > 0) bracketDepth--;
-                    break;
-            }
-        }
-
-        return end;
-    }
-
-    private static bool IsTopLevelDeclarationStarter(EraTokenKind kind) => kind is
-        EraTokenKind.At or EraTokenKind.Export or EraTokenKind.Import or EraTokenKind.Include
-        or EraTokenKind.Defaults or EraTokenKind.Function or EraTokenKind.Record or EraTokenKind.Class or EraTokenKind.Partial
-        or EraTokenKind.Interface or EraTokenKind.Enum
-        or EraTokenKind.Chara or EraTokenKind.Talent or EraTokenKind.Flag
-        or EraTokenKind.Item or EraTokenKind.Location or EraTokenKind.Game
-        or EraTokenKind.CustomConfigKind
-        or EraTokenKind.Let or EraTokenKind.Const or EraTokenKind.Local
-        or EraTokenKind.If or EraTokenKind.For or EraTokenKind.While or EraTokenKind.Repeat
-        or EraTokenKind.Return or EraTokenKind.Defer or EraTokenKind.Using
-        or EraTokenKind.HashAssert or EraTokenKind.HashRun;
-
-    private static bool IsStatementStarter(EraTokenKind kind) => kind is
-        EraTokenKind.Let or EraTokenKind.Const or EraTokenKind.Local or EraTokenKind.Static
-        or EraTokenKind.If or EraTokenKind.For or EraTokenKind.While or EraTokenKind.Repeat
-        or EraTokenKind.Return or EraTokenKind.Break or EraTokenKind.Continue
-        or EraTokenKind.Defer or EraTokenKind.Using or EraTokenKind.Switch
-        or EraTokenKind.HashAssert or EraTokenKind.HashRun or EraTokenKind.Function;
-
-    private static SourceSpan ResolveErrorSpan(
-        ParseError<EraToken> err,
-        EraToken[] tokens,
-        int sliceStart,
-        int sliceEnd,
-        string filePath,
-        int startLine)
-    {
-        if (err.Unexpected.HasValue)
-        {
-            return err.Unexpected.Value.Span;
-        }
-
-        if (sliceEnd > sliceStart && sliceEnd <= tokens.Length)
-        {
-            return tokens[sliceEnd - 1].Span;
-        }
-
-        return tokens.Length > 0
-            ? tokens[^1].Span
-            : new SourceSpan(filePath, startLine, 1, 0);
-    }
-
-    private static void AddUniqueSyntaxError(
-        List<EraDiagnostic> diagnostics,
-        HashSet<(int Line, int Col)> seenLocations,
-        SourceSpan span,
-        string message)
-    {
-        if (seenLocations.Add((span.Line, span.Column)))
-        {
-            diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, message, span));
+            _activeCustomConfigKinds = prevCustom;
         }
     }
 
-    internal static (EraExpr? Expr, IReadOnlyList<EraDiagnostic> Diagnostics) ParseExpressionSnippet(
-        string source,
-        string filePath,
-        int startLine = 1,
-        IReadOnlySet<string>? customConfigKinds = null)
-    {
-        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine, customConfigKinds);
-        if (lexDiags.Count > 0) return (null, lexDiags);
-
-        var result = ExprParser.Before(End).Parse(tokens);
-        if (!result.Success)
-        {
-            var err = result.Error!;
-            var span = err.Unexpected.HasValue
-                ? err.Unexpected.Value.Span
-                : (tokens.Count > 0 ? tokens[^1].Span : new SourceSpan(filePath, startLine, 1, 0));
-            return (null, [new EraDiagnostic("ERA100", DiagnosticSeverity.Error, $"表达式语法错误: {err.RenderErrorMessage()}", span)]);
-        }
-
-        return (result.Value, []);
-    }
-
-    internal static (EraStmt? Stmt, IReadOnlyList<EraDiagnostic> Diagnostics) ParseStatementSnippet(
-        string source,
-        string filePath,
-        int startLine = 1,
-        IReadOnlySet<string>? customConfigKinds = null)
-    {
-        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine, customConfigKinds);
-        if (lexDiags.Count > 0) return (null, lexDiags);
-
-        var result = StmtParser.Before(End).Parse(tokens);
-        if (!result.Success)
-        {
-            var err = result.Error!;
-            var span = err.Unexpected.HasValue
-                ? err.Unexpected.Value.Span
-                : (tokens.Count > 0 ? tokens[^1].Span : new SourceSpan(filePath, startLine, 1, 0));
-            return (null, [new EraDiagnostic("ERA100", DiagnosticSeverity.Error, $"语句语法错误: {err.RenderErrorMessage()}", span)]);
-        }
-
-        return (result.Value, []);
-    }
-
-    internal static (IReadOnlyList<EraAttribute>? Attributes, IReadOnlyList<EraDiagnostic> Diagnostics) ParseAttributesSnippet(
-        string source,
-        string filePath,
-        int startLine = 1,
-        IReadOnlySet<string>? customConfigKinds = null)
-    {
-        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine, customConfigKinds);
-        if (lexDiags.Count > 0) return (null, lexDiags);
-
-        var result = AttributesParser.Before(End).Parse(tokens);
-        if (!result.Success)
-        {
-            var err = result.Error!;
-            var span = err.Unexpected.HasValue
-                ? err.Unexpected.Value.Span
-                : (tokens.Count > 0 ? tokens[^1].Span : new SourceSpan(filePath, startLine, 1, 0));
-            return (null, [new EraDiagnostic("ERA100", DiagnosticSeverity.Error, $"特性语法错误: {err.RenderErrorMessage()}", span)]);
-        }
-
-        return (result.Value, []);
-    }
-
-    private static Parser<EraToken, EraTypeRef> BuildTypeRefParser()
-    {
-        Parser<EraToken, EraTypeRef>? typeRef = null;
-        var lazyType = Rec(() => typeRef!);
-
-        // 函数类型参数：支持 (x: T, y: int) => R 或 (T, int) => R 或 () => void
-        var fnParamType = OneOf(
-            Try(Tok(EraTokenKind.Identifier).Before(Tok(EraTokenKind.Colon)).Then(lazyType)),
-            lazyType);
-
-        var fnType = Try(Map(
-            (open, ps, _, _, ret) => (EraTypeRef)new FunctionTypeRef(ps.ToArray(), ret, open.Span.Merge(ret.Span)),
-            Tok(EraTokenKind.LParen),
-            fnParamType.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
-            Tok(EraTokenKind.RParen),
-            Tok(EraTokenKind.Arrow),
-            lazyType));
-
-        // 泛型或基础类型：Box<int> / Map<string, Pair<int, string>> / Chara
-        var genericArgs = Try(
-            lazyType.SeparatedAtLeastOnce(Tok(EraTokenKind.Comma))
-                .Between(Tok(EraTokenKind.Less), Tok(EraTokenKind.Greater)));
-
-        var namedType = Map(
-            (id, targs) => targs.HasValue
-                ? (EraTypeRef)new GenericTypeRef(id.Text, targs.Value.ToArray(), id.Span)
-                : new SimpleTypeRef(id.Text, id.Span),
-            Tok(EraTokenKind.Identifier),
-            genericArgs.Optional());
-
-        var baseType = OneOf(fnType, namedType);
-
-        var suffix = OneOf(
-            Tok(EraTokenKind.Question).Select(q => (Func<EraTypeRef, EraTypeRef>)(inner => new NullableTypeRef(inner, inner.Span.Merge(q.Span)))),
-            Try(Tok(EraTokenKind.LBracket).Then(Tok(EraTokenKind.RBracket)))
-                .Select(rb => (Func<EraTypeRef, EraTypeRef>)(inner => new ArrayTypeRef(inner, inner.Span.Merge(rb.Span)))));
-
-        typeRef = baseType.Then(suffix.Many(), (head, ops) =>
-        {
-            var cur = head;
-            foreach (var op in ops) cur = op(cur);
-            return cur;
-        });
-
-        return typeRef;
-    }
-
-    private static Parser<EraToken, EraParam> BuildParamParser(Parser<EraToken, EraExpr> lazyExpr, bool allowAccessModifier)
-    {
-        var access = allowAccessModifier
-            ? OneOf(Tok(EraTokenKind.Public), Tok(EraTokenKind.Private)).Optional()
-            : Return(Maybe.Nothing<EraToken>());
-
-        var ro = allowAccessModifier
-            ? Tok(EraTokenKind.ReadOnly).Optional()
-            : Return(Maybe.Nothing<EraToken>());
-
-        var spreadOpt = allowAccessModifier
-            ? Return(Maybe.Nothing<EraToken>())
-            : Tok(EraTokenKind.Spread).Optional();
-
-        // 统一参数与字段语法（对齐 function / record / class / interface）：
-        // [public|private] [readonly] [...]name[: Type] [= default]
-        return Map(
-            (acc, r, spread, name, typeOpt, defOpt) => new EraParam(
-                name.Text,
-                typeOpt.GetValueOrDefault(),
-                defOpt.GetValueOrDefault(),
-                acc.HasValue ? acc.Value.Text : null,
-                r.HasValue,
-                spread.HasValue ? spread.Value.Span.Merge(name.Span) : name.Span,
-                IsParams: spread.HasValue),
-            access,
-            ro,
-            spreadOpt,
-            ExprIdent,
-            Tok(EraTokenKind.Colon).Then(TypeRefParser).Optional(),
-            Tok(EraTokenKind.Assign).Then(lazyExpr).Optional());
-    }
-
-    private static long ParseInt(string text) =>
-        text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
-            ? Convert.ToInt64(text[2..], 16)
-            : long.Parse(text, CultureInfo.InvariantCulture);
-
-    private static EraExpr ParseTemplateString(EraToken token)
-    {
-        var parts = new List<TemplatePart>();
-        string raw = token.Text;
-        int pos = 0;
-
-        while (pos < raw.Length)
-        {
-            int idx = raw.IndexOf("${", pos, StringComparison.Ordinal);
-            if (idx < 0)
-            {
-                if (pos < raw.Length) parts.Add(new TemplatePart(false, raw[pos..], null));
-                break;
-            }
-
-            if (idx > pos)
-            {
-                parts.Add(new TemplatePart(false, raw[pos..idx], null));
-            }
-
-            int depth = 1;
-            int cursor = idx + 2;
-            while (cursor < raw.Length && depth > 0)
-            {
-                if (raw[cursor] == '{') depth++;
-                else if (raw[cursor] == '}') depth--;
-                cursor++;
-            }
-
-            string exprSrc = raw[(idx + 2)..(cursor - 1)];
-            var (exprTokens, _) = EraLexer.Tokenize(exprSrc, token.Span.FilePath);
-            var parsed = ExprParser.Before(End).Parse(exprTokens);
-            parts.Add(new TemplatePart(true, exprSrc, parsed.Success ? parsed.Value : new StringLiteralExpr($"${{{exprSrc}}}", token.Span)));
-            pos = cursor;
-        }
-
-        return new TemplateStringExpr(parts, token.Span);
-    }
+    private static readonly HashSet<string> BuiltInConfigKinds = new(EraLexer.BuiltInConfigKinds, StringComparer.Ordinal);
 }

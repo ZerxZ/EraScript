@@ -25,16 +25,16 @@ public sealed class VisualStudioCodecTests
                 @DO trans("fade", { time: 1.2, bg: "starlight_counter", clear_chars: true })
                 @DO bgm("morning_bossa")
                 风铃轻轻晃动，柔和的晨光洒在木质吧台上。
-                aria(surprised): 欢迎光临！[-]今天起得真早呢，{player}。
+                aria.surprised: 欢迎光临！[-]今天起得真早呢，{player}。
                 @IF aria.talents.barista_ace
-                    (happy): 今天由首席咖啡师亲自为你手冲哦。
+                    .happy: 今天由首席咖啡师亲自为你手冲哦。
                 @ELSE
-                    (normal): 我来为你准备今天的招牌咖啡。
+                    .normal: 我来为你准备今天的招牌咖啡。
                 @CHOICE "latte" 点一杯焦糖拿铁
-                    aria(smile): 好的，立刻为你拉花！
+                    aria.smile: 好的，立刻为你拉花！
                     @DO aria.favor += 8
                 @CHOICE "special" 尝试隐藏的星尘手冲 [LOCK: aria.favor < 30, REASON: "需要好感 >= 30"]
-                    aria(excited): 居然点名星尘手冲，眼光真好！
+                    aria.excited: 居然点名星尘手冲，眼光真好！
                 @RETURN true
             """;
 
@@ -72,7 +72,7 @@ public sealed class VisualStudioCodecTests
         string regenerated = ErkVisualCodec.ToSource(doc);
         Assert.Contains("@TALK(PRIORITY: 250, ONCE: true)", regenerated);
         Assert.Contains("@KOJO morning_opening", regenerated);
-        Assert.Contains("aria(blush): 早安，{player}！咖啡已经煮好了。", regenerated);
+        Assert.Contains("aria.blush: 早安，{player}！咖啡已经煮好了。", regenerated);
         Assert.Contains("@CHOICE \"special\" 尝试隐藏的星尘手冲 [LOCK: aria.favor < 30, REASON: \"需要好感 >= 30\"]", regenerated);
 
         var reparsed = ErkVisualCodec.FromSource(regenerated, "kojo/aria/opening.erk", catalog);

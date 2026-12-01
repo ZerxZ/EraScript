@@ -84,6 +84,12 @@ flowchart LR
 | `POST /api/erc/serialize` | 将前端修改后的 `ErcVisualDocument` 序列化为规范 `.erc` 源码并重算诊断 |
 | `POST /api/file/save` | 校验路径防穿越后落盘，自动刷新角色/素質元数据目录 |
 | `POST /api/file/create` | 按标准模板新建 `.erk` 口上或 `data/chara/*.erc` 角色文件 |
+| `GET /api/assets` | 扫描 `assets/`（`bg`/`chara`/`bgm`/`se`）静态素材与 `studio.manifest.json` 宿主扩展定义 |
+| `POST /api/playtest/run` | 在受控 `EraRuntime` + `EraSandboxLimits` 沙箱中真实试玩口上并返回台词、选项与变量 Diff |
+| `GET /api/i18n/load` | 提取全项目 AST 词条并合并现有翻译包，实时返回 `ERA302`/`ERA303` 校验结果 |
+| `POST /api/i18n/save` | 保存多格式翻译文件（ParaTranz JSON / PO / CSV / TSV / Godot CSV）并返回校验结果 |
+| `GET /api/analytics/coverage` | 构建全项目角色 × 口上钩子（`TALK`/`EVENT`/`COMMAND`）覆盖率矩阵 |
+| `GET /api/analytics/references` | 全局反查指定素質/标志/地点/角色符号在 `.erc`/`.ers`/`.erk` 中的全部引用位置 |
 
 ### 3.3 本地启动与开发命令
 

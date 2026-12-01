@@ -36,7 +36,7 @@ and 3 pluggable VM backends:
 - **`.erk` (`EraFileKind.Kojo`) — Modern EraBasic Text-First Kojo**: Replaces legacy
   `PRINTFORMW`/`PRINTBUTTON`/`INPUT` boilerplate with unified **`@`-prefixed ALL-CAPS English directives**:
   `//` comments, `@TALK(...)`/`@EVENT(...)` + `@KOJO name`, `@IMPORT`, plain narration lines,
-  `speaker(expr): text` & `(expr): text`, `@IF`/`@ELSEIF`/`@ELSE` blocks, `@CHOICE ["id"] label [WHEN:/LOCK:/REASON:]`
+  `speaker.expr: text` & `.expr: text`, `@IF`/`@ELSEIF`/`@ELSE` blocks, `@CHOICE ["id"] label [WHEN:/LOCK:/REASON:]`
   choices, `@DO stmt` / `@DO { ... }` EraScript actions, and `@RETURN` (dialogue text supports any
   language with zero keyword collisions). Compiles to canonical hook names (`Talk`/`Event`/`Command` or
   host-registered hooks via `HostTypeCatalog.RegisterHookAttribute`), with full `ERA206`/`ERA207`/`ERA218`

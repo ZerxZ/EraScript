@@ -12,11 +12,23 @@ builder.Services.ConfigureHttpJsonOptions(opts =>
 
 string contentRoot = ResolveContentRoot(args);
 var projectService = new StudioProjectService(contentRoot);
+var workbenchService = new StudioWorkbenchService(contentRoot);
 builder.Services.AddSingleton(projectService);
+builder.Services.AddSingleton(workbenchService);
 
 var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles();
+
+string assetsPath = Path.Combine(contentRoot, "assets");
+if (Directory.Exists(assetsPath))
+{
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(assetsPath),
+        RequestPath = "/assets",
+    });
+}
 
 app.MapGet("/api/project", (StudioProjectService svc) => Results.Ok(svc.LoadProjectOverview()));
 
@@ -68,6 +80,24 @@ app.MapPost("/api/file/create", (CreateFileRequest req, StudioProjectService svc
     }
 });
 
+// S2–S4 扩展接口：素材与自定义协议、真运行时沙箱试玩、多格式双语翻译台、覆盖率与全局引用反查
+app.MapGet("/api/assets", (StudioWorkbenchService wb) => Results.Ok(wb.LoadAssetsAndManifest()));
+
+app.MapPost("/api/playtest/run", async (PlaytestRequest req, StudioWorkbenchService wb, CancellationToken ct) =>
+    Results.Ok(await wb.RunPlaytestAsync(req.Path, req.HookName ?? "Talk", req.ChoicePicks, req.FavorOverrides, req.FlagOverrides, ct)));
+
+app.MapGet("/api/i18n/load", async (string? file, StudioWorkbenchService wb, CancellationToken ct) =>
+    Results.Ok(await wb.LoadTranslationsAsync(file, ct)));
+
+app.MapPost("/api/i18n/save", async (I18nSaveRequest req, StudioWorkbenchService wb, CancellationToken ct) =>
+    Results.Ok(await wb.SaveTranslationsAsync(req.File, req.Entries, ct)));
+
+app.MapGet("/api/analytics/coverage", async (StudioWorkbenchService wb, CancellationToken ct) =>
+    Results.Ok(await wb.BuildCoverageMatrixAsync(ct)));
+
+app.MapGet("/api/analytics/references", (string symbol, StudioWorkbenchService wb) =>
+    Results.Ok(wb.FindReferences(symbol)));
+
 string listenUrl = args.FirstOrDefault(a => a.StartsWith("--url=", StringComparison.OrdinalIgnoreCase))?[6..]
     ?? "http://127.0.0.1:5270";
 
@@ -109,3 +139,10 @@ internal sealed record ErcParseRequest(string Path, string Source);
 internal sealed record ErcSerializeRequest(string Path, ErcVisualDocument Doc);
 internal sealed record SaveFileRequest(string Path, string Source, string? ActiveBlockId = null);
 internal sealed record CreateFileRequest(string Path, string Kind);
+internal sealed record PlaytestRequest(
+    string? Path = null,
+    string? HookName = "Talk",
+    IReadOnlyList<string>? ChoicePicks = null,
+    IReadOnlyDictionary<string, double>? FavorOverrides = null,
+    IReadOnlyDictionary<string, bool>? FlagOverrides = null);
+internal sealed record I18nSaveRequest(string File, IReadOnlyList<EraScript.Localization.ParaTranzEntry> Entries);

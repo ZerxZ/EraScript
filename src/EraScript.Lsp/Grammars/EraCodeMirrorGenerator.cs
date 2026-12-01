@@ -409,11 +409,11 @@ public static class EraCodeMirrorGenerator
                     return "meta";
                   }
 
-                  if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*(?=\s*(?:\([A-Za-z_][A-Za-z0-9_]*\))?\s*[:：])/)) {
+                  if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*(?=(?:\.[A-Za-z_][A-Za-z0-9_]*)?\s*[:：](?!\/\/))/)) {
                     return "className";
                   }
 
-                  if (stream.match(/^\([A-Za-z_][A-Za-z0-9_]*\)(?=\s*[:：])/)) {
+                  if (stream.match(/^\.[A-Za-z_][A-Za-z0-9_]*(?=\s*[:：])/)) {
                     return "atom";
                   }
 

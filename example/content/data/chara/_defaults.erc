@@ -1,0 +1,11 @@
+// example/content/data/chara/_defaults.erc
+// 角色目录自动默认模板：同目录及子目录下的 chara/*.erc 自动继承，无需重复写 includes(...)
+
+set_stamina(1000)
+set_energy(1000)
+add_talents("cheerful")
+set_schedule({
+    morning: "counter",
+    afternoon: "counter",
+    evening: "terrace",
+})

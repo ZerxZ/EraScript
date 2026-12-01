@@ -43,3 +43,10 @@ public sealed class EraNameAttribute(string name) : Attribute
 /// </summary>
 [AttributeUsage(AttributeTargets.Method | AttributeTargets.Property, Inherited = false)]
 public sealed class EraIgnoreAttribute : Attribute;
+
+/// <summary>
+/// 标记一个 <c>partial class</c> / <c>partial record</c> / <c>partial struct</c> 由 Roslyn 源生成器
+/// 生成零反射双向 <c>IEraFormatter&lt;T&gt;</c>（AOT/Trim 友好，自动经由 <c>[ModuleInitializer]</c> 注册）。
+/// </summary>
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, Inherited = false)]
+public sealed class EraSerializableAttribute : Attribute;

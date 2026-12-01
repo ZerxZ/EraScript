@@ -276,7 +276,7 @@
       "patterns": [
         {
           "name": "keyword.control.flow.erascript",
-          "match": "\\b(?:continue|defaults|include|elseif|export|import|repeat|return|switch|break|defer|until|using|while|case|else|from|then|when|with|end|for|do|if|of)\\b"
+          "match": "\\b(?:continue|elseif|export|import|repeat|return|switch|break|defer|until|using|while|case|else|from|then|when|with|end|for|do|if|of)\\b"
         },
         {
           "name": "keyword.operator.word.erascript",

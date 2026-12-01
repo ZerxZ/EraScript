@@ -8,8 +8,8 @@
 
 **EraScript (`.ers` / `.erc` / `.erk`)** is a **Modern EraBasic** language family written in pure **C# 14 / .NET 10**:
 - **`.ers` (Standalone Typed Lua Superset — Readability-First, Zero Type Gymnastics)**: Replaces legacy `.ERB` system/logic scripts and works completely standalone (`EraRuntime.CreateStandalone()`, zero game globals) with gradual type inference, intuitive `enum`/`record`/`class`/`interface`/`T[]`/`T?`/`Map<K, V>`, Jai features, 6 Lua targets, 4 sandboxed VM backends (including **`NuLua` for Lua 5.4 & Luau**), and Roslyn source generators. User-defined `<T>` generic gymnastics and low-level metatable/type-reflection ops (`setmetatable`, `getmetatable`, `rawget`, `rawset`, `typeof`, `keyof`) are explicitly forbidden (`ERA223`) to keep game scripts clean and readable. Native Lua syntax (`local`, `then...end`, `for ... do ... end`, `repeat...until`, `obj:method()`, etc.) is **valid/legal** for migration compatibility but **discouraged** (`ERA401` Info hint).
-- **`.erc` (Era Character / Data)**: Lean object-first declarative config with 6 built-in English block kinds (`game`, `chara`, `talent` with `bool`/`graded`/`enum` 3-mode checking `ERA222`—named `talent` to avoid colliding with programming-language `trait`—, `item`, `location`, `flag` with `scope`/`type`), plus `defaults`, `include`, `enum`, `const`, `#assert`, and game-specific kinds registered externally via `HostTypeCatalog.RegisterConfigKind`. All built-in keywords and field keys are strictly English ASCII (`ERA002` on fullwidth punctuation), with compile-time isolation (`ERA217`).
-- **`.erk` (Modern EraBasic Text-First Kojo)**: Original text-first dialogue syntax with unified **`@`-prefixed ALL-CAPS English directives** (`@TALK(...)`/`@EVENT(...)` + `@KOJO name`, `@IMPORT`, `@IF`/`@ELSEIF`/`@ELSE`, `@CHOICE` with `[WHEN:/LOCK:/REASON:]`, `@DO stmt` / `@DO { ... }`, and `@RETURN`), keeping narration and dialogue (`speaker(expr): text`, `(expr): text`) 100% collision-free in any language, with full static checking (`ERA206`/`ERA207`/`ERA218`), host-extensible hooks, multi-format localization, and multi-VM execution.
+- **`.erc` (Era Character / Data)**: Lean object-first declarative config (Xmake-style DSL + brace blocks) with 6 built-in domain kinds (`game`, `chara`, `talent` with `bool`/`graded`/`enum` 3-mode checking `ERA222`, `item`, `location`, `flag` synced to `FlagBag` for typed `world.flags.<key>`), **zero `.erc` lexer keywords** (no identifier/DSL collisions), directory-scoped auto-include defaults (`_defaults.erc` / `defaults.erc`, entity-scoped `defaults("chara")`, `no_auto_defaults()`), entity `extends("base_key")`, workspace duplicate/dangling-reference validation (`ERA228`/`ERA229`), and compile-time isolation (`ERA217`).
+- **`.erk` (Modern EraBasic Text-First Kojo)**: Original text-first dialogue syntax with unified **`@`-prefixed ALL-CAPS English directives** (`@TALK(...)`/`@EVENT(...)`, `@KOJO name`, `@IMPORT`, `@IF`/`@ELSEIF`/`@ELSE`, `@MATCH`/`@CASE`, `@RANDOM` with `[WEIGHT: n]`, `@WHILE`/`@BREAK`/`@CONTINUE`, `@CALL`/`@JUMP`, `@CHOICE` with duplicate-ID & metadata checking, `@DO`, `@RETURN`), `speaker.expr: text` / `.expr: text`, `${expr}` interpolation, `>` narration escape, `/* ... */` block comments, automatic `self` & per-chara expression binding from `kojo/<chara_key>/*.erk`, multi-format localization, and multi-VM execution.
 
 ---
 
@@ -41,14 +41,16 @@
 
 ## Repository Layout
 
-- `src/EraScript` — Compiler, AST, type checker, comptime evaluator, `LuaTarget` emitter, `EraWorkspace`, localization codecs, bidirectional `Visual` IR, and `IEraLuaBackend` / `EraEngine`.
-- `src/EraScript.Generators` — Roslyn `IIncrementalGenerator` (`netstandard2.0`).
-- `src/EraScript.Runtime` — Default bare `LuaCSharp` runtime, source-generated `CoreStd`, and `Workspace` metaprogramming module.
+- `src/EraScript` — Compiler core (modularized by Single Responsibility across `Lexing`, `Parsing`, `Semantics`, `CodeGen`, `Workspace`, `LuaInterop`, `Localization`, `Visual`, `Runtime`).
+- `src/EraScript.Generators` — Roslyn `IIncrementalGenerator` (`netstandard2.0`) for `[EraModule]`/`[EraGlobal]`/`[EraHostType]` bindings and zero-reflection `[EraSerializable]` `IEraFormatter<T>` serialization.
+- `src/EraScript.Cli` — Standalone `ers` CLI (`check`, `build`, `run`, `i18n extract|validate|convert`).
+- `src/EraScript.Lsp` — Pure C# Language Server & single-source grammar generator (TextMate / CodeMirror / highlight.js via `EraGrammarSpec`).
+- `src/EraScript.Runtime` — Default bare `LuaCSharp` runtime, source-generated `CoreStd`, and `Workspace` / `build.ers` metaprogramming module.
 - `src/EraScript.Runtime.NLua` — Native C Lua 5.4 sandboxed backend (`NLuaBackend`).
 - `src/EraScript.Runtime.NuLua` — `nuskey8/NuLua` 0.2.0 unified native sandboxed backend (`NuLuaBackend.CreateLua54()` / `CreateLuau()` / `Create<TState>()`).
 - `src/EraScript.Runtime.MoonSharp` — Pure C# MoonSharp bare sandbox backend (`MoonSharpBackend`).
 - `src/EraScript.Studio` — Local Web visual editor for `.erk` / `.erc` (ASP.NET Core 10 + React 19 + HeroUI v3 + Tailwind CSS v4).
-- `tests/EraScript.Tests` — 95 xUnit tests covering end-to-end compilation, `ERA223` no-type-gymnastics guard, multi-error recovery, single-source runtime intrinsics, cross-file module graph, Visual IR codec, unified `@`-directive `.erk` kojo, lean 6-kind `.erc` + 3-mode `talent` (`ERA222`), Lua/EmmyLua/LuaLS/`.luarc.json` interop, and 6-configuration cross-VM execution (`LuaCSharp` / `NLua` / `MoonSharp` / `NuLua Lua54` / `NuLua Luau`).
+- `tests/EraScript.Tests` — 151 xUnit tests covering end-to-end compilation, `EraCoroutineScheduler`, zero-reflection `IEraFormatter<T>`, `EraHotReloadManager`, `ers` CLI, `EraFormatter`, LSP references/rename/formatting, `EraDebugger` + DAP, `EraBundle` precompiled packs, Studio S2–S4 playtest/i18n/coverage, and 4-backend cross-VM execution.
 
 ---
 

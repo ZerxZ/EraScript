@@ -1,7 +1,5 @@
 // example/content/data/chara/aria.erc
-// Xmake 风格角色实体对象声明：通过 includes 继承公共默认配置，支持 bool / graded / enum 三形态素質
-
-includes("../base_defaults.erc")
+// Xmake 风格角色实体对象声明：自动继承同目录 _defaults.erc，支持 bool / graded / enum 三形态素質
 
 chara("aria")
     set_id(1001)

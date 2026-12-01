@@ -23,12 +23,16 @@ example/
 ├── Program.cs                         # 三段式完整运行演示入口
 └── content/                           # 标准三文件分层 EraScript 项目源码
     ├── build.ers                      # Jai 风格元编程构建脚本（EraWorkspace）
-    ├── data/                          # .erc 角色与静态数据层（支持英文与中文领域关键字）
-    │   ├── base_defaults.erc          # 角色公共 defaults 模板
-    │   ├── world.erc                  # game / base_stat / trait / 素質 / 标识 / 道具 / 地点 / #assert
+    ├── data/                          # .erc 角色与静态数据层（按领域分文件 + _defaults.erc 自动继承）
+    │   ├── game.erc                   # 游戏全局元信息与 #assert 编译期常量
+    │   ├── talents.erc                # 素質定义表（bool / graded / enum 三形态）
+    │   ├── flags.erc                  # 状态标志定义（自动同步 FlagBag）
+    │   ├── items.erc                  # 道具定义表
+    │   ├── locations.erc              # 场景地点表（参与 schedule 断链校验）
     │   └── chara/                     # 角色文件子目录（按角色拆分，便于大型项目与 Mod 扩展）
-    │       ├── aria.erc               # include "../base_defaults.erc" + 英文 chara 声明
-    │       └── leo.erc                # include "../base_defaults.erc" + 中文 角色 声明
+    │       ├── _defaults.erc          # 目录级自动默认模板（同目录与子目录自动继承，无需重复 includes）
+    │       ├── aria.erc               # chara("aria") 声明（自动继承 _defaults.erc）
+    │       └── leo.erc                # chara("leo") 声明（自动继承 _defaults.erc）
     ├── scripts/                       # .ers 类型化通用逻辑层（StrictFileSeparation）
     │   ├── models.ers                 # enum / interface / 泛型 record & class / switch #through
     │   └── cafe_logic.ers             # ES import / #run / using / defer / switch #complete / 零 await 异步调用

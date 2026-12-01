@@ -193,21 +193,7 @@ public sealed class EraEngine : IDisposable
     /// </summary>
     public EraEngine SuppressHints(params string[] codes)
     {
-        if (codes.Length == 0)
-        {
-            _compiler.DiagnosticOptions = EraDiagnosticOptions.Quiet();
-        }
-        else
-        {
-            foreach (string code in codes)
-            {
-                if (!string.IsNullOrWhiteSpace(code))
-                {
-                    _compiler.DiagnosticOptions.SuppressedCodes.Add(code.Trim());
-                }
-            }
-        }
-
+        EraRuntimeHelpers.SuppressHints(_compiler, codes);
         return this;
     }
 
@@ -241,11 +227,7 @@ public sealed class EraEngine : IDisposable
     public EraEngine SetCharacter(string name, object charaTable)
     {
         _backend.SetGlobal(name, charaTable);
-        if (_compiler.Catalog.NamedTypes.TryGetValue("Chara", out var charaType))
-        {
-            _compiler.Catalog.RegisterGlobal(name, charaType);
-        }
-
+        EraRuntimeHelpers.RegisterCharacterTypeIfMissing(_compiler.Catalog, name);
         return this;
     }
 
@@ -259,25 +241,15 @@ public sealed class EraEngine : IDisposable
         string configSource,
         string filePath = "<config>.erc",
         bool throwOnCompileErrors = true,
-        CancellationToken ct = default)
-    {
-        string normalized = Path.GetExtension(filePath).Equals(".erc", StringComparison.OrdinalIgnoreCase)
-            ? filePath
-            : $"{filePath}.erc";
-        return ExecuteAsync(configSource, normalized, throwOnCompileErrors, ct);
-    }
+        CancellationToken ct = default) =>
+        ExecuteAsync(configSource, EraRuntimeHelpers.EnsureExtension(filePath, ".erc"), throwOnCompileErrors, ct);
 
     public ValueTask<(EraCompileResult CompileResult, object?[] ReturnValues)> LoadKojoAsync(
         string kojoSource,
         string filePath = "<kojo>.erk",
         bool throwOnCompileErrors = true,
-        CancellationToken ct = default)
-    {
-        string normalized = Path.GetExtension(filePath).Equals(".erk", StringComparison.OrdinalIgnoreCase)
-            ? filePath
-            : $"{filePath}.erk";
-        return ExecuteAsync(kojoSource, normalized, throwOnCompileErrors, ct);
-    }
+        CancellationToken ct = default) =>
+        ExecuteAsync(kojoSource, EraRuntimeHelpers.EnsureExtension(filePath, ".erk"), throwOnCompileErrors, ct);
 
     public async ValueTask<(EraCompileResult CompileResult, object?[] ReturnValues)> ExecuteAsync(
         string eraSource,
@@ -559,8 +531,13 @@ public sealed class EraEngine : IDisposable
     private void HydrateTypedConfigGlobal(string kind, string? key, object data)
     {
         string kindLower = kind.ToLowerInvariant();
-        if (kindLower == "game" && string.IsNullOrWhiteSpace(key))
+        if (kindLower == "game")
         {
+            if (!string.IsNullOrWhiteSpace(key))
+            {
+                _backend.SetTableField(data, "id", key);
+            }
+
             _backend.SetGlobal("Game", data);
             return;
         }
@@ -579,5 +556,39 @@ public sealed class EraEngine : IDisposable
         _backend.SetTableField(reg, key, data);
     }
 
-    public void Dispose() => _backend.Dispose();
+    /// <summary>当前引擎内置的一等协程挂起调度器（随 <see cref="Dispose"/> 自动安全取消全部挂起协程）。</summary>
+    public EraCoroutineScheduler Coroutines { get; } = new();
+
+    /// <summary>
+    /// 零解析、零磁盘 IO 直接加载离线预编译 <see cref="Packaging.EraBundle"/>。
+    /// </summary>
+    public async ValueTask LoadBundleAsync(Packaging.EraBundle bundle, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(bundle);
+        await EnsureBootstrappedAsync(ct);
+        foreach (var entry in bundle.Entries)
+        {
+            _sourceMaps[entry.VirtualPath] = entry.SourceMap;
+            try
+            {
+                var retVals = await _backend.ExecuteLuaAsync(entry.LuaCode, entry.VirtualPath, ct);
+                if (entry.FileKind == Ast.EraFileKind.Script && retVals.Length > 0 && retVals[0] is not null)
+                {
+                    _moduleCache[entry.VirtualPath] = retVals[0]!;
+                    _moduleCache["./" + entry.VirtualPath] = retVals[0]!;
+                    _moduleCache["./" + Path.GetFileName(entry.VirtualPath)] = retVals[0]!;
+                }
+            }
+            catch (Exception ex) when (_backend.TryExtractRuntimeError(ex) is { } rawMsg)
+            {
+                throw RemapRuntimeException(entry.VirtualPath, rawMsg, ex);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        Coroutines.Dispose();
+        _backend.Dispose();
+    }
 }

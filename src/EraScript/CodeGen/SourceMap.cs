@@ -13,6 +13,7 @@ public sealed partial class EraSourceMap
     private readonly Dictionary<string, string> _mangledToOriginalIdent = new(StringComparer.Ordinal);
 
     public string FilePath { get; }
+    public IReadOnlyDictionary<int, SourceSpan> LineMappings => _luaLineToSpan;
     public IReadOnlyDictionary<string, string> IdentifierMappings => _mangledToOriginalIdent;
 
     public EraSourceMap(string filePath)

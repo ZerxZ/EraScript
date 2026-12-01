@@ -77,8 +77,11 @@ Use `LocalizationCodec.ValidateTranslations(entries)` to verify translated entri
 | `ERA219` | Error | TypeChecker | Under `StrictFileSeparation`, config blocks or kojo hooks (`@Talk`/`@Duel`) are disallowed inside `.ers`; move to `.erc`/`.erk`. |
 | `ERA220` | Error | Workspace | Circular `import` / `include` dependency detected across files. |
 | `ERA221` | Error | TypeChecker | Imported symbol does not exist in target `.ers` or `.lua` module. |
-| `ERA222` | Error | TypeChecker | Invalid 3-mode trait assignment (`bool` / `graded` out-of-range / `enum` invalid value) in `.erc`. |
+| `ERA222` | Error | TypeChecker | Invalid 3-mode talent assignment (`bool` / `graded` out-of-range / `enum` invalid value) or invalid `flag`/`item`/`chara` field in `.erc`. |
 | `ERA223` | Error | TypeChecker | Forbidden custom `<T>` generic declaration/type-arg or low-level metatable/type-reflection op (`setmetatable`/`getmetatable`/`rawget`/`rawset`/`typeof`/`keyof`); use concrete types, `interface`, `Map<K, V>`, or gradual inference for readable game scripts. |
+| `ERA227` | Error | TypeChecker | Variadic parameter `...args` is not in the final position, declares a default value, or has a non-array type annotation. |
+| `ERA228` | Error | Workspace / TypeChecker | Duplicate `.erc` entity key / numeric `id` across workspace, or duplicate `@CHOICE` ID within a `.erk` choice group. |
+| `ERA229` | Error | Workspace | Dangling `.erc` cross-reference (`extends`, `relations`, `schedule`, `connections`) pointing to an undeclared entity key, or cyclic `extends` chain. |
 | `ERA301` | Warning | TypeChecker | Backtick template string used in character dialogue call; switch to `"..."` + `{placeholder}` for ParaTranz. |
 | `ERA302` | Warning | Localization | Unbalanced or mismatched `{placeholder}` between source and translation. |
 | `ERA303` | Warning | Localization | Unbalanced or mismatched `[tag]` between source and translation. |

@@ -79,6 +79,72 @@ internal sealed class EraDefinitionHandler(
     };
 }
 
+internal sealed class EraReferencesHandler(
+    EraLspWorkspace workspace,
+    EraLspFeatures features) : ReferencesHandlerBase
+{
+    public override Task<LocationContainer?> Handle(ReferenceParams request, CancellationToken cancellationToken)
+    {
+        var doc = workspace.AnalyzeDocument(request.TextDocument.Uri.ToNormalizedUriString());
+        if (doc is null) return Task.FromResult<LocationContainer?>(null);
+
+        bool includeDecl = request.Context?.IncludeDeclaration ?? true;
+        var refs = features.GetReferences(doc, request.Position.ToDomain(), includeDecl).Select(r => r.ToOmni());
+        return Task.FromResult<LocationContainer?>(new LocationContainer(refs));
+    }
+
+    protected override ReferenceRegistrationOptions CreateRegistrationOptions(
+        ReferenceCapability capability,
+        ClientCapabilities clientCapabilities) => new()
+    {
+        DocumentSelector = LspModelAdapters.DocumentSelector,
+    };
+}
+
+internal sealed class EraRenameHandler(
+    EraLspWorkspace workspace,
+    EraLspFeatures features) : RenameHandlerBase
+{
+    public override Task<WorkspaceEdit?> Handle(RenameParams request, CancellationToken cancellationToken)
+    {
+        var doc = workspace.AnalyzeDocument(request.TextDocument.Uri.ToNormalizedUriString());
+        if (doc is null) return Task.FromResult<WorkspaceEdit?>(null);
+
+        var edit = features.RenameSymbol(doc, request.Position.ToDomain(), request.NewName);
+        return Task.FromResult(edit?.ToOmni());
+    }
+
+    protected override RenameRegistrationOptions CreateRegistrationOptions(
+        RenameCapability capability,
+        ClientCapabilities clientCapabilities) => new()
+    {
+        DocumentSelector = LspModelAdapters.DocumentSelector,
+        PrepareProvider = false,
+    };
+}
+
+internal sealed class EraDocumentFormattingHandler(
+    EraLspWorkspace workspace,
+    EraLspFeatures features) : DocumentFormattingHandlerBase
+{
+    public override Task<TextEditContainer?> Handle(DocumentFormattingParams request, CancellationToken cancellationToken)
+    {
+        var doc = workspace.AnalyzeDocument(request.TextDocument.Uri.ToNormalizedUriString());
+        if (doc is null) return Task.FromResult<TextEditContainer?>(null);
+
+        int tabSize = request.Options.TabSize > 0 ? request.Options.TabSize : 4;
+        var edits = features.FormatDocument(doc, tabSize).Select(e => e.ToOmni());
+        return Task.FromResult<TextEditContainer?>(new TextEditContainer(edits));
+    }
+
+    protected override DocumentFormattingRegistrationOptions CreateRegistrationOptions(
+        DocumentFormattingCapability capability,
+        ClientCapabilities clientCapabilities) => new()
+    {
+        DocumentSelector = LspModelAdapters.DocumentSelector,
+    };
+}
+
 internal sealed class EraSignatureHelpHandler(
     EraLspWorkspace workspace,
     EraLspFeatures features) : SignatureHelpHandlerBase

@@ -45,8 +45,6 @@ public enum EraTokenKind
     Export,
     Partial,
     From,
-    Include,
-    Defaults,
     True,
     False,
     Null,
@@ -70,15 +68,6 @@ public enum EraTokenKind
     HashComplete,  // #complete
     HashThrough,   // #through
     Hash,          // #（Lua 长度运算符 #arr / #str）
-
-    // 配置块关键字（统一英文规范、精简对象优先核心；其他业务实体通过 .ers record 或 RegisterConfigKind 按需扩展）
-    Chara,
-    Talent,
-    Flag,
-    Item,
-    Location,
-    Game,
-    CustomConfigKind,
 
     // 运算符
     Plus,          // +
