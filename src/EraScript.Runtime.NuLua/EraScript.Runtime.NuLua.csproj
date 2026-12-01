@@ -23,7 +23,8 @@
                          Condition="$([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.NuGetPackageId)').StartsWith('NuLua.Runtime.Lua54'))" />
       <ContentWithTargetPath Include="@(_NuLuaLua54Native)"
                              CopyToOutputDirectory="PreserveNewest"
-                             TargetPath="runtimes\%(_NuLuaLua54Native.RuntimeIdentifier)\native\nulua\%(_NuLuaLua54Native.Filename)%(_NuLuaLua54Native.Extension)" />
+                             Pack="false"
+                             TargetPath="runtimes/%(_NuLuaLua54Native.RuntimeIdentifier)/native/nulua/%(_NuLuaLua54Native.Filename)%(_NuLuaLua54Native.Extension)" />
     </ItemGroup>
   </Target>
 </Project>

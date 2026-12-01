@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using EraScript.CodeGen;
 using EraScript.Runtime.Abstractions;
@@ -6,6 +7,67 @@ using NLua;
 using NLua.Exceptions;
 
 namespace EraScript.Runtime.NLua;
+
+internal static class KeraLuaNativeResolver
+{
+    private static int _initialized;
+
+    internal static void EnsureInitialized()
+    {
+        if (Interlocked.Exchange(ref _initialized, 1) != 0) return;
+
+        var keraAsm = typeof(global::KeraLua.Lua).Assembly;
+        NativeLibrary.SetDllImportResolver(keraAsm, static (libraryName, _, _) =>
+        {
+            if (libraryName is "lua54" or "liblua54")
+            {
+                foreach (string candidate in GetCandidatePaths())
+                {
+                    if (File.Exists(candidate) && NativeLibrary.TryLoad(candidate, out nint handle))
+                    {
+                        return handle;
+                    }
+                }
+            }
+
+            return IntPtr.Zero;
+        });
+    }
+
+    private static IEnumerable<string> GetCandidatePaths()
+    {
+        string baseDir = AppContext.BaseDirectory;
+        string arch = RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.Arm64 => "arm64",
+            Architecture.X86 => "x86",
+            Architecture.Arm => "arm",
+            _ => "x64",
+        };
+
+        if (OperatingSystem.IsWindows())
+        {
+            string rid = $"win-{arch}";
+            yield return Path.Combine(baseDir, "runtimes", rid, "native", "keralua", "lua54.dll");
+            yield return Path.Combine(baseDir, "runtimes", rid, "native", "lua54.dll");
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            // KeraLua 1.4.x 提供 universal binary 位于 runtimes/osx/native/liblua54.dylib；
+            // 显式优先加载隔离路径，避免被 NuLua 的 osx-arm64/osx-x64 标准 liblua54.dylib 抢占导致缺少 xlua_* 符号
+            string rid = $"osx-{arch}";
+            yield return Path.Combine(baseDir, "runtimes", "osx", "native", "keralua", "liblua54.dylib");
+            yield return Path.Combine(baseDir, "runtimes", rid, "native", "keralua", "liblua54.dylib");
+            yield return Path.Combine(baseDir, "runtimes", "osx", "native", "liblua54.dylib");
+        }
+        else
+        {
+            string rid = $"linux-{arch}";
+            yield return Path.Combine(baseDir, "runtimes", rid, "native", "keralua", "liblua54.so");
+            yield return Path.Combine(baseDir, "runtimes", rid, "native", "liblua54.so");
+        }
+    }
+}
 
 /// <summary>
 /// 基于原生 C <c>Lua 5.4</c>（<c>NLua 1.7.9</c>）的 <see cref="IEraLuaBackend"/> 实现。
@@ -31,6 +93,7 @@ public sealed class NLuaBackend : IEraLuaBackend
 
     public NLuaBackend(LuaTarget target = LuaTarget.Lua54, bool sandboxed = true)
     {
+        KeraLuaNativeResolver.EnsureInitialized();
         TargetLua = target;
         IsSandboxed = sandboxed;
         _lua = new global::NLua.Lua();

@@ -18,7 +18,7 @@ internal static class NuLuaNativeResolver
         var interopAsm = typeof(global::NuLua.Interop.Lua54.lua_State).Assembly;
         NativeLibrary.SetDllImportResolver(interopAsm, static (libraryName, assembly, searchPath) =>
         {
-            if (libraryName == "lua54")
+            if (libraryName is "lua54" or "liblua54")
             {
                 string rid = GetCurrentRid();
                 string fileName = OperatingSystem.IsWindows() ? "lua54.dll"

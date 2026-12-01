@@ -13,4 +13,17 @@
   <ItemGroup>
     <PackageReference Include="NLua" Version="1.7.9" />
   </ItemGroup>
+
+  <!-- 将 KeraLua 自带定制 lua54 原生库（含 xlua_* 符号与 macOS universal osx 二进制）隔离复制到 runtimes/<rid>/native/keralua/，
+       防止在 Linux/macOS/Windows 上与 NuLua 原生 lua54 同名覆盖或被更具体的 osx-arm64 RID 抢占 -->
+  <Target Name="StageKeraLuaIsolatedNativeLibraries" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <_KeraLuaNative Include="@(RuntimeTargetsCopyLocalItems)"
+                      Condition="$([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.NuGetPackageId)').Equals('KeraLua', System.StringComparison.OrdinalIgnoreCase))" />
+      <ContentWithTargetPath Include="@(_KeraLuaNative)"
+                             CopyToOutputDirectory="PreserveNewest"
+                             Pack="false"
+                             TargetPath="runtimes/%(_KeraLuaNative.RuntimeIdentifier)/native/keralua/%(_KeraLuaNative.Filename)%(_KeraLuaNative.Extension)" />
+    </ItemGroup>
+  </Target>
 </Project>

@@ -69,11 +69,9 @@ public sealed partial class EraLspWorkspace
     }
 
     /// <summary>
-    /// 轻量扫描工作区 C# 中的 <c>[EraModule]</c> / <c>[EraGlobal]</c> / <c>[EraHostType]</c> 与
-    /// <c>SetGlobal</c>/<c>RegisterGlobal</c> 绑定（与 <c>EraScript.Generators</c> 命名规范一致），
-    /// 让开发者在 <c>.ers</c> 中无需先运行生成产物即可直接补全 C# 宿主 API（如 <c>CafeApi</c>、<c>guest</c>）。
+    /// 第一遍扫描工作区 C# 中的 <c>[EraModule]</c> / <c>[EraGlobal]</c> / <c>[EraHostType]</c> 类型声明。
     /// </summary>
-    private void IndexCSharpHostBindings(string csPath)
+    private void IndexCSharpHostDeclarations(string csPath)
     {
         string? src = GetDocumentText(csPath);
         if (string.IsNullOrEmpty(src)) return;
@@ -81,80 +79,88 @@ public sealed partial class EraLspWorkspace
         bool hasAttr = src.Contains("[EraModule", StringComparison.Ordinal) ||
                        src.Contains("[EraGlobal", StringComparison.Ordinal) ||
                        src.Contains("[EraHostType", StringComparison.Ordinal);
+        if (!hasAttr) return;
 
-        if (hasAttr)
+        foreach (Match m in CSharpEraClassRegex().Matches(src))
         {
-            foreach (Match m in CSharpEraClassRegex().Matches(src))
-            {
-                string attrKind = m.Groups[1].Value;
-                string? explicitName = m.Groups[2].Success ? m.Groups[2].Value : null;
-                string className = m.Groups[3].Value;
-                int bodyStart = m.Index + m.Length;
-                int lineNum = CountLinesUpTo(src, m.Index);
-                string? body = ExtractBraceBody(src, bodyStart - 1);
-                if (body is null) continue;
+            string attrKind = m.Groups[1].Value;
+            string? explicitName = m.Groups[2].Success ? m.Groups[2].Value : null;
+            string className = m.Groups[3].Value;
+            int bodyStart = m.Index + m.Length;
+            int lineNum = CountLinesUpTo(src, m.Index);
+            string? body = ExtractBraceBody(src, bodyStart - 1);
+            if (body is null) continue;
 
-                var members = ParseCSharpMembers(body);
-                if (attrKind == "EraModule")
+            var members = ParseCSharpMembers(body);
+            if (attrKind == "EraModule")
+            {
+                string modName = explicitName ?? DeriveModuleName(className);
+                if (modName is "Math" or "Str" or "Rng" or "Workspace") continue;
+                _csharpHostGlobals[modName] = new HostObjectType(modName, members);
+                _csharpHostLocations[modName] = (csPath, lineNum);
+            }
+            else if (attrKind == "EraGlobal")
+            {
+                if (className == "EraBuildDslGlobals") continue;
+                foreach (var (k, v) in members)
                 {
-                    string modName = explicitName ?? DeriveModuleName(className);
-                    if (modName is "Math" or "Str" or "Rng" or "Workspace") continue;
-                    _csharpHostGlobals[modName] = new HostObjectType(modName, members);
-                    _csharpHostLocations[modName] = (csPath, lineNum);
-                }
-                else if (attrKind == "EraGlobal")
-                {
-                    if (className == "EraBuildDslGlobals") continue;
-                    foreach (var (k, v) in members)
+                    if (v is FunctionType)
                     {
-                        if (v is FunctionType)
-                        {
-                            _csharpHostGlobals[k] = v;
-                            _csharpHostLocations[k] = (csPath, lineNum);
-                        }
+                        _csharpHostGlobals[k] = v;
+                        _csharpHostLocations[k] = (csPath, lineNum);
                     }
                 }
-                else if (attrKind == "EraHostType")
+            }
+            else if (attrKind == "EraHostType")
+            {
+                string typeName = explicitName ?? className;
+                _csharpHostTypes[typeName] = new HostObjectType(typeName, members);
+                _csharpHostLocations[typeName] = (csPath, lineNum);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 第二遍扫描工作区 C# 中类似 <c>SetHostObject("guest", guest)</c> 或 <c>RegisterGlobal("guest", GuestProfile.HostType)</c> 的全局实例绑定。
+    /// </summary>
+    private void IndexCSharpHostGlobalBindings(string csPath)
+    {
+        string? src = GetDocumentText(csPath);
+        if (string.IsNullOrEmpty(src)) return;
+
+        if (!src.Contains("RegisterGlobal", StringComparison.Ordinal) &&
+            !src.Contains("SetHostObject", StringComparison.Ordinal) &&
+            !src.Contains("ToLuaTable", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        foreach (Match gm in CSharpHostGlobalBindRegex().Matches(src))
+        {
+            string globalName = gm.Groups[1].Value;
+            string typeName = gm.Groups[2].Value;
+            if (_csharpHostTypes.TryGetValue(typeName, out var hostType))
+            {
+                _csharpHostGlobals[globalName] = hostType;
+                if (_csharpHostLocations.TryGetValue(typeName, out var loc))
                 {
-                    string typeName = explicitName ?? className;
-                    _csharpHostTypes[typeName] = new HostObjectType(typeName, members);
-                    _csharpHostLocations[typeName] = (csPath, lineNum);
+                    _csharpHostLocations[globalName] = loc;
                 }
             }
         }
 
-        // 扫描类似 `SetHostObject("guest", guest)` 或 `RegisterGlobal("guest", GuestProfile.HostType)` 的实例绑定
-        if (src.Contains("RegisterGlobal", StringComparison.Ordinal) ||
-            src.Contains("SetHostObject", StringComparison.Ordinal) ||
-            src.Contains("ToLuaTable", StringComparison.Ordinal))
+        // 匹配 `var guest = new GuestProfile ...` + `SetGlobal("guest", guest.ToLuaTable(...))` 或 `RegisterGlobal("guest", ...)`
+        foreach (Match lm in CSharpLocalNewHostRegex().Matches(src))
         {
-            foreach (Match gm in CSharpHostGlobalBindRegex().Matches(src))
+            string varName = lm.Groups[1].Value;
+            string typeName = lm.Groups[2].Value;
+            if (_csharpHostTypes.TryGetValue(typeName, out var hostType) &&
+                (src.Contains($"\"{varName}\"", StringComparison.Ordinal)))
             {
-                string globalName = gm.Groups[1].Value;
-                string typeName = gm.Groups[2].Value;
-                if (_csharpHostTypes.TryGetValue(typeName, out var hostType))
+                _csharpHostGlobals.TryAdd(varName, hostType);
+                if (_csharpHostLocations.TryGetValue(typeName, out var loc))
                 {
-                    _csharpHostGlobals[globalName] = hostType;
-                    if (_csharpHostLocations.TryGetValue(typeName, out var loc))
-                    {
-                        _csharpHostLocations[globalName] = loc;
-                    }
-                }
-            }
-
-            // 匹配 `var guest = new GuestProfile ...` + `SetGlobal("guest", guest.ToLuaTable(...))` 或 `RegisterGlobal("guest", ...)`
-            foreach (Match lm in CSharpLocalNewHostRegex().Matches(src))
-            {
-                string varName = lm.Groups[1].Value;
-                string typeName = lm.Groups[2].Value;
-                if (_csharpHostTypes.TryGetValue(typeName, out var hostType) &&
-                    (src.Contains($"\"{varName}\"", StringComparison.Ordinal)))
-                {
-                    _csharpHostGlobals.TryAdd(varName, hostType);
-                    if (_csharpHostLocations.TryGetValue(typeName, out var loc))
-                    {
-                        _csharpHostLocations.TryAdd(varName, loc);
-                    }
+                    _csharpHostLocations.TryAdd(varName, loc);
                 }
             }
         }

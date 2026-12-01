@@ -9,8 +9,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@heroui/react": "latest",
-    "@heroui/styles": "latest",
+    "@heroui/react": "3.2.8",
+    "@heroui/styles": "3.2.8",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

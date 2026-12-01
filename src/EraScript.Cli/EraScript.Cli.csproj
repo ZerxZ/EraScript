@@ -8,6 +8,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>ers</ToolCommandName>
     <PackageId>EraScript.Cli</PackageId>
+    <ErrorOnDuplicatePublishOutputFiles>false</ErrorOnDuplicatePublishOutputFiles>
     <Description>EraScript (.ers / .erc / .erk) standalone CLI tool for check, build, sandbox run, and multi-format i18n.</Description>
   </PropertyGroup>
 

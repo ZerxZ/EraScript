@@ -383,14 +383,25 @@ public sealed partial class EraLspWorkspace
             }
         }
 
+        ercFiles.Sort(StringComparer.OrdinalIgnoreCase);
+        _workspaceMetaLuaFiles.Sort(StringComparer.OrdinalIgnoreCase);
+        csFiles.Sort(StringComparer.OrdinalIgnoreCase);
+
         foreach (string ercPath in ercFiles)
         {
             IndexErcFile(ercPath);
         }
 
+        // 两遍扫描 C# 宿主绑定：第一遍先收集所有 [EraHostType]/[EraModule]/[EraGlobal] 类型声明，
+        // 第二遍再绑定 SetHostObject/RegisterGlobal 实例，彻底消除 Linux ext4 目录枚举无序导致的解析依赖失败
         foreach (string csPath in csFiles)
         {
-            IndexCSharpHostBindings(csPath);
+            IndexCSharpHostDeclarations(csPath);
+        }
+
+        foreach (string csPath in csFiles)
+        {
+            IndexCSharpHostGlobalBindings(csPath);
         }
     }
 
