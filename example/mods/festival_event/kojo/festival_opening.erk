@@ -1,0 +1,23 @@
+// example/mods/festival_event/kojo/festival_opening.erk
+// 高优先级联动活动口上：PRIORITY: 500 抢占本体 opening.erk (250) 与茶室 tea_talk.erk (260)，无需篡改原版口上文件
+
+@TALK(PRIORITY: 500, ONCE: true)
+@KOJO autumn_tea_festival
+    @DO trans("fade", { time: 1.0, bg: "autumn_terrace", clear_chars: true })
+    @DO bgm("autumn_tea_waltz")
+
+    星光咖啡馆外挂起了暖色灯笼，一年一度的「星光秋日茶会」正式开幕！
+    aria.excited: 欢迎来到星光秋日茶会，{player}！今天有我和美嘉联手准备的限定菜单哦！
+    mika.smile: 茶与咖啡的双重香气，请一定要好好享受。
+
+    @CHOICE "festival_set" 点一份秋日限定茶咖双享套餐
+        aria.happy: 桂花星尘手冲配上现点宇治抹茶，马上为你端上来！
+        mika.happy: 祝你度过一段惬意的秋日时光。
+        @DO aria.favor += 10
+        @DO mika.favor += 10
+        @DO world.dp += 150
+    @CHOICE "tour" 先参观茶会露台布置
+        mika.smile: 露台上摆满了桂花枝和暖灯，晚上会更漂亮哦。
+        @DO world.dp += 80
+
+    @RETURN true

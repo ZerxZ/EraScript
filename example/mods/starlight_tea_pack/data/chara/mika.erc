@@ -1,0 +1,23 @@
+// example/mods/starlight_tea_pack/data/chara/mika.erc
+// Mod 新增角色：通过 extends("aria") 无侵入继承本体角色 aria 的基础字段，并叠加专属素質与人际关系
+
+chara("mika")
+    extends("aria")
+    set_id(2001)
+    set_name("美嘉")
+    set_call_name("美嘉")
+    set_color("#34d399")
+    set_kojo_style("serene")
+    set_bio("受邀驻店的和风茶艺师，擅长用宇治抹茶与季节花茶搭配咖啡馆甜点。")
+    set_stamina(1000)
+    set_energy(1000)
+    set_schedule({
+        morning: "terrace",
+        afternoon: "counter",
+        evening: "terrace",
+    })
+    add_talents("tea_master")
+    set_talent("tea_preference", "matcha")
+    set_skills({ tea_art: 4, speech: 2 })
+    set_relations({ aria: 150, leo: 105 })
+    set_favor(40)

@@ -1,0 +1,28 @@
+// example/mods/festival_event/scripts/festival_logic.ers
+// 展示 Mod 间跨命名空间联动：同时安全导入本体 @base 与前置依赖 Mod @starlight_tea_pack 的强类型模块
+
+import { ShiftPhase } from "@base/scripts/models.ers"
+import { phase_label } from "@base/scripts/cafe_logic.ers"
+import { brew_special_tea, describe_tea_menu } from "@starlight_tea_pack/scripts/tea_recipes.ers"
+
+export function run_festival_event(mika: Chara, aria: Chara) {
+    const phase = phase_label(ShiftPhase.Afternoon)
+    const tea_order = brew_special_tea(mika, ShiftPhase.Afternoon)
+    const tea_summary = describe_tea_menu(tea_order)
+
+    // 活动联动奖励：美嘉与艾莉娅好感共同提升
+    mika.favor += 10
+    aria.favor += 8
+
+    const total_price = tea_order.price + 60
+    const mika_favor = mika.favor
+    const aria_favor = aria.favor
+
+    return {
+        phase,
+        tea_summary,
+        total_price,
+        mika_favor,
+        aria_favor,
+    }
+}

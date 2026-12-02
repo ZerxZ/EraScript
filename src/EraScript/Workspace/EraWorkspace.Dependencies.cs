@@ -243,6 +243,12 @@ public sealed partial class EraWorkspace
             string normalized = NormalizeVirtualPath(spec);
             candidates.Add(normalized);
 
+            // @base/<path> 映射到本体工作区根路径 <path>，确保 Mod 导入 @base/... 时正确参与拓扑排序并复用已链接的本体导出
+            if (normalized.StartsWith("@base/", StringComparison.OrdinalIgnoreCase))
+            {
+                candidates.Add(normalized["@base/".Length..]);
+            }
+
             // 也支持同目录下无 "./" 前缀的相对引用（如 include "base_defaults.erc"）
             string? dir = Path.GetDirectoryName(fromVirtualPath.Replace('\\', '/'))?.Replace('\\', '/');
             if (!string.IsNullOrEmpty(dir))

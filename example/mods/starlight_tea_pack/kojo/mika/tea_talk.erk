@@ -1,0 +1,24 @@
+// example/mods/starlight_tea_pack/kojo/mika/tea_talk.erk
+// Mod 新增角色的 .erk 现代文本优先口上（PRIORITY: 260，自动排在本体 opening.erk 的 250 之前）
+
+@TALK(PRIORITY: 260, ONCE: true)
+@KOJO mika_tea_greeting
+    一阵清雅的宇治抹茶香气从露台茶席飘来。
+    mika.smile: 欢迎光临茶席，{player}。今天的抹茶刚现磨好哦。
+    aria.happy: 美嘉今天也来帮忙了呢！茶香和咖啡香意外地很搭。
+
+    @IF mika.talents.tea_master
+        mika.happy: 既然难得相遇，就由我为你点一碗招牌浓茶吧。
+    @ELSE
+        mika.normal: 请慢用今天的季节花茶。
+
+    @CHOICE "matcha" 品尝招牌宇治抹茶
+        mika.blush: 入口微苦、回甘清爽——看来很合你的口味呢。
+        @DO mika.favor += 12
+        @DO world.dp += 80
+    @CHOICE "sakura" 试试樱花蜜露特调 [LOCK: mika.favor < 30, REASON: "需要美嘉好感 >= 30"]
+        mika.happy: 加入了星光咖啡馆特制的樱花蜜露，希望你会喜欢！
+        @DO mika.favor += 18
+        @DO world.dp += 110
+
+    @RETURN true

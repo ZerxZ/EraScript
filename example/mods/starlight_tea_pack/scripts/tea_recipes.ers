@@ -1,0 +1,26 @@
+// example/mods/starlight_tea_pack/scripts/tea_recipes.ers
+// 展示社区 Mod 如何通过只读命名空间 @base/... 安全导入本体类型与函数
+
+import { DrinkOrder, ShiftPhase } from "@base/scripts/models.ers"
+
+export function tea_bonus_for_phase(phase: ShiftPhase): int {
+    return phase switch #complete {
+        ShiftPhase.Morning   => 15,
+        ShiftPhase.Afternoon => 35,
+        ShiftPhase.Evening   => 25,
+        ShiftPhase.Closing   => 10,
+    }
+}
+
+export function brew_special_tea(tea_master: Chara, phase: ShiftPhase): DrinkOrder {
+    using tea_master
+    const base_price = 120 + tea_bonus_for_phase(phase)
+    const master_bonus = talents.tea_master ? 40 : 0
+    const final_price = base_price + master_bonus
+    const rating = final_price >= 180 ? "S" : "A"
+    return DrinkOrder(`${call_name}特调·宇治抹茶拿铁`, final_price, rating)
+}
+
+export function describe_tea_menu(order: DrinkOrder): string {
+    return `${order.item} (${order.price}G / 评级 ${order.rating})`
+}

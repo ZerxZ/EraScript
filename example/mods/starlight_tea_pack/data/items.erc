@@ -1,0 +1,18 @@
+// example/mods/starlight_tea_pack/data/items.erc
+// Mod 增量道具定义（命名空间隔离，不会覆盖本体 data/items.erc）
+
+item("uji_matcha")
+    set_name("宇治一番抹茶")
+    set_category("ingredient")
+    set_consumable(true)
+    set_max_stack(99)
+    set_desc("石磨现磨的浓郁抹茶粉，回甘清爽。")
+    set_price(140)
+
+item("sakura_syrup")
+    set_name("樱花蜜露")
+    set_category("ingredient")
+    set_consumable(true)
+    set_max_stack(50)
+    set_desc("带着淡淡盐渍樱花香气的特调糖浆。")
+    set_price(95)

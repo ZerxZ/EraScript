@@ -23,8 +23,9 @@ EraScript 从底层设计开始即面向**允许加载不受信任第三方社�
 ## 2. 社区 Mod 清单与覆盖拓扑（`EraModManager`）
 
 通过 [EraModSystem.cs](../src/EraScript/Modding/EraModSystem.cs) 管理多 Mod 依赖排序、SemVer 版本约束、冲突检测与优先级覆盖：
-- 每个 Mod 根目录放置声明清单，按依赖拓扑排序加载；
-- 高优先级 Mod 可通过 `.erc` 的 `extends("base_key")` 或更高 `PRIORITY` 的 `.erk` `@TALK(PRIORITY: 500)` 钩子无侵入扩展原版角色，无需直接篡改原版文件。
+- 每个 Mod 根目录放置声明清单（`mod.json` 或 Xmake 风格 `mod.erc`），按依赖拓扑排序加载；
+- 高优先级 Mod 可通过 `.erc` 的 `extends("base_key")`、跨命名空间导入（`@base/...` / `@<modAlias>/...`）或更高 `PRIORITY` 的 `.erk` `@TALK(PRIORITY: 500)` 钩子无侵入扩展原版角色，无需直接篡改原版文件。
+- 完整可运行双 Mod 联动示例见 [example/mods/](../example/mods/)（`starlight_tea_pack` + `festival_event`）及宿主加载入口 [example/Program.cs](../example/Program.cs)（直接执行 `dotnet run --project example/EraScript.Example.csproj` 即可运行全链路演示）。
 
 ---
 

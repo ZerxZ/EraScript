@@ -49,6 +49,20 @@ example/
         │   ├── hybrid_migration.ers   # 单文件原生 Lua 语法与现代 .ers 类型混写（产出非阻塞 ERA401 Info）
         │   └── order_service.ers      # .ers 导入 .lua/.ers 并导出带内联 EmmyLua 注解的 enum/record/class/function
         └── report_consumer.lua        # 原生 Lua 消费端：反向导入并调用 .ers 编译产物
+└── mods/                              # 社区 Mod 完整示例（mod.json & Xmake 风格 mod.erc）
+    ├── starlight_tea_pack/            # Mod #1：纯增量扩展（allowOverrideBaseFiles=false）
+    │   ├── mod.json                   # JSON 清单 + 沙箱配额（MaxSteps / TimeoutMs / MaxFileSizeBytes）
+    │   ├── data/
+    │   │   ├── talents.erc            # 新增素質：tea_master (bool) & tea_preference (enum)
+    │   │   ├── items.erc              # 新增道具：uji_matcha / sakura_syrup
+    │   │   └── chara/mika.erc         # 新增角色 mika，使用 extends("aria") 无侵入继承本体角色
+    │   ├── scripts/tea_recipes.ers    # 通过 @base/scripts/models.ers 安全导入本体类型
+    │   └── kojo/mika/tea_talk.erk     # 新增角色口上（@TALK(PRIORITY: 260)）
+    └── festival_event/                # Mod #2：依赖联动 + 受控覆写（mod.erc，依赖 starlight_tea_pack）
+        ├── mod.erc                    # Xmake 风格声明式清单（add_dependencies + set_allow_override_base(true)）
+        ├── data/items.erc             # 受控覆写本体 data/items.erc（@base 原版仍只读完整）
+        ├── scripts/festival_logic.ers # 跨命名空间同时导入 @base 与 @starlight_tea_pack
+        └── kojo/festival_opening.erk  # 高优先级活动口上（@TALK(PRIORITY: 500)，抢占本体 250 优先级）
 ```
 
 ## 演示涵盖的核心特性
@@ -69,3 +83,7 @@ example/
    - `.ers` 直接 `import { ... } from "../lua/*.lua"` 获得完整静态类型检查与运行期原生执行；
    - `hybrid_migration.ers` 演示同文件内原生 Lua 与现代 EraScript 混写迁移（产出非阻塞 `ERA401` Info）；
    - `report_consumer.lua` 从原生 Lua 反向加载 `.ers` 编译模块并调用导出的 `function` / `enum` / `record` / `class`，在三大 Lua VM 后端上完全一致运行。
+5. **社区 Mod 系统全链路（`mods/`）**
+   - `EraModManager.DiscoverModsFromDirectory` 自动发现 `mod.json`（`starlight_tea_pack`）与 Xmake 风格 `mod.erc`（`festival_event`）；
+   - `EraModManager.CreateWorkspaceWithMods` 完成依赖拓扑排序、版本校验与只读分层 VFS 挂载（本体在 `/` 与 `@base/...`，各 Mod 隔离在 `@<modAlias>/...`），拦截 `..` 路径穿越与非法写入（`ERA226`）；
+   - 展示 `extends("aria")` 无侵入角色继承、`@starlight_tea_pack/...` 与 `@base/...` 跨命名空间强类型联动、`allowOverrideBaseFiles` 受控覆写以及 `@TALK(PRIORITY: 500 -> 260 -> 250 -> 200)` 自动优先级排程。

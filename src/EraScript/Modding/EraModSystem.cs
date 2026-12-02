@@ -163,6 +163,8 @@ public sealed class EraModLoadOptions
     public string? CurrentGameVersion { get; set; }
     /// <summary>宿主机全局开关：是否允许声明了 <c>AllowOverrideBaseFiles = true</c> 的 Mod 覆盖本体文件（默认 <c>true</c>）。</summary>
     public bool AllowModOverrides { get; set; } = true;
+    /// <summary>可选：过滤本体目录中参与构建的虚拟路径（例如排除 <c>build.ers</c>、<c>generators/</c> 等开发期脚本）。</summary>
+    public Func<string, bool>? BaseFileFilter { get; set; }
     public EraWorkspaceOptions? WorkspaceOptions { get; set; }
 }
 
@@ -646,11 +648,12 @@ public static class EraModManager
 
         var workspace = EraWorkspace.Create(workspaceName, wsOpts);
 
-        // 1. 载入本体层（若高优先级且允许覆盖的 Mod 覆盖了同名路径，layeredFs.ReadAllText 会自动返回覆盖后的版本！）
-        foreach (string vpath in layeredFs.EnumerateFiles("", "*", recursive: true))
+        // 1. 载入本体层（仅枚举本体文件，若高优先级且允许覆盖的 Mod 覆盖了同名路径，layeredFs.ReadAllText 会自动返回覆盖后的版本，避免新增文件被重复编译！）
+        foreach (string vpath in baseGameFileSystem.EnumerateFiles("", "*", recursive: true))
         {
             if (EraFileKindExtensions.IsSupportedExtension(vpath) &&
-                !Path.GetFileName(vpath).Equals("mod.erc", StringComparison.OrdinalIgnoreCase))
+                !Path.GetFileName(vpath).Equals("mod.erc", StringComparison.OrdinalIgnoreCase) &&
+                (opts.BaseFileFilter is null || opts.BaseFileFilter(vpath)))
             {
                 workspace.AddBuildString(vpath, layeredFs.ReadAllText(vpath));
             }

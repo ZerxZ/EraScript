@@ -1,0 +1,19 @@
+// example/mods/festival_event/data/items.erc
+// 演示 allow_override_base = true 的受控覆写：
+// 覆盖根路径 data/items.erc（为本体星尘豆提供活动折扣并追加限定豆），而 @base/data/items.erc 仍保持原版只读完整
+
+item("star_beans")
+    set_name("星尘烘焙豆（秋日茶会特惠）")
+    set_category("ingredient")
+    set_consumable(true)
+    set_max_stack(99)
+    set_desc("散发淡淡柑橘与焦糖香气的限量咖啡豆，秋日茶会期间享特别优惠价。")
+    set_price(100)
+
+item("autumn_star_beans")
+    set_name("秋韵桂花星尘豆")
+    set_category("ingredient")
+    set_consumable(true)
+    set_max_stack(50)
+    set_desc("仅在星光秋日茶会期间供应的限定拼配豆，自带清甜桂花尾韵。")
+    set_price(180)

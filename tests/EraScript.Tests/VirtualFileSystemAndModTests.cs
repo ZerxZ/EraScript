@@ -4,8 +4,10 @@ using EraScript.Lsp.Services;
 using EraScript.LuaInterop;
 using EraScript.Modding;
 using EraScript.Runtime;
+using EraScript.Runtime.Abstractions;
 using EraScript.Semantics;
 using EraScript.Workspace;
+using Lua;
 using Xunit;
 
 namespace EraScript.Tests;
@@ -472,5 +474,188 @@ public sealed class VirtualFileSystemAndModTests
         Assert.Contains(res.Diagnostics, d => d.Code == "ERA232"); // 不兼容冲突
         Assert.Contains(res.Diagnostics, d => d.Code == "ERA233"); // 游戏版本过低
         Assert.Contains(res.Diagnostics, d => d.Code == "ERA235"); // 非法 Mod ID
+    }
+
+    [Fact]
+    public async Task ExampleMods_DiscoverResolveCompileAndExecute_EndToEndWithDeduplicationAndHookPriority()
+    {
+        string repoRoot = FindRepoRoot();
+        string contentRoot = Path.Combine(repoRoot, "example", "content");
+        string modsRoot = Path.Combine(repoRoot, "example", "mods");
+
+        var discovered = EraModManager.DiscoverModsFromDirectory(modsRoot);
+        Assert.Equal(2, discovered.Count);
+
+        using var rt = new EraRuntime()
+            .UseCoreStd(rngSeed: 2026)
+            .UseSandboxLimits(new EraSandboxLimits(MaxSteps: 100_000, ExecutionTimeout: TimeSpan.FromSeconds(5)));
+
+        // 注册 example/content 中引用的宿主全局符号签名（与 HostBindings 对齐，纯类型目录声明）
+        rt.Compiler.Catalog.RegisterGlobal("bgm", new FunctionType([("track", EraType.String, false)], EraType.Void));
+        rt.Compiler.Catalog.RegisterGlobal("sfx", new FunctionType([("sound", EraType.String, false)], EraType.Void));
+        rt.Compiler.Catalog.RegisterGlobal("camera_zoom", new FunctionType([("zoom", EraType.Float, false)], EraType.Void));
+        rt.Compiler.Catalog.RegisterGlobal("debug_log", new FunctionType([("msg", EraType.String, false)], EraType.Void));
+        var cafeApiType = new HostObjectType("CafeApi", new Dictionary<string, EraType>
+        {
+            ["calc_drink_score"] = new FunctionType(
+                [("base_score", EraType.Int, false), ("skill_bonus", EraType.Int, false), ("mood_multiplier", EraType.Float, true)],
+                EraType.Int),
+            ["brew_drink"] = new FunctionType(
+                [("drink_name", EraType.String, false), ("aroma_level", EraType.Int, false)],
+                EraType.String),
+        });
+        rt.Compiler.Catalog.RegisterGlobal("CafeApi", cafeApiType);
+        var guestType = new HostObjectType("GuestProfile", new Dictionary<string, EraType>
+        {
+            ["name"] = EraType.String,
+            ["coins"] = EraType.Int,
+            ["reputation"] = EraType.Int,
+            ["visits"] = EraType.Int,
+            ["earn_reputation"] = new FunctionType([("delta", EraType.Int, false)], EraType.Int),
+            ["spend_coins"] = new FunctionType([("amount", EraType.Int, false)], EraType.Bool),
+        });
+        rt.Compiler.Catalog.RegisterType("GuestProfile", guestType);
+        rt.Compiler.Catalog.RegisterGlobal("guest", guestType);
+
+        var baseFs = new EraPhysicalFileSystem(contentRoot, readOnly: true);
+        var (ws, resolution, layeredFs) = EraModManager.CreateWorkspaceWithMods(
+            "example_mods_test",
+            baseFs,
+            discovered,
+            new EraModLoadOptions
+            {
+                CurrentGameVersion = "0.2.0",
+                AllowModOverrides = true,
+                BaseFileFilter = vpath =>
+                    vpath.StartsWith("data/", StringComparison.OrdinalIgnoreCase) ||
+                    vpath.StartsWith("scripts/", StringComparison.OrdinalIgnoreCase) ||
+                    vpath.StartsWith("kojo/", StringComparison.OrdinalIgnoreCase),
+                WorkspaceOptions = new EraWorkspaceOptions
+                {
+                    Catalog = rt.Compiler.Catalog,
+                    StrictFileSeparation = true,
+                },
+            });
+
+        Assert.True(resolution.Success, string.Join("; ", resolution.Diagnostics));
+        Assert.Equal(["starlight_tea_pack", "festival_event"], resolution.OrderedMods.Select(m => m.Manifest.Id).ToArray());
+
+        ws.AddGenerator(new AutoSummaryGenerator());
+        var build = await ws.BuildAsync();
+        Assert.True(build.Success, string.Join("; ", build.Diagnostics));
+
+        // 验证 allowOverrideBaseFiles=true 的 Mod 新增文件不会在根路径与 @festival_event/ 下被重复编译！
+        Assert.Single(build.Units, u => u.VirtualPath.EndsWith("festival_opening.erk", StringComparison.OrdinalIgnoreCase));
+        Assert.Single(build.Units, u => u.VirtualPath.EndsWith("festival_logic.ers", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(build.Units, u => u.VirtualPath == "@festival_event/kojo/festival_opening.erk");
+        Assert.Contains(build.Units, u => u.VirtualPath == "@starlight_tea_pack/data/chara/mika.erc");
+
+        // 执行 .erc 数据并校验：覆盖生效（star_beans=100）+ 原版 @base 完好（120）+ mika 继承 aria
+        rt.UseFileSystem(layeredFs);
+        foreach (var cfg in build.Units.Where(u => u.FileKind == EraScript.Ast.EraFileKind.Config))
+        {
+            await rt.State.DoStringAsync(cfg.CompileResult.LuaCode, cfg.VirtualPath);
+        }
+
+        Assert.Contains("set_price(120)", layeredFs.ReadAllText("@base/data/items.erc"));
+        Assert.Equal(100.0, rt.Configs.Find("item", "star_beans")!.Data["price"].Read<double>());
+        Assert.NotNull(rt.Configs.Find("item", "autumn_star_beans"));
+        Assert.NotNull(rt.Configs.Find("item", "uji_matcha"));
+        Assert.NotNull(rt.Configs.Find("chara", "mika"));
+
+        var mikaData = rt.Configs.Find("chara", "mika")!.Data;
+        var mika = new Lua.LuaTable
+        {
+            ["name"] = mikaData["name"],
+            ["call_name"] = mikaData["call_name"],
+            ["favor"] = mikaData["favor"],
+            ["talents"] = new Lua.LuaTable { ["tea_master"] = true },
+            ["flags"] = new Lua.LuaTable(),
+        };
+        var aria = new Lua.LuaTable
+        {
+            ["name"] = "艾莉娅",
+            ["call_name"] = "艾莉娅",
+            ["favor"] = 45,
+            ["talents"] = new Lua.LuaTable { ["barista_ace"] = true },
+            ["flags"] = new Lua.LuaTable(),
+        };
+        var leo = new Lua.LuaTable
+        {
+            ["name"] = "雷欧",
+            ["call_name"] = "雷欧",
+            ["favor"] = 20,
+            ["talents"] = new Lua.LuaTable(),
+            ["flags"] = new Lua.LuaTable(),
+        };
+        var world = new Lua.LuaTable
+        {
+            ["day"] = 1,
+            ["dp"] = 200,
+            ["flags"] = new Lua.LuaTable { ["vip_guest"] = true },
+        };
+
+        rt.SetCharacter("aria", aria);
+        rt.SetCharacter("leo", leo);
+        rt.SetCharacter("mika", mika);
+        rt.SetCharacter("self", mika);
+        rt.SetGlobal("world", world);
+
+        var spoken = new List<string>();
+        rt.UseSayHandler((req, _) =>
+        {
+            spoken.Add(req.Text);
+            return ValueTask.CompletedTask;
+        });
+        rt.RegisterFunction("nar", (ctx, _) => { spoken.Add(ctx.GetArgument<string>(0)); return ValueTask.FromResult(0); });
+        rt.RegisterFunction("trans", (_, _) => ValueTask.FromResult(0));
+        rt.RegisterFunction("bgm", (_, _) => ValueTask.FromResult(0));
+        rt.RegisterFunction("ask", (ctx, _) =>
+        {
+            var opts = ctx.GetArgument<Lua.LuaTable>(0);
+            var first = opts[1].Read<Lua.LuaTable>();
+            ctx.Return(first["id"].Read<string>());
+            return ValueTask.FromResult(1);
+        });
+
+        // 按 EraWorkspace 拓扑顺序执行已编译的本体与 Mod 脚本（零重复编译）并调用 @festival_event/scripts/festival_logic.ers
+        var moduleExports = new Dictionary<string, LuaTable>(StringComparer.OrdinalIgnoreCase);
+        foreach (var scriptUnit in build.Units.Where(u =>
+            u.FileKind == EraScript.Ast.EraFileKind.Script &&
+            !u.VirtualPath.StartsWith("generated/", StringComparison.OrdinalIgnoreCase)))
+        {
+            var scriptOut = await rt.ExecuteCompiledAsync(scriptUnit.CompileResult, scriptUnit.VirtualPath);
+            if (scriptOut.Length > 0)
+            {
+                rt.RegisterModule(scriptUnit.VirtualPath, scriptOut[0]);
+                if (!scriptUnit.VirtualPath.StartsWith('@'))
+                {
+                    rt.RegisterModule($"@base/{scriptUnit.VirtualPath}", scriptOut[0]);
+                }
+
+                if (scriptOut[0].TryRead<LuaTable>(out var tbl))
+                {
+                    moduleExports[scriptUnit.VirtualPath] = tbl;
+                }
+            }
+        }
+
+        var runFest = moduleExports["@festival_event/scripts/festival_logic.ers"]["run_festival_event"].Read<LuaFunction>();
+        var outVals = await rt.CallAsync(runFest, [mika, aria], "@festival_event/scripts/festival_logic.ers");
+        var report = outVals[0].Read<Lua.LuaTable>();
+        Assert.Equal("午后茶歇", report["phase"].Read<string>());
+        Assert.Equal(255.0, report["total_price"].Read<double>()); // 120 + 35 + 40 + 60
+        Assert.Equal(50.0, report["mika_favor"].Read<double>());   // 40 + 10
+        Assert.Equal(53.0, report["aria_favor"].Read<double>());   // 45 + 8
+
+        // 加载全部 .erk 并触发 Talk：验证高优先级秋日茶会(500) -> 美嘉茶席(260) -> 本体开店(250) -> 夜间打烊(200)
+        foreach (var kojo in build.Units.Where(u => u.FileKind == EraScript.Ast.EraFileKind.Kojo))
+        {
+            await rt.State.DoStringAsync(kojo.CompileResult.LuaCode, kojo.VirtualPath);
+        }
+
+        int fired = await rt.Hooks.InvokeAsync(rt.State, "Talk", [], stopOnHandled: false);
+        Assert.Equal(4, fired);
+        Assert.Contains("秋日茶会", spoken[0]);
     }
 }

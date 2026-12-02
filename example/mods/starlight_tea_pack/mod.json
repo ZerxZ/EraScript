@@ -1,0 +1,16 @@
+{
+  "id": "starlight_tea_pack",
+  "name": "星光茶室扩展包",
+  "version": "1.0.0",
+  "author": "Starlight Community",
+  "description": "纯增量无侵入示例 Mod：新增茶艺师角色美嘉（extends aria）、茶道素質、抹茶道具、跨命名空间茶饮脚本与专属口上。",
+  "minGameVersion": "0.2.0",
+  "loadOrder": 10,
+  "allowOverrideBaseFiles": false,
+  "tags": ["chara", "kojo", "items", "scripts"],
+  "sandbox": {
+    "maxStepsPerExecution": 100000,
+    "timeoutMs": 3000,
+    "maxFileSizeBytes": 2097152
+  }
+}

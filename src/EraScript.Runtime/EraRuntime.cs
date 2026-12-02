@@ -412,6 +412,25 @@ public sealed class EraRuntime : IDisposable
             return (compiled, []);
         }
 
+        var results = await ExecuteCompiledAsync(compiled, filePath, ct);
+        return (compiled, results);
+    }
+
+    /// <summary>
+    /// 执行已由 <see cref="EraScript.Workspace.EraWorkspace"/> 预编译好的 <see cref="EraCompileResult"/>：
+    /// 自动登记 SourceMap、压入当前虚拟文件路径栈（保障相对 <c>import</c> 解析），并套用沙箱限流与异常映射。
+    /// </summary>
+    public async ValueTask<LuaValue[]> ExecuteCompiledAsync(
+        EraCompileResult compiled,
+        string filePath = "<compiled>.ers",
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(compiled);
+        if (!compiled.Success)
+        {
+            throw new EraCompilationException(compiled.Diagnostics);
+        }
+
         if (compiled.SourceMap is not null)
         {
             _sourceMaps[filePath] = compiled.SourceMap;
@@ -422,8 +441,7 @@ public sealed class EraRuntime : IDisposable
 
         try
         {
-            var results = await _state.DoStringAsync(compiled.LuaCode, chunkName: filePath, ct);
-            return (compiled, results);
+            return await _state.DoStringAsync(compiled.LuaCode, chunkName: filePath, ct);
         }
         catch (EraStageTransitionException)
         {

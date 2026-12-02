@@ -1,0 +1,13 @@
+// example/mods/festival_event/mod.erc
+// Xmake 风格声明式 Mod 清单：依赖 starlight_tea_pack，并显式授权受控覆盖本体同名数据文件
+
+mod("festival_event")
+    set_name("星光秋日茶会活动")
+    set_version("1.1.0")
+    set_author("Starlight Community")
+    set_desc("依赖 starlight_tea_pack，联动举办星光秋日茶会：跨 Mod 脚本调用 + 高优先级活动口上 + 受控覆写本体道具表。")
+    set_min_game_version("0.2.0")
+    set_load_order(20)
+    set_allow_override_base(true)
+    add_dependencies("starlight_tea_pack")
+    add_tags("event", "kojo", "override")

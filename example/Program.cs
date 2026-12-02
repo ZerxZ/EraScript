@@ -1,7 +1,9 @@
 using System.Text;
 using EraScript.Ast;
 using EraScript.CodeGen;
+using EraScript.FileSystem;
 using EraScript.Localization;
+using EraScript.Modding;
 using EraScript.Runtime;
 using EraScript.Runtime.Abstractions;
 using EraScript.Runtime.MoonSharp;
@@ -47,6 +49,11 @@ internal static class Program
         // ------------------------------------------------------------------
         await RunLuaErsHybridScenarioAsync(contentRoot, Path.Combine(distRoot, "lua_interop"));
 
+        // ------------------------------------------------------------------
+        // 5. 社区 Mod 系统全链路演示（mod.json / mod.erc + 依赖拓扑 + 分层只读沙箱 + 跨 Mod 联动与高优先级口上）
+        // ------------------------------------------------------------------
+        await RunCommunityModDemoAsync(contentRoot, ResolveModsRoot(), interactive);
+
         Console.WriteLine("\n============================================================");
         Console.WriteLine("  全部示例环节运行完成（0 错误）！");
         Console.WriteLine("============================================================");
@@ -55,7 +62,7 @@ internal static class Program
 
     private static async Task RunWorkspaceBuildAsync(string contentRoot, string distRoot)
     {
-        Console.WriteLine("【1/4】运行 content/build.ers Xmake 风格声明式工作台（自动执行 build_all + 源代码生成器）...");
+        Console.WriteLine("【1/5】运行 content/build.ers Xmake 风格声明式工作台（自动执行 build_all + 源代码生成器）...");
 
         using var buildRt = new EraRuntime()
             .UseCoreStd()
@@ -135,7 +142,7 @@ internal static class Program
 
     private static async Task RunLiveCafeDemoAsync(string contentRoot, bool interactive)
     {
-        Console.WriteLine("【2/4】运行 Roslyn 零反射宿主绑定 + .erc / .ers / .erk 实时联动...");
+        Console.WriteLine("【2/5】运行 Roslyn 零反射宿主绑定 + .erc / .ers / .erk 实时联动...");
 
         using var rt = new EraRuntime()
             .UseCoreStd(rngSeed: 2026)
@@ -311,7 +318,7 @@ internal static class Program
 
     private static async Task RunCrossBackendVerificationAsync()
     {
-        Console.WriteLine("【3/4】验证同一份独立 .ers 脚本跨三大零内置库 Lua VM 一致执行...");
+        Console.WriteLine("【3/5】验证同一份独立 .ers 脚本跨五大零内置库 Lua VM 一致执行...");
 
         const string standaloneScript = """
             interface IScorable {
@@ -369,7 +376,7 @@ internal static class Program
 
     private static async Task RunLuaErsHybridScenarioAsync(string contentRoot, string interopDistRoot)
     {
-        Console.WriteLine("【4/4】运行 Lua 与 .ers 完整双向混用场景（.luarc.json + 原生 .lua + 混合迁移 .ers）...");
+        Console.WriteLine("【4/5】运行 Lua 与 .ers 完整双向混用场景（.luarc.json + 原生 .lua + 混合迁移 .ers）...");
 
         string interopRoot = Path.Combine(contentRoot, "lua_interop");
         string scriptsDir = Path.Combine(interopRoot, "scripts");
@@ -441,6 +448,201 @@ internal static class Program
                 $"is_paid={summaryMap["is_paid"]}, points={summaryMap["points"]}({summaryMap["badge"]}), " +
                 $"summary=\"{summaryMap["summary"]}\"");
         }
+
+        Console.WriteLine();
+    }
+
+    private static async Task RunCommunityModDemoAsync(string contentRoot, string modsRoot, bool interactive)
+    {
+        Console.WriteLine("【5/5】运行社区 Mod 系统全链路演示（发现 -> 依赖拓扑 -> 分层沙箱 -> 跨 Mod 联动与高优先级口上）...");
+
+        // 1. 扫描 example/mods/ 目录，自动解析 mod.json 与 Xmake 风格 mod.erc
+        var discovered = EraModManager.DiscoverModsFromDirectory(modsRoot);
+        Console.WriteLine(
+            $"  已发现 Mod ({discovered.Count} 个): " +
+            string.Join(", ", discovered.Select(m => $"{m.Manifest.Id}@{m.Manifest.Version} (override={m.Manifest.AllowOverrideBaseFiles})")));
+
+        using var rt = new EraRuntime()
+            .UseCoreStd(rngSeed: 2026)
+            .UseSandboxLimits(new EraSandboxLimits(MaxSteps: 100_000, ExecutionTimeout: TimeSpan.FromSeconds(5)));
+
+        // 安装宿主绑定（与本体一致）
+        var cafeApi = new CafeApiModule();
+        cafeApi.InstallToLua(rt.State);
+        CafeApiModule.RegisterToCatalog(rt.Compiler.Catalog);
+
+        var stage = new CafeStageGlobals();
+        stage.InstallToLua(rt.State);
+        CafeStageGlobals.RegisterToCatalog(rt.Compiler.Catalog);
+
+        GuestProfile.RegisterToCatalog(rt.Compiler.Catalog);
+        var guest = new GuestProfile { Name = "星野", Coins = 300, Reputation = 10 };
+        rt.SetGlobal("guest", guest.ToLuaTable());
+        rt.Compiler.Catalog.RegisterGlobal("guest", rt.Compiler.Catalog.NamedTypes["GuestProfile"]);
+
+        // 2. 构建「本体 + Mod 栈」的分层只读沙箱工作台（过滤掉 build.ers / generators / lua_interop）
+        var baseFs = new EraPhysicalFileSystem(contentRoot, readOnly: true);
+        var (modWs, resolution, layeredFs) = EraModManager.CreateWorkspaceWithMods(
+            "starlight_cafe_modded",
+            baseFs,
+            discovered,
+            new EraModLoadOptions
+            {
+                CurrentGameVersion = "0.2.0",
+                AllowModOverrides = true,
+                BaseFileFilter = vpath =>
+                    vpath.StartsWith("data/", StringComparison.OrdinalIgnoreCase) ||
+                    vpath.StartsWith("scripts/", StringComparison.OrdinalIgnoreCase) ||
+                    vpath.StartsWith("kojo/", StringComparison.OrdinalIgnoreCase),
+                WorkspaceOptions = new EraWorkspaceOptions
+                {
+                    Catalog = rt.Compiler.Catalog,
+                    TargetLua = LuaTarget.Lua52,
+                    StrictFileSeparation = true,
+                },
+            });
+
+        if (!resolution.Success)
+        {
+            throw new InvalidOperationException($"Mod 依赖解析失败:\n{string.Join('\n', resolution.Diagnostics)}");
+        }
+
+        Console.WriteLine($"  拓扑加载顺序: {string.Join(" -> ", resolution.OrderedMods.Select(m => m.Manifest.Id))}");
+
+        // 验证只读分层沙箱隔离：本体 @base/data/items.erc 保持原价 120，而根路径 data/items.erc 已由授权 Mod 覆写为 100
+        bool baseIntact = layeredFs.ReadAllText("@base/data/items.erc").Contains("set_price(120)", StringComparison.Ordinal);
+        bool overrideApplied = layeredFs.ReadAllText("data/items.erc").Contains("set_price(100)", StringComparison.Ordinal);
+        bool escapeBlocked = false;
+        try
+        {
+            layeredFs.ReadAllText("../../../outside.ers");
+        }
+        catch (EraSecurityException ex) when (ex.Code == "ERA226")
+        {
+            escapeBlocked = true;
+        }
+
+        Console.WriteLine($"  分层沙箱校验: @base 原版完好={baseIntact} | 授权覆写生效={overrideApplied} | 路径穿越拦截(ERA226)={escapeBlocked}");
+
+        modWs.AddGenerator(new AutoSummaryGenerator());
+
+        var modBuild = await modWs.BuildAsync();
+        if (!modBuild.Success)
+        {
+            throw new InvalidOperationException($"Mod 工作台编译失败:\n{string.Join('\n', modBuild.Diagnostics)}");
+        }
+
+        Console.WriteLine(
+            $"  Mod 工作台编译通过: 共 {modBuild.Units.Count} 个单元 " +
+            $"(.erc={modBuild.Units.Count(u => u.FileKind == EraFileKind.Config)}, " +
+            $".ers={modBuild.Units.Count(u => u.FileKind == EraFileKind.Script)}, " +
+            $".erk={modBuild.Units.Count(u => u.FileKind == EraFileKind.Kojo)}) | 错误=0");
+
+        // 3. 将分层沙箱 VFS 绑定到运行期，执行 .erc / .ers / .erk 全链路
+        rt.UseFileSystem(layeredFs);
+        rt.UseSayHandler((req, _) =>
+        {
+            string speaker = req.Speaker.TryRead<LuaTable>(out var tbl) && tbl["call_name"].TryRead<string>(out var cn)
+                ? cn
+                : (tbl is not null && tbl["name"].TryRead<string>(out var n) ? n : "???");
+            string rendered = req.Text.Replace("{player}", guest.Name, StringComparison.Ordinal);
+            Console.WriteLine($"  [{speaker}({req.Expression})] {rendered}");
+            return ValueTask.CompletedTask;
+        });
+
+        rt.RegisterFunction("nar", (ctx, _) =>
+        {
+            Console.WriteLine($"  [旁白] {ctx.GetArgument<string>(0)}");
+            return ValueTask.FromResult(0);
+        });
+        rt.RegisterFunction("trans", (ctx, _) =>
+        {
+            string kind = ctx.GetArgument<string>(0);
+            var opts = ctx.GetArgument<LuaTable>(1);
+            string bg = opts["bg"].TryRead<string>(out var b) ? b : "default";
+            stage.Timeline.Add($"TRANS({kind}) => bg:{bg}");
+            return ValueTask.FromResult(0);
+        });
+        rt.RegisterFunction("debug_log", (ctx, _) =>
+        {
+            Console.WriteLine($"  [Mod日志] {ctx.GetArgument<string>(0)}");
+            return ValueTask.FromResult(0);
+        });
+        rt.RegisterFunction("ask", (ctx, _) =>
+        {
+            var opts = ctx.GetArgument<LuaTable>(0);
+            string picked = PickChoice(opts, interactive);
+            ctx.Return(picked);
+            return ValueTask.FromResult(1);
+        });
+
+        foreach (var cfgUnit in modBuild.Units.Where(u => u.FileKind == EraFileKind.Config))
+        {
+            await rt.State.DoStringAsync(cfgUnit.CompileResult.LuaCode, cfgUnit.VirtualPath);
+        }
+
+        Console.WriteLine(
+            $"  叠加后 .erc 数据: chara={rt.Configs.GetByKind("chara").Count} " +
+            $"[{string.Join(", ", rt.Configs.GetByKind("chara").Select(c => c.Key))}], " +
+            $"talent={rt.Configs.GetByKind("talent").Count}, " +
+            $"item={rt.Configs.GetByKind("item").Count} (star_beans 活动价={rt.Configs.Find("item", "star_beans")!.Data["price"]})");
+
+        var aria = BuildCharacterTable(rt.Configs.Find("chara", "aria")!.Data);
+        var leo = BuildCharacterTable(rt.Configs.Find("chara", "leo")!.Data);
+        var mika = BuildCharacterTable(rt.Configs.Find("chara", "mika")!.Data);
+        var world = new LuaTable
+        {
+            ["day"] = 1,
+            ["dp"] = 200,
+            ["slot"] = "afternoon",
+            ["location"] = "terrace",
+            ["flags"] = new LuaTable { ["vip_guest"] = true },
+        };
+        rt.SetCharacter("aria", aria);
+        rt.SetCharacter("leo", leo);
+        rt.SetCharacter("mika", mika);
+        rt.SetCharacter("self", aria);
+        rt.SetGlobal("world", world);
+
+        // 4. 按 EraWorkspace 拓扑顺序执行已编译的本体与 Mod 脚本（零重复编译，完整保留跨文件 enum/record 与源代码生成器产物）
+        var moduleExports = new Dictionary<string, LuaTable>(StringComparer.OrdinalIgnoreCase);
+        foreach (var scriptUnit in modBuild.Units.Where(u =>
+            u.FileKind == EraFileKind.Script &&
+            !u.VirtualPath.StartsWith("generated/", StringComparison.OrdinalIgnoreCase)))
+        {
+            var scriptOut = await rt.ExecuteCompiledAsync(scriptUnit.CompileResult, scriptUnit.VirtualPath);
+            if (scriptOut.Length > 0)
+            {
+                rt.RegisterModule(scriptUnit.VirtualPath, scriptOut[0]);
+                if (!scriptUnit.VirtualPath.StartsWith('@'))
+                {
+                    rt.RegisterModule($"@base/{scriptUnit.VirtualPath}", scriptOut[0]);
+                }
+
+                if (scriptOut[0].TryRead<LuaTable>(out var tbl))
+                {
+                    moduleExports[scriptUnit.VirtualPath] = tbl;
+                }
+            }
+        }
+
+        var festExports = moduleExports["@festival_event/scripts/festival_logic.ers"];
+        var runFestFn = festExports["run_festival_event"].Read<LuaFunction>();
+        var festOut = await rt.CallAsync(runFestFn, [mika, aria], "@festival_event/scripts/festival_logic.ers");
+        var festReport = festOut[0].Read<LuaTable>();
+        Console.WriteLine(
+            $"  跨 Mod 联动结算: 时段={festReport["phase"]}, 饮品={festReport["tea_summary"]}, " +
+            $"套餐总价={festReport["total_price"]}G, 美嘉好感={festReport["mika_favor"]}, 艾莉娅好感={festReport["aria_favor"]}");
+
+        // 5. 加载本体 + 双 Mod 的全部 .erk 口上，展示按优先级自动排程：500 (秋日茶会) -> 260 (美嘉茶席) -> 250 (早间开店) -> 200 (夜间打烊)
+        Console.WriteLine("\n  --- 触发「本体 + Mod」按优先级自动排程的 .erk 口上 ---");
+        foreach (var kojoUnit in modBuild.Units.Where(u => u.FileKind == EraFileKind.Kojo))
+        {
+            await rt.State.DoStringAsync(kojoUnit.CompileResult.LuaCode, kojoUnit.VirtualPath);
+        }
+
+        int modFired = await rt.Hooks.InvokeAsync(rt.State, "Talk", [], stopOnHandled: false);
+        Console.WriteLine($"  口上钩子触发总数: {modFired} | 美嘉最终好感: {mika["favor"]} | 艾莉娅最终好感: {aria["favor"]} | 世界 DP: {world["dp"]}");
     }
 
     private static string PickChoice(LuaTable options, bool interactive)
@@ -537,5 +739,19 @@ internal static class Program
         if (Directory.Exists(local)) return local;
 
         throw new DirectoryNotFoundException("找不到 example/content 目录。");
+    }
+
+    private static string ResolveModsRoot()
+    {
+        string fromBase = Path.Combine(AppContext.BaseDirectory, "mods");
+        if (Directory.Exists(fromBase)) return fromBase;
+
+        string fromCwd = Path.Combine(Environment.CurrentDirectory, "example", "mods");
+        if (Directory.Exists(fromCwd)) return fromCwd;
+
+        string local = Path.Combine(Environment.CurrentDirectory, "mods");
+        if (Directory.Exists(local)) return local;
+
+        throw new DirectoryNotFoundException("找不到 example/mods 目录。");
     }
 }

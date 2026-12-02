@@ -1,0 +1,15 @@
+// example/mods/starlight_tea_pack/data/talents.erc
+// Mod 增量素質定义（不修改本体 data/talents.erc，由 EraWorkspace 自动合并到全局素質 Schema）
+
+talent("tea_master")
+    set_name("茶道达人")
+    set_category("skill")
+    set_desc("精通抹茶与花茶冲泡，能让客人迅速舒缓疲劳。")
+    set_order(100)
+
+talent("tea_preference")
+    set_name("偏爱茶种")
+    set_category("personality")
+    set_kind("enum")
+    set_values("matcha", "oolong", "chamomile")
+    set_labels({ matcha: "宇治抹茶", oolong: "高山乌龙", chamomile: "洋甘菊花茶" })
