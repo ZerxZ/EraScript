@@ -111,5 +111,6 @@ compiler.Catalog.RegisterConfigKind("recipe");
 compiler.Catalog.RegisterHookAttribute("OnCraft");
 ```
 
-The new kind immediately supports both brace syntax (`recipe latte { ... }`) and Xmake-style syntax
-(`recipe("latte") / set_name("拿铁")`).
+The new kind immediately works with Xmake-style declarative syntax (`recipe("latte")` +
+`set_name("拿铁")`), and optional localized scope aliases can be registered via
+`compiler.Catalog.RegisterConfigKindAliases("recipe", "配方")`.

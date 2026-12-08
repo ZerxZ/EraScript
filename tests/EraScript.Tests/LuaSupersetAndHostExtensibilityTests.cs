@@ -145,74 +145,66 @@ public sealed class LuaSupersetAndHostExtensibilityTests
     [Fact]
     public async Task Erc_EnglishOnlyLeanObjectFirstBlocks_And_TypedThreeModeTalents()
     {
-        // 1. .erc 内置 6 种精简对象优先英文块（game / chara / talent / item / location / flag），
-        //    彻底去除中/日文关键字与照搬 Emuera 多维数组 CSV 的碎片块；talent 替代 trait 避免与编程 trait 概念冲突
+        // 1. .erc 内置 6 种精简对象优先英文块（game / chara / talent / item / location / flag），统一为纯 Xmake 风格 DSL，
+        //    彻底去除旧花括号配置块、中/日文关键字与照搬 Emuera 多维数组 CSV 的碎片块；talent 替代 trait 避免与编程 trait 概念冲突
         string config = """
             const MAX_FAVOR = 100
             #assert(MAX_FAVOR == 100, "const should be 100")
 
-            defaults {
-                rarity: "R",
-                talents: ["cheerful"],
-            }
+            defaults()
+                set_rarity("R")
+                set_talents("cheerful")
 
-            game demo_world {
-                name: "演示世界",
-                version: "0.2.0",
-                min_save_version: "0.1.0",
-            }
+            game("demo_world")
+                set_name("演示世界")
+                set_version("0.2.0")
+                set_min_save_version("0.1.0")
 
-            talent energetic_star {
-                name: "元气满满",
-                category: "personality",
-                desc: "总是精力充沛",
-            }
+            talent("energetic_star")
+                set_name("元气满满")
+                set_category(personality)
+                set_desc("总是精力充沛")
 
-            talent bravery {
-                name: "胆量",
-                kind: "graded",
-                min: -1,
-                max: 1,
-                default: 0,
-                labels: { "-1": "怯懦", "0": "普通", "1": "坚毅" },
-            }
+            talent("bravery")
+                set_name("胆量")
+                set_kind(graded)
+                set_range(-1, 1)
+                set_default(0)
+                set_labels({ "-1": "怯懦", "0": "普通", "1": "坚毅" })
 
-            talent element {
-                name: "属性",
-                kind: "enum",
-                values: ["light", "dark", "earth", "water", "fire", "wind"],
-                labels: { light: "光", dark: "暗" },
-            }
+            talent("element")
+                set_name("属性")
+                set_kind(enum)
+                set_values(light, dark, earth, water, fire, wind)
+                set_labels({ light: "光", dark: "暗" })
 
-            flag first_visit {
-                name: "初次造访",
-                scope: "global",
-                type: "bool",
-                default: false,
-            }
+            flag("first_visit")
+                set_name("初次造访")
+                set_scope(global)
+                set_type(bool)
+                set_default(false)
 
-            item star_tea {
-                name: "星光茶",
-                price: 120,
-            }
+            item("star_tea")
+                set_name("星光茶")
+                set_price(120)
 
-            location plaza {
-                name: "中央广场",
-            }
+            location("plaza")
+                set_name("中央广场")
 
-            chara dmg {
-                id: 1001,
-                name: "黑魔导女孩",
-                call_name: "女孩",
-                color: "#60a5fa",
-                kojo_style: "cheerful",
-                bio: "活泼的魔法师弟子",
-                expressions: ["smile", "blush"],
-                skills: { magic: 5, speech: 3 },
-                add_talents: { energetic_star: true, bravery: 1, element: "dark" },
-                remove_talents: ["cheerful"],
-                relations: { leo: 130 },
-            }
+            chara("dmg")
+                set_id(1001)
+                set_name("黑魔导女孩")
+                set_call_name("女孩")
+                set_color("#60a5fa")
+                set_kojo_style(cheerful)
+                set_bio("活泼的魔法师弟子")
+                set_expressions(smile, blush)
+                set_skills({ magic: 5, speech: 3 })
+                set_talent(energetic_star, true)
+                set_talent(bravery, 1)
+                set_talent(element, dark)
+                remove_talents(cheerful)
+                set_relations({ leo: 130 })
             """;
 
         using var rt = new EraRuntime().UseCoreStd();
@@ -257,35 +249,36 @@ public sealed class LuaSupersetAndHostExtensibilityTests
             """, "scripts/talent_check.ers");
         Assert.True(typedOk.Success, string.Join("; ", typedOk.Diagnostics));
 
-        // 3. 三形态 talent 静态校验（ERA222：graded 超界 / enum 非法值 / graded 误写入无值布尔数组）
-        var badGraded = typedCompiler.Compile("chara bad1 { talents: { bravery: 5 } }", "data/bad_graded.erc");
+        // 3. 三形态 talent 静态校验（ERA222：graded 超界 / enum 非法值 / graded 误写入无值布尔列表）
+        var badGraded = typedCompiler.Compile("chara(\"bad1\")\n    set_talent(bravery, 5)", "data/bad_graded.erc");
         Assert.False(badGraded.Success);
         Assert.Contains(badGraded.Diagnostics, d => d.Code == "ERA222" && d.Message.Contains("bravery"));
 
-        var badEnum = typedCompiler.Compile("chara bad2 { talents: { element: \"void\" } }", "data/bad_enum.erc");
+        var badEnum = typedCompiler.Compile("chara(\"bad2\")\n    set_talent(element, \"void\")", "data/bad_enum.erc");
         Assert.False(badEnum.Success);
         Assert.Contains(badEnum.Diagnostics, d => d.Code == "ERA222" && d.Message.Contains("void"));
 
-        var badArrayKind = typedCompiler.Compile("chara bad3 { talents: [\"bravery\"] }", "data/bad_arr.erc");
+        var badArrayKind = typedCompiler.Compile("chara(\"bad3\")\n    add_talents(bravery)", "data/bad_arr.erc");
         Assert.False(badArrayKind.Success);
-        Assert.Contains(badArrayKind.Diagnostics, d => d.Code == "ERA222");
+        Assert.Contains(badArrayKind.Diagnostics, d => d.Code == "ERA222" && d.Message.Contains("set_talent"));
 
-        // 4. 所有中/日文配置块关键字及已精简的旧块名不再作为内置关键字生效
+        // 4. 所有旧式花括号配置块、中/日文配置块关键字及已精简的旧块名均被拒绝
         var compiler = new EraCompiler();
         string[] removedSnippets =
         [
-            "trait old_t { name: \"old\" }",
-            "base_stat hp { max: 100 }",
-            "ability speech { max_level: 5 }",
-            "角色 dmg { name: \"old\" }",
-            "素質 元气 { name: \"old\" }",
-            "标识 f1 { name: \"old\" }",
-            "道具 i1 { name: \"old\" }",
-            "地点 l1 { name: \"old\" }",
-            "キャラ bmg { name: \"old\" }",
-            "才能 magic { name: \"old\" }",
-            "默认 { rarity: \"R\" }",
-            "包含 \"base.erc\"",
+            "chara dmg { name: \"old_brace\" }",
+            "defaults { rarity: \"R\" }",
+            "include \"base.erc\"",
+            "trait(\"old_t\")\n    set_name(\"old\")",
+            "base_stat(\"hp\")\n    set_max(100)",
+            "ability(\"speech\")\n    set_max_level(5)",
+            "角色(\"dmg\")\n    set_name(\"old\")",
+            "素質(\"元气\")\n    set_name(\"old\")",
+            "标识(\"f1\")\n    set_name(\"old\")",
+            "道具(\"i1\")\n    set_name(\"old\")",
+            "地点(\"l1\")\n    set_name(\"old\")",
+            "キャラ(\"bmg\")\n    set_name(\"old\")",
+            "才能(\"magic\")\n    set_name(\"old\")",
             "枚举 Rank { A, B }",
             "常量 X = 1",
         ];
@@ -293,15 +286,15 @@ public sealed class LuaSupersetAndHostExtensibilityTests
         foreach (string snippet in removedSnippets)
         {
             var res = compiler.Compile(snippet, "config/removed.erc");
-            Assert.False(res.Success, $"预期不再支持旧/中/日文关键字：{snippet}");
+            Assert.False(res.Success, $"预期不再支持旧花括号或旧/中/日文关键字：{snippet}");
         }
 
         // 5. 词法层禁止全角语法标点（： / ，），直接报 ERA002 Error
-        var fullwidthColon = compiler.Compile("chara bad {\n    name： \"测试\"\n}", "config/fullwidth_colon.erc");
+        var fullwidthColon = compiler.Compile("chara(\"bad\")\n    set_labels({ a： \"测试\" })", "config/fullwidth_colon.erc");
         Assert.False(fullwidthColon.Success);
         Assert.Contains(fullwidthColon.Diagnostics, d => d.Code == "ERA002" && d.Severity == DiagnosticSeverity.Error && d.Message.Contains("':'"));
 
-        var fullwidthComma = compiler.Compile("chara bad {\n    name: \"测试\"，\n}", "config/fullwidth_comma.erc");
+        var fullwidthComma = compiler.Compile("chara(\"bad\")\n    add_talents(\"a\"， \"b\")", "config/fullwidth_comma.erc");
         Assert.False(fullwidthComma.Success);
         Assert.Contains(fullwidthComma.Diagnostics, d => d.Code == "ERA002" && d.Severity == DiagnosticSeverity.Error && d.Message.Contains("','"));
     }
@@ -373,8 +366,15 @@ public sealed class LuaSupersetAndHostExtensibilityTests
             Assert.Contains("If you listen closely, the rain is stopping.", narrations);
         }
 
-        // .erk 禁止所有内置英文静态配置块（chara / talent / item / location / flag / game → ERA218）
-        foreach (string forbidden in new[] { "chara alice { name: \"x\" }", "talent lucky { name: \"x\" }", "item potion { price: 50 }" })
+        // .erk 禁止所有内置静态配置作用域（Xmake 风格与旧花括号均报 ERA218）
+        foreach (string forbidden in new[]
+        {
+            "chara(\"alice\")\n    set_name(\"x\")",
+            "talent(\"lucky\")\n    set_name(\"x\")",
+            "includes(\"./common.erc\")",
+            "no_auto_defaults()",
+            "item potion { price: 50 }",
+        })
         {
             var bad = compiler.Compile(forbidden, "kojo/alice/bad_cfg.erk");
             Assert.False(bad.Success);
@@ -399,7 +399,7 @@ public sealed class LuaSupersetAndHostExtensibilityTests
         Assert.False(defaultCatalog.IsKojoHookAttribute("AfterDuel"));
 
         var defaultCompiler = new EraCompiler(defaultCatalog);
-        Assert.False(defaultCompiler.Compile("card_pack \"starter\" { name: \"Starter\" }", "config/pack.erc").Success);
+        Assert.False(defaultCompiler.Compile("card_pack(\"starter\")\n    set_name(\"Starter\")", "config/pack.erc").Success);
 
         // 2. 下游宿主通过公开扩展 API 外部按需注册业务配置块（含中/日文别名）、钩子特性与本地化函数
         var catalog = HostTypeCatalog.CreateDefault();
@@ -432,17 +432,15 @@ public sealed class LuaSupersetAndHostExtensibilityTests
             return ValueTask.FromResult(0);
         });
 
-        // 外部注册的配置块与中/日文别名在 .erc 中统一编译为英文规范键（字段键与语法分隔符统一英文半角）
+        // 外部注册的配置块与中/日文别名在 Xmake 风格 .erc 中统一编译为英文规范键
         string hostErc = """
-            卡包 starter_pack {
-                name: "新手卡包",
-                price: 500
-            }
+            卡包("starter_pack")
+                set_name("新手卡包")
+                set_price(500)
 
-            デュエルルール master_rule {
-                name: "マスター・ルール",
-                starting_lp: 8000
-            }
+            デュエルルール("master_rule")
+                set_name("マスター・ルール")
+                set_starting_lp(8000)
             """;
         var (ercCompiled, _) = await rt.LoadConfigAsync(hostErc, "config/packs.erc");
         Assert.True(ercCompiled.Success, string.Join("; ", ercCompiled.Diagnostics));
@@ -454,7 +452,7 @@ public sealed class LuaSupersetAndHostExtensibilityTests
 
         // 外部注册的配置块（含别名）在 .erk 中受 ERA218 隔离保护
         Assert.Contains(
-            rt.Compiler.Compile("卡包 bad_pack {\n    名称: \"非法\"\n}", "kojo/alice/bad.erk").Diagnostics,
+            rt.Compiler.Compile("卡包(\"bad_pack\")\n    set_name(\"非法\")", "kojo/alice/bad.erk").Diagnostics,
             d => d.Code == "ERA218");
 
         // 在 .ers 中，外部注册的配置关键字仍可作为普通变量/参数名使用

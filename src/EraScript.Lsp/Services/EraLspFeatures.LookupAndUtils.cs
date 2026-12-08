@@ -304,7 +304,7 @@ public sealed partial class EraLspFeatures
 
     private static bool TryGetPathCompletionContext(string prefix, out string partialPath)
     {
-        var m = Regex.Match(prefix, @"(?:\b(?:from|FROM|include|includes)\s*\(?\s*)""([^""]*)$");
+        var m = Regex.Match(prefix, @"(?:\b(?:from|FROM|includes)\s*\(?\s*)""([^""]*)$");
         if (m.Success)
         {
             partialPath = m.Groups[1].Value;
@@ -605,22 +605,45 @@ public sealed partial class EraLspFeatures
         return seg[..i];
     }
 
-    private static string? DetectActiveConfigBlockKind(string[] lines, int cursorLine)
+    private static string? DetectActiveConfigBlockKind(
+        string[] lines,
+        int cursorLine,
+        IReadOnlySet<string>? customConfigKinds = null)
     {
         for (int i = Math.Min(cursorLine, lines.Length - 1); i >= 0; i--)
         {
             string trimmed = lines[i].Trim();
-            if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith("//", StringComparison.Ordinal)) continue;
+            if (string.IsNullOrEmpty(trimmed) ||
+                trimmed.StartsWith("//", StringComparison.Ordinal) ||
+                trimmed.StartsWith("--", StringComparison.Ordinal))
+            {
+                continue;
+            }
 
-            if (Regex.IsMatch(trimmed, @"^(chara|talent|flag|item|location|game)_end\s*\(\s*\)$"))
+            if (Regex.IsMatch(trimmed, @"^[A-Za-z_][A-Za-z0-9_]*_end\s*\(\s*\)$") ||
+                Regex.IsMatch(trimmed, @"^(?:includes|no_auto_defaults)\s*\("))
             {
                 return null;
             }
 
-            var m = Regex.Match(trimmed, @"^(chara|talent|flag|item|location|game)\s*(?:\(|""|\{)");
+            var defMatch = Regex.Match(trimmed, @"^defaults\s*\(\s*(?:""([^""]+)""|([A-Za-z_][A-Za-z0-9_]*))?\s*\)");
+            if (defMatch.Success)
+            {
+                if (defMatch.Groups[1].Success) return defMatch.Groups[1].Value;
+                if (defMatch.Groups[2].Success) return defMatch.Groups[2].Value;
+                return "defaults";
+            }
+
+            var m = Regex.Match(trimmed, @"^([A-Za-z_][A-Za-z0-9_]*)\s*\(");
             if (m.Success)
             {
-                return m.Groups[1].Value;
+                string head = m.Groups[1].Value;
+                if (EraLexer.BuiltInConfigKinds.Contains(head) ||
+                    head == "mod" ||
+                    (customConfigKinds?.Contains(head) ?? false))
+                {
+                    return head;
+                }
             }
         }
 

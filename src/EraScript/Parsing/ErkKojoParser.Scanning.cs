@@ -58,19 +58,60 @@ public static partial class ErkKojoParser
 
     private static void SkipBalancedBlockOrLine(ParserState state)
     {
+        int baseIndent = state.Current.Indent;
         int braceDepth = 0;
         bool sawBrace = false;
-        while (!state.Eof)
+        string firstLine = state.Current.Raw;
+        state.Index++;
+        foreach (char c in firstLine)
         {
-            string raw = state.Current.Raw;
-            state.Index++;
-            foreach (char c in raw)
+            if (c == '{') { braceDepth++; sawBrace = true; }
+            else if (c == '}') { braceDepth--; }
+        }
+
+        if (sawBrace)
+        {
+            while (!state.Eof && braceDepth > 0)
             {
-                if (c == '{') { braceDepth++; sawBrace = true; }
-                else if (c == '}') { braceDepth--; }
+                string raw = state.Current.Raw;
+                state.Index++;
+                foreach (char c in raw)
+                {
+                    if (c == '{') braceDepth++;
+                    else if (c == '}') braceDepth--;
+                }
             }
 
-            if (!sawBrace || braceDepth <= 0) break;
+            return;
+        }
+
+        // Xmake 风格配置块：一并跳过紧随其后的缩进 set_* / add_* / remove_* / extends / *_end() 行
+        while (!state.Eof)
+        {
+            string t = state.Current.Trimmed;
+            if (t.Length == 0 || t.StartsWith("//", StringComparison.Ordinal))
+            {
+                state.Index++;
+                continue;
+            }
+
+            if (state.Current.Indent > baseIndent &&
+                (t.StartsWith("set_", StringComparison.Ordinal) ||
+                 t.StartsWith("add_", StringComparison.Ordinal) ||
+                 t.StartsWith("remove_", StringComparison.Ordinal) ||
+                 t.StartsWith("extends(", StringComparison.Ordinal) ||
+                 t.StartsWith("inherit(", StringComparison.Ordinal)))
+            {
+                state.Index++;
+                continue;
+            }
+
+            if (t.EndsWith("_end()", StringComparison.Ordinal))
+            {
+                state.Index++;
+            }
+
+            break;
         }
     }
 
@@ -336,9 +377,10 @@ public static partial class ErkKojoParser
         if (!isForbiddenHead) return false;
 
         string rest = trimmed[pos..].Trim();
-        if (head == "include") return rest.StartsWith('"');
-        if (head == "defaults") return rest.StartsWith('{');
-        return rest.Contains('{');
+        if (head is "include" or "includes") return rest.StartsWith('"') || rest.StartsWith('(');
+        if (head == "no_auto_defaults") return rest.StartsWith('(');
+        if (head == "defaults") return rest.StartsWith('(') || rest.StartsWith('{');
+        return rest.StartsWith('(') || rest.Contains('{');
     }
 
     private static bool LooksLikeCodeDecl(string trimmed)

@@ -73,15 +73,17 @@ public sealed class CSharpInteropTests
         var dmgTable = new LuaTable { ["name"] = "黑魔导女孩", ["favor"] = 120 };
         rt.SetCharacter("dmg", dmgTable);
 
-        // 3. 加载 .ers 脚本（统一使用 name: Type 参数与 record 语法）
+        // 3. 加载 Xmake 风格 .erc 配置与 .ers 脚本（统一使用 name: Type 参数与 record 语法）
+        const string erc = """
+            chara("dmg")
+                set_id(101)
+                set_name("黑魔导女孩")
+                set_favor(120)
+            """;
+        await rt.LoadConfigAsync(erc, "data/chara/dmg.erc");
+
         string script = """
             record BattleSummary(total_dp: int, rank: string, choice: string)
-
-            chara "dmg" {
-                id: 101,
-                name: "黑魔导女孩",
-                favor: 120
-            }
 
             @Talk(priority: 200)
             function on_morning_talk(target_chara: Chara): bool {

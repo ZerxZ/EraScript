@@ -271,9 +271,7 @@ public static partial class EraParser
             or EraTokenKind.Let or EraTokenKind.Const or EraTokenKind.Local
             or EraTokenKind.If or EraTokenKind.For or EraTokenKind.While or EraTokenKind.Repeat
             or EraTokenKind.Return or EraTokenKind.Defer or EraTokenKind.Using
-            or EraTokenKind.HashAssert or EraTokenKind.HashRun
-        || (tok.Kind == EraTokenKind.Identifier &&
-            (tok.Text is "include" or "defaults" || IsActiveConfigKind(tok.Text)));
+            or EraTokenKind.HashAssert or EraTokenKind.HashRun;
 
     private static bool IsStatementStarter(EraTokenKind kind) => kind is
         EraTokenKind.Let or EraTokenKind.Const or EraTokenKind.Local or EraTokenKind.Static
@@ -320,10 +318,9 @@ public static partial class EraParser
     internal static (EraExpr? Expr, IReadOnlyList<EraDiagnostic> Diagnostics) ParseExpressionSnippet(
         string source,
         string filePath,
-        int startLine = 1,
-        IReadOnlySet<string>? customConfigKinds = null)
+        int startLine = 1)
     {
-        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine, customConfigKinds);
+        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine);
         if (lexDiags.Count > 0) return (null, lexDiags);
 
         var result = ExprParser.Before(End).Parse(tokens);
@@ -342,10 +339,9 @@ public static partial class EraParser
     internal static (EraStmt? Stmt, IReadOnlyList<EraDiagnostic> Diagnostics) ParseStatementSnippet(
         string source,
         string filePath,
-        int startLine = 1,
-        IReadOnlySet<string>? customConfigKinds = null)
+        int startLine = 1)
     {
-        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine, customConfigKinds);
+        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine);
         if (lexDiags.Count > 0) return (null, lexDiags);
 
         var result = StmtParser.Before(End).Parse(tokens);
@@ -364,10 +360,9 @@ public static partial class EraParser
     internal static (IReadOnlyList<EraAttribute>? Attributes, IReadOnlyList<EraDiagnostic> Diagnostics) ParseAttributesSnippet(
         string source,
         string filePath,
-        int startLine = 1,
-        IReadOnlySet<string>? customConfigKinds = null)
+        int startLine = 1)
     {
-        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine, customConfigKinds);
+        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine);
         if (lexDiags.Count > 0) return (null, lexDiags);
 
         var result = AttributesParser.Before(End).Parse(tokens);

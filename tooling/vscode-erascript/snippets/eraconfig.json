@@ -90,5 +90,50 @@
       "$0"
     ],
     "description": "声明场景地点配置块"
+  },
+  "Game Block": {
+    "prefix": "game",
+    "body": [
+      "game(\"${1:game_id}\")",
+      "    set_name(\"${2:游戏名}\")",
+      "    set_version(\"${3:0.1.0}\")",
+      "    set_starting_coins(${4:300})",
+      "$0"
+    ],
+    "description": "声明全局游戏配置块"
+  },
+  "Defaults Block": {
+    "prefix": "defaults",
+    "body": [
+      "defaults(\"${1|chara,item,talent,location,flag|}\")",
+      "    $0"
+    ],
+    "description": "声明按实体类型限定的默认配置块（_defaults.erc 自动向子目录继承）"
+  },
+  "Includes": {
+    "prefix": "includes",
+    "body": [
+      "includes(\"${1:../custom_template.erc}\")$0"
+    ],
+    "description": "显式引入其他 .erc 模板文件"
+  },
+  "Extends": {
+    "prefix": "extends",
+    "body": [
+      "extends(\"${1:base_key}\")$0"
+    ],
+    "description": "继承同类型基类实体配置"
+  },
+  "Mod Manifest": {
+    "prefix": "mod",
+    "body": [
+      "mod(\"${1:mod_id}\")",
+      "    set_name(\"${2:Mod 名称}\")",
+      "    set_version(\"${3:1.0.0}\")",
+      "    set_author(\"${4:作者}\")",
+      "    set_desc(\"${5:Mod 说明}\")",
+      "$0"
+    ],
+    "description": "声明社区 Mod 清单块（mod.erc）"
   }
 }

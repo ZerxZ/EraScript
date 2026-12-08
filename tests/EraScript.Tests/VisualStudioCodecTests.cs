@@ -85,16 +85,15 @@ public sealed class VisualStudioCodecTests
     {
         const string ercSource = """
             // 角色档案
-            include "../base_defaults.erc"
+            includes("../base_defaults.erc")
 
-            chara aria {
-                id: 1001,
-                name: "艾莉娅",
-                call_name: "艾莉娅",
-                bio: "星光咖啡馆的首席咖啡师。",
-                add_talents: ["gentle", "cheerful"],
-                favor: 45,
-            }
+            chara("aria")
+                set_id(1001)
+                set_name("艾莉娅")
+                set_call_name("艾莉娅")
+                set_bio("星光咖啡馆的首席咖啡师。")
+                add_talents("gentle", "cheerful")
+                set_favor(45)
             """;
 
         var doc = ErcVisualCodec.FromSource(ercSource, "data/chara/aria.erc");
@@ -111,7 +110,9 @@ public sealed class VisualStudioCodecTests
         talentsField.ArrayValues!.Add("lover");
 
         string regenerated = ErcVisualCodec.ToSource(doc);
-        Assert.Contains("favor: 80,", regenerated);
+        Assert.Contains("includes(\"../base_defaults.erc\")", regenerated);
+        Assert.Contains("chara(\"aria\")", regenerated);
+        Assert.Contains("set_favor(80)", regenerated);
         Assert.Contains("\"lover\"", regenerated);
 
         var reparsed = ErcVisualCodec.FromSource(regenerated, "data/chara/aria.erc");

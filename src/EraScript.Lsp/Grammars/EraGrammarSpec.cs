@@ -79,7 +79,7 @@ public sealed record EraGrammarSpec(
         var builtInClasses = Sorted(defaultCat.NamedTypes
             .Where(kv => kv.Value is not PrimitiveType)
             .Select(kv => kv.Key)
-            .Concat(["Map"])
+            .Concat(["Map", "Result"])
             .Concat(EraBuildDslGlobals.BuiltInConstantGroups.Keys)
             .Concat(defaultCat.Globals
                 .Where(kv => kv.Value is HostObjectType { IsCharacter: false } && char.IsUpper(kv.Key[0]))

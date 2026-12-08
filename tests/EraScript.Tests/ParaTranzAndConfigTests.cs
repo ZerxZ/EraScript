@@ -15,20 +15,18 @@ public sealed class ParaTranzAndConfigTests
         rt.Compiler.Catalog.AddTalents("DUELIST", "SPELLCASTER", "DARK_MAGICIAN");
 
         string code = """
-            defaults {
-                starting_lp: 8000,
-                talents: ["DUELIST"]
-            }
+            defaults()
+                set_starting_lp(8000)
+                set_talents("DUELIST")
 
-            chara "dark_magician_girl" {
-                id: 101,
-                name: "黑魔导女孩",
-                add_talents: ["SPELLCASTER", "DARK_MAGICIAN"],
-                greeting: "师父叫我来帮忙啦！"
-            }
+            chara("dark_magician_girl")
+                set_id(101)
+                set_name("黑魔导女孩")
+                add_talents("SPELLCASTER", "DARK_MAGICIAN")
+                set_greeting("师父叫我来帮忙啦！")
             """;
 
-        await rt.ExecuteAsync(code, "characters/dmg.ers");
+        await rt.ExecuteAsync(code, "characters/dmg.erc");
 
         var entry = rt.Configs.Find("chara", "dark_magician_girl");
         Assert.NotNull(entry);
@@ -47,12 +45,13 @@ public sealed class ParaTranzAndConfigTests
     public void ParaTranzExtractor_ExtractsDialogueAndConfigText_RoundTripsJson_And_ValidatesTags()
     {
         var compiler = new EraCompiler();
-        string code = """
-            chara "dark_magician_girl" {
-                name: "黑魔导女孩",
-                desc: "活泼开朗的魔导少女。"
-            }
+        string ercCode = """
+            chara("dark_magician_girl")
+                set_name("黑魔导女孩")
+                set_desc("活泼开朗的魔导少女。")
+            """;
 
+        string ersCode = """
             @Talk(priority: 200)
             function morning_talk(dmg: Chara) {
                 dmg.smile("早安，{player_name}！[shake]今天也要加油[/shake]哦！")
@@ -60,10 +59,12 @@ public sealed class ParaTranzAndConfigTests
             }
             """;
 
-        var compiled = compiler.Compile(code, "scripts/dmg/morning.ers");
+        var compiledErc = compiler.Compile(ercCode, "data/chara/dmg.erc");
+        Assert.True(compiledErc.Success, string.Join("; ", compiledErc.Diagnostics));
+        var compiled = compiler.Compile(ersCode, "scripts/dmg/morning.ers");
         Assert.True(compiled.Success, string.Join("; ", compiled.Diagnostics));
 
-        var entries = compiled.ParaTranzEntries;
+        var entries = compiledErc.ParaTranzEntries.Concat(compiled.ParaTranzEntries).ToList();
         Assert.Equal(4, entries.Count);
         Assert.Contains(entries, e => e.Key == "chara.dark_magician_girl.name" && e.Original == "黑魔导女孩");
         Assert.Contains(entries, e => e.Key == "chara.dark_magician_girl.desc" && e.Original == "活泼开朗的魔导少女。");
@@ -215,8 +216,11 @@ public sealed class ParaTranzAndConfigTests
             ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.Csv);
             ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.Tsv);
             ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.GodotCsv);
+            ws.AddBuildString("data/dmg.erc", """
+                chara("dmg")
+                    set_name("黑魔导女孩")
+                """);
             ws.AddBuildString("talk.ers", """
-                chara "dmg" { name: "黑魔导女孩" }
                 function hi(dmg: Chara) { dmg.smile("你好，{player_name}！") }
                 """);
 

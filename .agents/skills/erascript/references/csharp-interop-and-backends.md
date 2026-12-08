@@ -11,9 +11,10 @@ Add the generator project as an Analyzer in the consuming `.csproj`:
 
 | Attribute | Target | Default Naming Rule | Generated Members |
 | :--- | :--- | :--- | :--- |
-| `[EraModule]` or `[EraModule("Custom")]` | `partial class` (static or instance) | Strips leading `Era` and trailing `Module` (e.g. `EraMathModule` → `Math`, `DuelApiModule` → `DuelApi`). All `public` methods → `snake_case`, stripping trailing `Async`. | `InstallToLua(LuaState)` + `static RegisterToCatalog(HostTypeCatalog)` |
-| `[EraGlobal]` | `partial class` (static or instance) | Exports all `public` methods as top-level global `snake_case` functions (stripping `Async`). | `InstallToLua(LuaState)` + `static RegisterToCatalog(HostTypeCatalog)` |
-| `[EraHostType]` or `[EraHostType("Name", IsCharacter = true)]` | `partial class` | Class name (or explicit `typeName`). All script-compatible `public` properties & methods → `snake_case`. | `ToLuaTable()` + `static RegisterToCatalog(HostTypeCatalog)` |
+| `[EraModule]` or `[EraModule("Custom")]` | `partial class` (static or instance) | Strips leading `Era` and trailing `Module` (e.g. `EraMathModule` → `Math`, `DuelApiModule` → `DuelApi`). All `public` methods → `snake_case`, stripping trailing `Async`. | `InstallToLua(LuaState)` + `InstallToBackend(IEraLuaBackend)` + `static RegisterToCatalog(HostTypeCatalog)` |
+| `[EraGlobal]` | `partial class` (static or instance) | Exports all `public` methods as top-level global `snake_case` functions (stripping `Async`). | `InstallToLua(LuaState)` + `InstallToBackend(IEraLuaBackend)` + `static RegisterToCatalog(HostTypeCatalog)` |
+| `[EraHostType]` or `[EraHostType("Name", IsCharacter = true)]` | `partial class` / `partial record` | Class name (or explicit `typeName`). All script-compatible `public` properties & methods → `snake_case`. | `ToLuaTable()` + `ToBackendTable(IEraLuaBackend)` (bidirectional write-back proxy) + `static RegisterToCatalog(HostTypeCatalog)` |
+| `[EraSerializable]` | `partial class` / `partial record` | Zero-reflection, NativeAOT-friendly bidirectional save/state serializer (`EraSerializerGenerator`). | `IEraFormatter<T>` auto-registered via `[ModuleInitializer]` across all 4 VM backends |
 | `[EraName("alias")]` | `public` method / property | Overrides automatic `snake_case` name. | — |
 | `[EraIgnore]` | `public` method / property | Excludes a `public` member from script export. | — |
 
@@ -65,7 +66,7 @@ var cfg = rt.Configs.Find("chara", "dmg");
 - `Str` (Unicode Rune-safe, 0-based): `len(s)`, `sub(s, start, length?)`, `contains(s, sub)`, `upper(s)`, `lower(s)`, `trim(s)`.
 - `Rng` (seedable): `next_int(minInclusive, maxExclusive)`, `chance(probability)`, `pick(array)`.
 
-## 4. 6 Lua Targets (`LuaTarget`) & 3 Built-In VM Backends
+## 4. 6 Lua Targets (`LuaTarget`) & 4 Built-In VM Backends
 
 | `LuaTarget` | `build.ers` Alias | `const` Emit | `continue` Emit | Dialect Extras |
 | :--- | :--- | :--- | :--- | :--- |
@@ -73,14 +74,15 @@ var cfg = rt.Configs.Find("chara", "dmg");
 | `LuaJIT` | `"luajit"` / `"jit"` | `local x = ...` | `goto __era_cont_N` | LuaJIT 2.1 |
 | `Lua52` | `"lua52"` / `"5.2"` | `local x = ...` | `goto __era_cont_N` | Default (`LuaCSharp` / `MoonSharp`) |
 | `Lua53` | `"lua53"` / `"5.3"` | `local x = ...` | `goto __era_cont_N` | Lua 5.3 |
-| `Lua54` | `"lua54"` / `"5.4"` | `local x <const> = ...` | `goto __era_cont_N` | Native `<const>` (`NLua` default) |
-| `Luau` | `"luau"` / `"roblox"` | `local x = ...` | Native `continue` | Native `+=`/`-=`/`*=`/`/=` & `(if c then a else b)` |
+| `Lua54` | `"lua54"` / `"5.4"` | `local x <const> = ...` | `goto __era_cont_N` | Native `<const>` (`NuLua` / `NLua`) |
+| `Luau` | `"luau"` / `"roblox"` | `local x = ...` | Native `continue` | Native `+=`/`-=`/`*=`/`/=` & `(if c then a else b)` (`NuLua` Luau) |
 
 | Backend Class | Package | Underlying VM | Sandbox Guarantee |
 | :--- | :--- | :--- | :--- |
-| `LuaCSharpBackend` | `EraScript.Runtime` | `LuaCSharp 0.5.8` (pure C#, AOT-friendly) | Bare `LuaState.Create()` |
-| `NLuaBackend` | `EraScript.Runtime.NLua` | `NLua 1.7.9` (native C Lua 5.4) | Strips `os`/`io`/`debug`/`package`/`string`/`table`/`math`/`dofile`/`loadfile`/`require` |
-| `MoonSharpBackend` | `EraScript.Runtime.MoonSharp` | `MoonSharp 2.0.0.0` (pure C#) | `CoreModules.None` + safe `setmetatable`/`getmetatable`/`next`/`type` |
+| `LuaCSharpBackend` | `EraScript.Runtime` | `LuaCSharp 0.5.8` (pure C# Lua 5.2, AOT-friendly, async) | Bare `LuaState.Create()` + `EraSandboxLimits` |
+| `NuLuaBackend` | `EraScript.Runtime.NuLua` | `NuLua 0.2.0` (`CreateLua54()` / `CreateLuau()`, native async) | Bare `ILuaState` stripping all Lua stdlibs + `EraSandboxLimits` |
+| `NLuaBackend` | `EraScript.Runtime.NLua` | `NLua 1.7.9` (native C Lua 5.4) | Strips `os`/`io`/`debug`/`package`/`string`/`table`/`math`/`dofile`/`loadfile`/`require` + `EraSandboxLimits` |
+| `MoonSharpBackend` | `EraScript.Runtime.MoonSharp` | `MoonSharp 2.0.0.0` (pure C# Lua 5.2/5.1) | `CoreModules.None` + safe `setmetatable`/`getmetatable`/`next`/`type` + `EraSandboxLimits` |
 
 To plug in a custom Lua VM (e.g. Laylua / KeraLua / Luau), implement `IEraLuaBackend`
 (`EraScript.Runtime.Abstractions`) and pass it to `new EraEngine(customBackend)`. `EraEngine`

@@ -17,7 +17,7 @@ internal static class ErcXmakeDesugarer
     /// 在 <c>.erc</c> 文件中将 Xmake 风格声明式作用域语句（<c>includes(...)</c>、顶层 <c>set_*</c>/<c>add_*</c>、
     /// <c>chara("aria")</c> / <c>talent("bravery")</c> / <c>set_range(min, max)</c> / <c>set_talent(k, v)</c> /
     /// <c>set_*</c> / <c>add_*</c> / <c>remove_*</c> / <c>*_end()</c>）无损去糖为标准 <see cref="IncludeDecl"/> /
-    /// <see cref="DefaultsDecl"/> / <see cref="ConfigDecl"/> AST 节点，与花括号风格无损共存且零运行期开销。
+    /// <see cref="DefaultsDecl"/> / <see cref="ConfigDecl"/> AST 节点，零运行期开销。
     /// </summary>
     private static readonly HashSet<string> SymbolicConfigFields = new(StringComparer.Ordinal)
     {
@@ -497,7 +497,7 @@ internal static class ErcXmakeDesugarer
                 }
             }
 
-            // 非 Xmake 指令（标准花括号 ConfigDecl / DefaultsDecl / IncludeDecl / const / enum / #assert 或非法运行期语句）
+            // 非 Xmake 配置调用（const / enum / #assert 或待由类型检查器报告 ERA217 的非法运行期语句）
             FlushOpenEntity();
             FlushRootDefaults();
             output.Add(decl);

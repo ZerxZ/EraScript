@@ -444,26 +444,30 @@ public sealed partial class EraLspFeatures
                     symbols.Add(new LspDocumentSymbol(en.Name, "enum", LspSymbolKind.Enum, enRange, enRange, enChildren));
                     break;
 
+                case IncludeDecl inc:
+                    var incRange = SpanToRange(inc.Span, doc.Lines);
+                    symbols.Add(new LspDocumentSymbol($"includes(\"{inc.Path}\")", "includes", LspSymbolKind.Module, incRange, incRange));
+                    break;
+
+                case DefaultsDecl def:
+                    var defFullRange = SpanToRange(def.Span, doc.Lines);
+                    int defHeadLine = defFullRange.Start.Line;
+                    var defSelRange = new LspRange(
+                        defFullRange.Start,
+                        new LspPosition(defHeadLine, doc.Lines.Length > defHeadLine ? doc.Lines[defHeadLine].Length : defFullRange.End.Character));
+                    string defLabel = def.ResetInherited
+                        ? "no_auto_defaults()"
+                        : string.IsNullOrEmpty(def.TargetKind) ? "defaults()" : $"defaults(\"{def.TargetKind}\")";
+                    symbols.Add(new LspDocumentSymbol(defLabel, "defaults", LspSymbolKind.Namespace, defFullRange, defSelRange));
+                    break;
+
                 case ConfigDecl cfg:
-                    var cfgSelRange = SpanToRange(cfg.Span, doc.Lines);
-                    int endLine0 = cfgSelRange.Start.Line;
-                    for (int li = cfgSelRange.Start.Line + 1; li < doc.Lines.Length; li++)
-                    {
-                        string t = doc.Lines[li].Trim();
-                        if (string.IsNullOrEmpty(t) || t.StartsWith("//", StringComparison.Ordinal)) continue;
-                        if (doc.Lines[li].Length > 0 && !char.IsWhiteSpace(doc.Lines[li][0]) &&
-                            Regex.IsMatch(t, @"^(?:game|chara|talent|flag|item|location|const|#|includes|defaults)\b"))
-                        {
-                            break;
-                        }
-
-                        endLine0 = li;
-                    }
-
-                    var cfgFullRange = new LspRange(
-                        cfgSelRange.Start,
-                        new LspPosition(endLine0, doc.Lines.Length > endLine0 ? doc.Lines[endLine0].Length : cfgSelRange.End.Character));
-                    string label = string.IsNullOrEmpty(cfg.Key) ? cfg.Kind : $"{cfg.Kind}(\"{cfg.Key}\")";
+                    var cfgFullRange = SpanToRange(cfg.Span, doc.Lines);
+                    int cfgHeadLine = cfgFullRange.Start.Line;
+                    var cfgSelRange = new LspRange(
+                        cfgFullRange.Start,
+                        new LspPosition(cfgHeadLine, doc.Lines.Length > cfgHeadLine ? doc.Lines[cfgHeadLine].Length : cfgFullRange.End.Character));
+                    string label = string.IsNullOrEmpty(cfg.Key) ? $"{cfg.Kind}()" : $"{cfg.Kind}(\"{cfg.Key}\")";
                     symbols.Add(new LspDocumentSymbol(label, cfg.Kind, LspSymbolKind.Object, cfgFullRange, cfgSelRange));
                     break;
 
@@ -536,7 +540,7 @@ public sealed partial class EraLspFeatures
             return new LspSemanticTokens([]);
         }
 
-        var (tokens, _) = EraLexer.Tokenize(doc.Text, doc.FilePath, customConfigKinds: doc.Catalog.CustomConfigKinds);
+        var (tokens, _) = EraLexer.Tokenize(doc.Text, doc.FilePath, customConfigKindAliases: doc.Catalog.CustomConfigKindAliases);
         if (tokens.Count == 0) return new LspSemanticTokens([]);
 
         var knownTypes = CollectAllKnownTypes(doc);

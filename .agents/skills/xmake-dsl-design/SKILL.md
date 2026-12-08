@@ -83,8 +83,10 @@ target_end()
 // Executed via EraRuntime.RunBuildScriptAsync(...) — auto-runs build_all() with zero footer boilerplate!
 ```
 
-### `.erc` (Xmake-Style Declarative Data — Zero Lexer Keywords + Auto-Include `_defaults.erc`)
-Put shared defaults in `_defaults.erc` or `defaults.erc` inside a directory (or use `defaults("chara")` / `defaults("item")` in root `data/_defaults.erc`) — all descendant `.erc` files inherit them automatically with zero repeated `includes(...)` boilerplate! Use `no_auto_defaults()` to opt out of ancestor defaults, or `includes("...")` only for custom-named templates:
+### `.erc` (Unified Pure Xmake-Style Declarative Data — Zero Lexer Keywords + Auto-Include `_defaults.erc`)
+> **Note**: Xmake-style DSL is the **only** `.erc` syntax in EraScript — legacy keyword brace blocks (`chara "aria" { ... }`, `defaults { ... }`, `include "..."`) have been completely abolished.
+
+Put shared defaults in `_defaults.erc` or `defaults.erc` inside a directory (or use `defaults("chara")` / `defaults("item")` in root `data/_defaults.erc`) — all descendant `.erc` files inherit them automatically with zero repeated `includes(...)` boilerplate! Use `no_auto_defaults()` to opt out of ancestor defaults, `extends("base_key")` for entity inheritance, or `includes("...")` only for custom-named templates:
 
 ```erc
 // data/chara/_defaults.erc (auto-inherited by data/chara/**/*.erc)

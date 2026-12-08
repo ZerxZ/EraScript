@@ -78,6 +78,16 @@ public static class ErcVisualCodec
                     break;
 
                 case DefaultsDecl def:
+                    if (def.ResetInherited)
+                    {
+                        doc.NoAutoDefaults = true;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(def.TargetKind))
+                    {
+                        doc.DefaultsTargetKind = def.TargetKind;
+                    }
+
                     foreach (var entry in def.Entries)
                     {
                         doc.Defaults.Add(ConvertEntry(entry));
@@ -108,6 +118,11 @@ public static class ErcVisualCodec
         return doc;
     }
 
+    private static readonly HashSet<string> ArrayVerbConfigFields = new(StringComparer.Ordinal)
+    {
+        "values", "talents", "expressions", "connections", "tags",
+    };
+
     public static string ToSource(ErcVisualDocument doc)
     {
         var sb = new StringBuilder();
@@ -121,10 +136,15 @@ public static class ErcVisualCodec
 
         foreach (string inc in doc.Includes)
         {
-            sb.Append("include ").AppendLine(Quote(inc));
+            sb.Append("includes(").Append(Quote(inc)).AppendLine(")");
         }
 
-        if (doc.Includes.Count > 0) sb.AppendLine();
+        if (doc.NoAutoDefaults)
+        {
+            sb.AppendLine("no_auto_defaults()");
+        }
+
+        if (doc.Includes.Count > 0 || doc.NoAutoDefaults) sb.AppendLine();
 
         foreach (var cst in doc.Constants)
         {
@@ -146,13 +166,18 @@ public static class ErcVisualCodec
 
         if (doc.Defaults.Count > 0)
         {
-            sb.AppendLine("defaults {");
-            foreach (var f in doc.Defaults)
+            sb.Append("defaults(");
+            if (!string.IsNullOrWhiteSpace(doc.DefaultsTargetKind))
             {
-                sb.Append("    ").Append(f.Key).Append(": ").Append(FormatFieldValue(f)).AppendLine(",");
+                sb.Append(Quote(doc.DefaultsTargetKind!));
             }
 
-            sb.AppendLine("}");
+            sb.AppendLine(")");
+            foreach (var f in doc.Defaults)
+            {
+                sb.Append("    ").AppendLine(FormatXmakeVerbLine(f));
+            }
+
             sb.AppendLine();
         }
 
@@ -161,22 +186,50 @@ public static class ErcVisualCodec
             var blk = doc.Blocks[i];
             if (i > 0) sb.AppendLine();
 
-            sb.Append(blk.Kind);
+            sb.Append(blk.Kind).Append('(');
             if (!string.IsNullOrWhiteSpace(blk.Key))
             {
-                sb.Append(' ').Append(FormatKeyIdentifierOrString(blk.Key));
+                sb.Append(Quote(blk.Key));
             }
 
-            sb.AppendLine(" {");
+            sb.AppendLine(")");
             foreach (var f in blk.Fields)
             {
-                sb.Append("    ").Append(f.Key).Append(": ").Append(FormatFieldValue(f)).AppendLine(",");
+                sb.Append("    ").AppendLine(FormatXmakeVerbLine(f));
             }
-
-            sb.AppendLine("}");
         }
 
         return sb.ToString().TrimEnd() + "\n";
+    }
+
+    private static string FormatXmakeVerbLine(ErcFieldItem f)
+    {
+        if (f.Key == "extends")
+        {
+            return $"extends({FormatFieldValue(f)})";
+        }
+
+        if (f.Key.StartsWith("add_", StringComparison.Ordinal) ||
+            f.Key.StartsWith("remove_", StringComparison.Ordinal))
+        {
+            if (f.ValueType == "string_array")
+            {
+                return f.ArrayValues is { Count: > 0 }
+                    ? $"{f.Key}({string.Join(", ", f.ArrayValues.Select(Quote))})"
+                    : $"{f.Key}([])";
+            }
+
+            return $"{f.Key}({FormatFieldValue(f)})";
+        }
+
+        if (f.ValueType == "string_array" &&
+            f.ArrayValues is { Count: > 0 } &&
+            (f.ArrayValues.Count > 1 || ArrayVerbConfigFields.Contains(f.Key)))
+        {
+            return $"set_{f.Key}({string.Join(", ", f.ArrayValues.Select(Quote))})";
+        }
+
+        return $"set_{f.Key}({FormatFieldValue(f)})";
     }
 
     private static ErcFieldItem ConvertEntry(ConfigEntry entry)
@@ -230,13 +283,6 @@ public static class ErcVisualCodec
         }
 
         return d.ToString("G", CultureInfo.InvariantCulture);
-    }
-
-    private static string FormatKeyIdentifierOrString(string key)
-    {
-        bool simple = key.Length > 0 && (char.IsLetter(key[0]) || key[0] == '_') &&
-                      key.All(c => char.IsLetterOrDigit(c) || c == '_');
-        return simple ? key : Quote(key);
     }
 
     private static string Quote(string s) =>

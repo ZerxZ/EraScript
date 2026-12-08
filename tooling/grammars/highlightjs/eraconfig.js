@@ -6,7 +6,7 @@ export default function eraconfig(hljs) {
     name: "EraConfig",
     aliases: ["erc"],
     keywords: {
-      keyword: ["chara", "chara_end", "const", "defaults", "flag", "flag_end", "game", "game_end", "include", "includes", "item", "item_end", "location", "location_end", "talent", "talent_end"],
+      keyword: ["chara", "chara_end", "const", "defaults", "defaults_end", "enum", "extends", "flag", "flag_end", "game", "game_end", "includes", "inherit", "item", "item_end", "location", "location_end", "mod", "mod_end", "no_auto_defaults", "talent", "talent_end"],
       literal: ["false", "nil", "null", "true"],
     },
     contains: [

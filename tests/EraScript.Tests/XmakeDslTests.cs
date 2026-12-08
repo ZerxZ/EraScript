@@ -342,16 +342,15 @@ public sealed class XmakeDslTests
         catalog.RegisterConfigKind("recipe");
         var compiler = new EraCompiler(catalog);
 
-        // 1. 无损共存：同文件混用 Xmake 风格 + 花括号风格 + 自定义 recipe 块
-        string hybridErc = """
+        // 1. 纯 Xmake 风格 DSL + 宿主自定义 recipe 块（同时确认旧式花括号语法已被拒绝）
+        string pureXmakeErc = """
             talent("bravery")
                 set_kind("graded")
                 set_range(-1, 1)
 
-            talent element {
-                kind: "enum",
-                values: ["light", "dark"],
-            }
+            talent("element")
+                set_kind("enum")
+                set_values("light", "dark")
 
             recipe("star_latte")
                 set_name("星光拿铁")
@@ -363,14 +362,18 @@ public sealed class XmakeDslTests
                 set_talent("bravery", -1)
                 set_talent("element", "dark")
 
-            chara leo {
-                name: "雷欧",
-                talents: { bravery: 1, element: "light" },
-            }
+            chara("leo")
+                set_name("雷欧")
+                set_talent(bravery, 1)
+                set_talent(element, light)
             """;
 
-        var ok = compiler.Compile(hybridErc, "hybrid.erc", useCache: false);
+        var ok = compiler.Compile(pureXmakeErc, "pure_xmake.erc", useCache: false);
         Assert.True(ok.Success, string.Join('\n', ok.Diagnostics));
+
+        var rejectedBrace = compiler.Compile("chara leo { name: \"雷欧\" }", "legacy_brace.erc", useCache: false);
+        Assert.False(rejectedBrace.Success);
+        Assert.Contains(rejectedBrace.Diagnostics, d => d.Code == "ERA100");
 
         // 2. Xmake 风格 .erc 同样触发 ERA222（分级越界 & 非法枚举）和 ERA207（未知素質）
         string badTalentErc = """

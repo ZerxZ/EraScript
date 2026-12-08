@@ -35,7 +35,7 @@ const BOOL_LITERALS = new Set(["false", "true"]);
 const NULL_LITERALS = new Set(["nil", "null"]);
 const DIRECTIVES = new Set(["assert", "complete", "run", "through"]);
 const PRIMITIVE_TYPES = new Set(["any", "bool", "float", "int", "string", "void"]);
-const BUILTIN_CLASSES = new Set(["Chara", "ConfigKind", "EraGenerator", "EraRule", "I18n", "LuaTarget", "Map", "Math", "Rng", "Str", "StringBuilder", "World"]);
+const BUILTIN_CLASSES = new Set(["Chara", "ConfigKind", "EraGenerator", "EraRule", "I18n", "LuaTarget", "Map", "Math", "Result", "Rng", "Str", "StringBuilder", "World"]);
 const BUILD_DSL_FUNCTIONS = new Set(["Err", "Ok", "add_build_string", "add_defines", "add_files", "add_generators", "add_i18n", "add_lua_lib", "add_rules", "after_build", "before_build", "build_all", "build_target", "generator", "generator_end", "get_config", "has_config", "includes", "on_diagnostic", "on_file_parsed", "on_generate", "on_message", "option", "option_end", "remove_files", "rule", "rule_end", "set_config", "set_default", "set_description", "set_outdir", "set_project", "set_target_lua", "set_values", "set_version", "suppress_diagnostic", "target", "target_end", "use_luarc"]);
 
 export const eraScriptStreamParser: EraStreamParser<EraScriptState> = {

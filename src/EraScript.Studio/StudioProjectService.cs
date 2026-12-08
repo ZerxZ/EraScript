@@ -191,16 +191,13 @@ public sealed class StudioProjectService
             : $$"""
               // {{normalized}}
 
-              include "../base_defaults.erc"
-
-              chara {{safeIdent}} {
-                  id: 1099,
-                  name: "{{stem}}",
-                  call_name: "{{stem}}",
-                  bio: "新建角色档案。",
-                  add_talents: ["gentle"],
-                  favor: 10,
-              }
+              chara("{{safeIdent}}")
+                  set_id(1099)
+                  set_name("{{stem}}")
+                  set_call_name("{{stem}}")
+                  set_bio("新建角色档案。")
+                  add_talents("gentle")
+                  set_favor(10)
               """;
 
         return SaveFile(normalized, template);

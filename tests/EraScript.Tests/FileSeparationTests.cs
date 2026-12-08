@@ -24,19 +24,16 @@ public sealed class FileSeparationTests
             enum Rarity { R, SR, UR }
             const BASE_HP = 1200
 
-            defaults {
-                talents: ["female", "maid"]
-            }
+            defaults()
+                set_talents("female", "maid")
 
-            talent "starlight_bond" {
-                name: "星光羁绊"
-            }
+            talent("starlight_bond")
+                set_name("星光羁绊")
 
-            chara "dmg" {
-                id: 2001,
-                name: "黑魔导女孩",
-                base_hp: BASE_HP
-            }
+            chara("dmg")
+                set_id(2001)
+                set_name("黑魔导女孩")
+                set_base_hp(BASE_HP)
             """;
 
         var ok = compiler.Compile(validErc, "characters/dmg.erc");
@@ -45,9 +42,8 @@ public sealed class FileSeparationTests
         Assert.Contains(ok.ParaTranzEntries, e => e.Key == "chara.dmg.name" && e.Original == "黑魔导女孩");
 
         string invalidErc = """
-            chara "dmg" {
-                name: "黑魔导女孩"
-            }
+            chara("dmg")
+                set_name("黑魔导女孩")
 
             @Talk(priority: 100)
             function bad_kojo_in_erc(dmg: Chara) {
@@ -86,9 +82,8 @@ public sealed class FileSeparationTests
         });
 
         string invalidErk = """
-            chara "dmg" {
-                name: "不应该在 .erk 里声明角色"
-            }
+            chara("dmg")
+                set_name("不应该在 .erk 里声明角色")
 
             @Talk(priority: 100)
             function greet(dmg: Chara) {
@@ -107,20 +102,27 @@ public sealed class FileSeparationTests
     {
         var compiler = new EraCompiler();
 
-        string mixedScript = """
-            chara "dmg" { name: "黑魔导女孩" }
-
+        string legacyHookInErs = """
             @Talk(priority: 100)
             function talk_hook(dmg: Chara) {
                 dmg.smile("你好")
             }
             """;
 
-        // 默认模式保持向后兼容
-        var defaultOk = compiler.Compile(mixedScript, "legacy_all_in_one.ers", strictFileSeparation: false);
+        // 非严格分层模式下允许在 .ers 中挂口上钩子
+        var defaultOk = compiler.Compile(legacyHookInErs, "legacy_all_in_one.ers", strictFileSeparation: false);
         Assert.True(defaultOk.Success, string.Join("; ", defaultOk.Diagnostics));
 
-        // 严格分层模式禁止在 .ers 中混写配置块与口上钩子
+        // 严格分层模式禁止在 .ers 中混写 Xmake 配置作用域与口上钩子
+        string mixedScript = """
+            chara("dmg")
+                set_name("黑魔导女孩")
+
+            @Talk(priority: 100)
+            function talk_hook(dmg: Chara) {
+                dmg.smile("你好")
+            }
+            """;
         var strictFailed = compiler.Compile(mixedScript, "strict_logic.ers", strictFileSeparation: true);
         Assert.False(strictFailed.Success);
         Assert.Equal(2, strictFailed.Diagnostics.Count(d => d.Code == "ERA219"));
@@ -142,15 +144,13 @@ public sealed class FileSeparationTests
         {
             // .erc 声明自定义 talent 与 chara（注意：故意先加 kojo 再加 config，验证工作台自动排序！）
             await File.WriteAllTextAsync(Path.Combine(cfgDir, "dmg.erc"), """
-                talent "starlight_bond" {
-                    name: "星光羁绊"
-                }
+                talent("starlight_bond")
+                    set_name("星光羁绊")
 
-                chara "dmg" {
-                    id: 2001,
-                    name: "黑魔导女孩",
-                    call_name: "魔导女孩"
-                }
+                chara("dmg")
+                    set_id(2001)
+                    set_name("黑魔导女孩")
+                    set_call_name("魔导女孩")
                 """);
 
             await File.WriteAllTextAsync(Path.Combine(scriptDir, "bonus.ers"), """
@@ -218,7 +218,7 @@ public sealed class FileSeparationTests
             Workspace.set_strict_roles(ws, true)
             Workspace.add_build_string(ws, "kojo/dmg/talk.erk", "@Talk(priority: 100) function hi() { self.smile(\"早安！\") }")
             Workspace.add_build_string(ws, "lib/math_util.ers", "export function dbl(x: int): int { return x * 2 }")
-            Workspace.add_build_string(ws, "characters/dmg.erc", "chara \"dmg\" { name: \"黑魔导女孩\" }")
+            Workspace.add_build_string(ws, "characters/dmg.erc", "chara(\"dmg\")\n    set_name(\"黑魔导女孩\")")
 
             let kinds = []
             Workspace.on_message(ws, msg => {
@@ -255,10 +255,9 @@ public sealed class FileSeparationTests
     public async Task RuntimeAndAllThreeBackends_LoadSeparateErcErkErs_Consistently()
     {
         const string erc = """
-            chara "dmg" {
-                id: 2001,
-                name: "黑魔导女孩"
-            }
+            chara("dmg")
+                set_id(2001)
+                set_name("黑魔导女孩")
             """;
 
         const string ers = """

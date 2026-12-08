@@ -370,14 +370,23 @@ public sealed class ErcAndErkEnhancementsTests
         Assert.True(ersRes.Success, string.Join("\n", ersRes.Diagnostics));
         Assert.Equal(25, retVals[0].Read<double>());
 
-        // 3. .erc 的 Xmake 风格 DSL、花括号风格块、include/defaults 以及自定义 ConfigKind 均继续无损工作
+        // 3. .erc 全面统一为纯 Xmake 风格 DSL（includes / defaults / 自定义 ConfigKind 均无损工作），而旧式花括号关键字写法已彻底废除！
         var compiler = new EraCompiler();
         compiler.Catalog.RegisterConfigKind("card_pack");
 
         const string xmakeErc = """
+            includes("./common.erc")
+
+            defaults()
+                set_stamina(900)
+
             chara("aria")
                 set_name("艾莉亚")
             chara_end()
+
+            item("latte")
+                set_name("拿铁")
+                set_price(50)
 
             card_pack("starter")
                 set_name("初始卡包")
@@ -385,10 +394,13 @@ public sealed class ErcAndErkEnhancementsTests
             """;
         var xmakeRes = compiler.Compile(xmakeErc, "data/xmake_style.erc");
         Assert.True(xmakeRes.Success, string.Join("\n", xmakeRes.Diagnostics));
+        Assert.Contains(xmakeRes.Ast!.Declarations, d => d is IncludeDecl { Path: "./common.erc" });
+        Assert.Contains(xmakeRes.Ast!.Declarations, d => d is DefaultsDecl);
         Assert.Contains(xmakeRes.Ast!.Declarations, d => d is ConfigDecl { Kind: "chara", Key: "aria" });
+        Assert.Contains(xmakeRes.Ast!.Declarations, d => d is ConfigDecl { Kind: "item", Key: "latte" });
         Assert.Contains(xmakeRes.Ast!.Declarations, d => d is ConfigDecl { Kind: "card_pack", Key: "starter" });
 
-        const string braceErc = """
+        const string legacyBraceErc = """
             include "./common.erc"
             defaults {
                 stamina: 900,
@@ -397,16 +409,10 @@ public sealed class ErcAndErkEnhancementsTests
                 name: "拿铁",
                 price: 50,
             }
-            card_pack "deluxe" {
-                name: "豪华卡包",
-            }
             """;
-        var braceRes = compiler.Compile(braceErc, "data/brace_style.erc");
-        Assert.True(braceRes.Success, string.Join("\n", braceRes.Diagnostics));
-        Assert.Contains(braceRes.Ast!.Declarations, d => d is IncludeDecl { Path: "./common.erc" });
-        Assert.Contains(braceRes.Ast!.Declarations, d => d is DefaultsDecl);
-        Assert.Contains(braceRes.Ast!.Declarations, d => d is ConfigDecl { Kind: "item", Key: "latte" });
-        Assert.Contains(braceRes.Ast!.Declarations, d => d is ConfigDecl { Kind: "card_pack", Key: "deluxe" });
+        var braceRes = compiler.Compile(legacyBraceErc, "data/legacy_brace.erc");
+        Assert.False(braceRes.Success);
+        Assert.Contains(braceRes.Diagnostics, d => d.Code == "ERA100");
     }
 
     [Fact]

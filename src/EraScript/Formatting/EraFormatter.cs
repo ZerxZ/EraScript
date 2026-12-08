@@ -6,7 +6,7 @@ namespace EraScript.Formatting;
 
 /// <summary>
 /// 单一职责的 EraScript 统一格式化器（保留 <c>//</c>、<c>--</c>、<c>/* */</c> 与 <c>--[[ ]]</c> 注释与空行节奏）：
-/// 完整覆盖 <c>.ers</c>（脚本与 <c>build.ers</c> DSL）、<c>.erc</c>（Xmake 风格与花括号风格数据）与 <c>.erk</c>（现代口上），
+/// 完整覆盖 <c>.ers</c>（脚本与 <c>build.ers</c> DSL）、<c>.erc</c>（Xmake 风格声明式配置 DSL）与 <c>.erk</c>（现代口上），
 /// 严格保证幂等性（<c>Format(Format(x)) == Format(x)</c>），同时服务 <c>ers fmt</c> 与 LSP <c>textDocument/formatting</c>。
 /// </summary>
 public static class EraFormatter
@@ -163,9 +163,8 @@ public static class EraFormatter
                     }
                 }
                 else if (trimmed.StartsWith("const ", StringComparison.Ordinal) ||
-                         trimmed.StartsWith("#assert", StringComparison.Ordinal) ||
-                         trimmed.StartsWith("include ", StringComparison.Ordinal) ||
-                         trimmed.EndsWith("{", StringComparison.Ordinal))
+                         trimmed.StartsWith("enum ", StringComparison.Ordinal) ||
+                         trimmed.StartsWith("#assert", StringComparison.Ordinal))
                 {
                     inXmakeEntityScope = false;
                 }

@@ -324,7 +324,7 @@
         },
         {
           "name": "support.class.builtin.erascript",
-          "match": "\\b(?:StringBuilder|EraGenerator|ConfigKind|LuaTarget|EraRule|Chara|World|I18n|Math|Map|Rng|Str)\\b"
+          "match": "\\b(?:StringBuilder|EraGenerator|ConfigKind|LuaTarget|EraRule|Result|Chara|World|I18n|Math|Map|Rng|Str)\\b"
         },
         {
           "name": "entity.name.type.erascript",

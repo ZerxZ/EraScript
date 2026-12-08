@@ -24,7 +24,7 @@ public static partial class ErkKojoParser
 
     private static readonly HashSet<string> ForbiddenConfigHeads = new(StringComparer.Ordinal)
     {
-        "chara", "talent", "flag", "item", "location", "game", "defaults", "include",
+        "chara", "talent", "flag", "item", "location", "game", "defaults", "include", "includes", "no_auto_defaults",
     };
 
     private static readonly string[] KojoHeaderKeywords = ["@KOJO"];
@@ -435,8 +435,7 @@ public static partial class ErkKojoParser
                 var (retStmt, retDiags) = EraParser.ParseStatementSnippet(
                     snippet,
                     state.FilePath,
-                    line.LineNumber,
-                    state.CustomConfigKinds);
+                    line.LineNumber);
                 state.Diagnostics.AddRange(retDiags);
                 if (retStmt is not null) stmts.Add(retStmt);
                 continue;

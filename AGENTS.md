@@ -22,9 +22,12 @@
 - LSP、统一格式化器、源码级 DAP 调试与 `EraBundle` 预编译：[docs/LSP_AND_DEBUGGER.md](docs/LSP_AND_DEBUGGER.md)
 - 项目库演进路线图与文档总规划（v0.1 → v1.0）：[docs/ROADMAP.md](docs/ROADMAP.md)
 
-## 仓库 Skills
+## 仓库 Skills（`skills/` 与 `.agents/skills/` 同步维护）
 
-- `.agents/skills/erascript/SKILL.md`：编写 `.ers` 脚本、Roslyn 宿主绑定、`EraWorkspace`、多后端与本地化集成指南。
-- `.agents/skills/erascript-dev/SKILL.md`：维护与扩展 `EraScript` 编译器、类型推导、多 Lua 目标、源生成器与沙箱 VM 后端。
-- `.agents/skills/xmake-dsl-design/SKILL.md`：Xmake 风格声明式 DSL 规范（描述域/脚本域分离、隐式作用域栈、`set_`/`add_`/`remove_` 动词代数），指导 `build.ers` 与 `.erc` 设计。
-- `.agents/skills/era-game-architecture/SKILL.md`：反绿皮现代 Era 游戏架构、精简 6 块对象优先 `.erc` 与三形态 `talent` 规范。
+顶层 [`skills/`](skills/README.md) 目录存放供其他 AI 编程助手（Claude Code / Codex / Cursor / Windsurf / Antigravity）与下游游戏仓库直接复制或安装的完整 EraScript Skills，并与 `.agents/skills/` 保持一致：
+
+- `skills/erascript/`（同步 `.agents/skills/erascript/`）：编写 `.ers` / `.erc` / `.erk`、Roslyn 宿主绑定、`EraWorkspace`、4 大 VM 后端与多格式本地化指南。
+- `skills/xmake-dsl-design/`（同步 `.agents/skills/xmake-dsl-design/`）：Xmake 风格声明式 DSL 规范（描述域/脚本域分离、隐式作用域栈、`set_`/`add_`/`remove_` 动词代数），指导 `build.ers`、纯 Xmake 风格 `.erc` 与 `mod.erc`（注：旧式关键字+花括号 `.erc` 语法已彻底废除）。
+- `skills/era-game-architecture/`（同步 `.agents/skills/era-game-architecture/`）：反绿皮现代 Era 游戏架构、精简 6 块对象优先 `.erc` 与三形态 `talent` 规范。
+- `skills/erascript-modding-and-tooling/`（同步 `.agents/skills/erascript-modding-and-tooling/`）：社区 Mod 系统（`mod.erc`/`mod.json`、`@base` 与 `@<mod>` VFS 四层沙箱、`EraHotReloadManager`）、`ers` CLI、LSP/DAP 源码调试、`EraBundle` 与 `.luarc.json`/Lua 双向混用指南。
+- `.agents/skills/erascript-dev/`（仅限本仓库）：维护与扩展 `EraScript` 编译器、类型推导、多 Lua 目标、源生成器与沙箱 VM 后端。

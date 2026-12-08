@@ -205,8 +205,11 @@ public sealed partial class EraTypeChecker
 
                     if (entry.Key != "remove_talents" && def.Kind != EraTalentKind.Bool)
                     {
+                        string sampleVal = def.Kind == EraTalentKind.Graded
+                            ? (def.Min ?? 1).ToString()
+                            : $"\"{def.AllowedValues?.FirstOrDefault() ?? "value"}\"";
                         Report("ERA222", DiagnosticSeverity.Error,
-                            $"素質 '{sv.Value}' 为 {def.Kind} 型，不能以无值布尔数组形式赋值；请改用对象写法，如 talents: {{ {sv.Value}: {(def.Kind == EraTalentKind.Graded ? (def.Min ?? 1).ToString() : $"\"{def.AllowedValues?.FirstOrDefault() ?? "value"}\"")} }}。",
+                            $"素質 '{sv.Value}' 为 {def.Kind} 型，不能以无值布尔列表形式赋值；请改用 set_talent(\"{sv.Value}\", {sampleVal})。",
                             sv.Span);
                     }
                 }

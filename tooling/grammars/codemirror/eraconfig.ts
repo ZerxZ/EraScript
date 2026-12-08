@@ -6,7 +6,7 @@ import type { EraStreamParser } from "./erascript";
 interface EraConfigState {
   inBlockComment: boolean;
 }
-const BLOCK_KINDS = new Set(["chara", "flag", "game", "item", "location", "talent"]);
+const BLOCK_KINDS = new Set(["chara", "flag", "game", "item", "location", "talent", "mod"]);
 const BOOL_LITERALS = new Set(["false", "true"]);
 const NULL_LITERALS = new Set(["nil", "null"]);
 
@@ -62,7 +62,7 @@ export const eraConfigStreamParser: EraStreamParser<EraConfigState> = {
     if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
       const word = stream.current();
       if (BLOCK_KINDS.has(word) || word.endsWith("_end")) return "definitionKeyword";
-      if (word === "includes" || word === "include" || word === "defaults" || word === "const") return "keyword";
+      if (word === "includes" || word === "defaults" || word === "no_auto_defaults" || word === "extends" || word === "inherit" || word === "const" || word === "enum") return "keyword";
       if (BOOL_LITERALS.has(word)) return "bool";
       if (NULL_LITERALS.has(word)) return "null";
       if (/^(?:set|add|remove)_/.test(word) && stream.peek() === "(") return "standard(variableName)";

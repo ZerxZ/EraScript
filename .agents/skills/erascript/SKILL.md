@@ -1,13 +1,13 @@
 ---
 name: erascript
 description: >
-  Write EraScript (.ers) scripts, integrate EraScript with C# (.NET 10) hosts using Roslyn
-  source generators ([EraModule], [EraGlobal], [EraHostType]), configure EraRuntime / EraEngine
-  across Lua targets (Lua51/LuaJIT/Lua52/Lua53/Lua54/Luau) and sandboxed Lua VMs
-  (LuaCSharp / NLua / MoonSharp), orchestrate EraWorkspace / build.ers metaprogramming,
-  export/validate multi-format localization (ParaTranz JSON, PO, CSV, TSV, Godot CSV),
-  and fix ERA001-ERA303 diagnostics. Use whenever creating or editing .ers files, binding
-  C# APIs to EraScript, or running EraWorkspace builds. Not for modifying the EraScript
+  Write EraScript (.ers / .erc / .erk) scripts, integrate EraScript with C# (.NET 10) hosts using
+  Roslyn source generators ([EraModule], [EraGlobal], [EraHostType], [EraSerializable]), configure
+  EraRuntime / EraEngine across 6 Lua targets (Lua51/LuaJIT/Lua52/Lua53/Lua54/Luau) and 4 sandboxed
+  Lua VMs (LuaCSharp / NuLua / NLua / MoonSharp), orchestrate EraWorkspace / Xmake-style build.ers
+  metaprogramming, export/validate multi-format localization (ParaTranz JSON, PO, CSV, TSV, Godot CSV),
+  and fix ERA001-ERA401 diagnostics. Use whenever creating or editing .ers / .erc / .erk files,
+  binding C# APIs to EraScript, or running EraWorkspace builds. Not for modifying the EraScript
   compiler internals themselves (`erascript-dev`).
 ---
 
@@ -15,34 +15,35 @@ description: >
 
 `EraScript` is a **Modern EraBasic** language family written in pure C# 14 / .NET 10 that
 compiles three cleanly separated file roles to **zero-Lua-stdlib** Lua across 6 Lua dialects
-and 3 pluggable VM backends:
+and 4 pluggable VM backends:
 
 - **`.ers` (`EraFileKind.Script`) — Standalone Typed Lua Superset (Readability-First)**: Replaces legacy `.ERB`
   system/logic scripts and works completely standalone via `EraRuntime.CreateStandalone()` /
-  `HostTypeCatalog.CreateStandalone()` with gradual type inference, intuitive `enum`/`record`/`class`/`interface`/`T[]`/`T?`/`Map<K, V>`,
-  Jai features, and `build.ers` metaprogramming. **User-defined `<T>` generic gymnastics and low-level
+  `HostTypeCatalog.CreateStandalone()` with gradual type inference, intuitive `enum`/`record`/`partial class`/`interface`/`T[]`/`T?`/`Map<K, V>`/`Result<T, E>`,
+  Jai features, and Xmake-style `build.ers` metaprogramming. **User-defined `<T>` generic gymnastics and low-level
   metatable/type-reflection ops (`setmetatable`/`getmetatable`/`rawget`/`rawset`/`rawequal`/`rawlen`/`typeof`/`keyof`)
   are forbidden (`ERA223`)** to preserve immersive game-script readability. Native Lua syntax (`local`,
   `then...end`, `for ... do ... end`, `repeat...until`, `obj:m()`, `..`, `#`, `--`) is **valid/legal**
   for migration compatibility but **discouraged** (`ERA401` Info hint). Optional `StrictFileSeparation` enforces `ERA219`.
-- **`.erc` (`EraFileKind.Config`) — Character & Static Config**: Replaces legacy EraBasic
+- **`.erc` (`EraFileKind.Config`) — Pure Xmake-Style Declarative Character & Static Config**: Replaces legacy EraBasic
   `*.csv` files with a lean, object-first **6-kind English-only core** (`game`, `chara`, `talent`,
-  `item`, `location`, `flag`) plus `defaults`, `include`/`includes`, `enum`, `const`, `#assert`
-  (domain-specific kinds can be registered externally via `HostTypeCatalog.RegisterConfigKind`).
-  Supports **both brace syntax** (`chara aria { name: "艾莉娅" }`) and **Xmake-style declarative
-  scope syntax** (`chara("aria") / set_name("艾莉娅") / set_talent("bravery", 1)`). Enforces
-  halfwidth ASCII punctuation (`ERA002`), 3-mode `talent` checking (`bool` / `graded` / `enum`
-  via `ERA222`), and rejects top-level runtime logic (`ERA217`).
+  `item`, `location`, `flag`) plus `mod` (`mod.erc`), `defaults(...)`, `no_auto_defaults()`, `includes(...)`,
+  `extends(...)`, `enum`, `const`, `#assert` (domain-specific kinds can be registered externally via
+  `HostTypeCatalog.RegisterConfigKind`). **Exclusively uses Xmake-style function-call declarative DSL**
+  (`chara("aria")`, `set_name("艾莉娅")`, `add_talents(gentle)`, `set_talent(bravery, 1)`, `extends("base_key")` —
+  **legacy brace config blocks like `chara "aria" { ... }`, `defaults { ... }`, and `include "..."` are abolished**,
+  and `.erc` introduces **zero lexer keywords**). Enforces 3-mode `talent` checking (`bool` / `graded` / `enum`
+  via `ERA222`), workspace duplicate/dangling-reference checks (`ERA228`/`ERA229`), and rejects top-level runtime logic (`ERA217`).
 - **`.erk` (`EraFileKind.Kojo`) — Modern EraBasic Text-First Kojo**: Replaces legacy
   `PRINTFORMW`/`PRINTBUTTON`/`INPUT` boilerplate with unified **`@`-prefixed ALL-CAPS English directives**:
-  `//` comments, `@TALK(...)`/`@EVENT(...)` + `@KOJO name`, `@IMPORT`, plain narration lines,
-  `speaker.expr: text` & `.expr: text`, `@IF`/`@ELSEIF`/`@ELSE` blocks, `@CHOICE ["id"] label [WHEN:/LOCK:/REASON:]`
-  choices, `@DO stmt` / `@DO { ... }` EraScript actions, and `@RETURN` (dialogue text supports any
-  language with zero keyword collisions). Compiles to canonical hook names (`Talk`/`Event`/`Command` or
-  host-registered hooks via `HostTypeCatalog.RegisterHookAttribute`), with full `ERA206`/`ERA207`/`ERA218`
+  `//` and `/* */` comments, `@TALK(...)`/`@EVENT(...)` + `@KOJO name`, `@IMPORT`, plain narration lines (`>` escape),
+  `speaker.expr: text` & `.expr: text`, `${expr}` interpolation, `@IF`/`@ELSEIF`/`@ELSE`, `@MATCH`/`@CASE`,
+  `@RANDOM` (`[WEIGHT: n]`), `@WHILE`/`@BREAK`/`@CONTINUE`, `@CALL`/`@JUMP`, `@CHOICE ["id"] label [WHEN:/LOCK:/REASON:]`,
+  `@DO stmt` / `@DO { ... }`, and `@RETURN`. Compiles to canonical hook names (`Talk`/`Event`/`Command` or
+  host-registered hooks via `HostTypeCatalog.RegisterHookAttribute`), with full `ERA206`/`ERA207`/`ERA218`/`ERA228`
   checking and automatic `kojo.<chara_key>.*` localization extraction.
 
-Type annotations are **always optional** (gradual inference + intuitive named types + built-in `Map<K, V>`),
+Type annotations are **always optional** (gradual inference + intuitive named types + built-in `Map<K, V>` & `Result<T, E>`),
 so scripts stay readable and immersive with zero generic gymnastics (`ERA223`).
 
 Available sandboxed VM backends (`IEraLuaBackend`): `LuaCSharpBackend` (pure C# Lua 5.2, async),
@@ -68,8 +69,9 @@ and `MoonSharpBackend` (pure C# Lua 5.2/5.1).
      `RegisterToCatalog(rt.Compiler.Catalog)` so runtime and static type checking share one source of truth.
 3. **Write `.ers` scripts cleanly:**
    - Prefer concise inferred code (`let x = 10`, `function wrap(x) { return { item: x } }`,
-     `map_box(Box(dmg), c => c.favor)`); add explicit types or `<T: Constraint>` where public
-     APIs or contracts benefit from them.
+     `{ best_score, tier }` shorthand properties); add explicit concrete types, `interface`,
+     `Map<K, V>`, or `Result<T, E>` where public APIs or contracts benefit from them (never
+     write user-defined `<T>` generics — `ERA223`).
    - Use **double-quoted strings `"..."` + `{placeholder}`** for player-facing dialogue/UI so
      `ParaTranzExtractor` captures them cleanly; reserve backtick templates `` `...${x}` `` for
      debug logs / non-localized keys (avoiding `ERA301`).
@@ -223,5 +225,6 @@ Load these only when you need detailed tables or examples:
   vs `EraEngine`, `LuaTarget` matrix, `NuLuaBackend`/`LuaCSharpBackend`/`NLuaBackend`/`MoonSharpBackend`.
 - `references/workspace-i18n-diagnostics.md` — `EraWorkspace` & Xmake-style `build.ers` API,
   5 localization formats (`LocalizationCodec`), and complete `ERA001`–`ERA401` diagnostic reference.
-- Related sibling skills: `xmake-dsl-design` (Xmake-style `build.ers` & `.erc` patterns) and
-  `era-game-architecture` (modern anti-ork-tech Era game schemas & 3-mode `talent` design).
+- Related sibling skills: `xmake-dsl-design` (Xmake-style `build.ers` & pure Xmake `.erc` patterns),
+  `era-game-architecture` (modern anti-ork-tech Era game schemas & 3-mode `talent` design), and
+  `erascript-modding-and-tooling` (community Mods `mod.erc`/`mod.json`, VFS sandbox, `ers` CLI, LSP/DAP, `EraBundle`, Lua interop).

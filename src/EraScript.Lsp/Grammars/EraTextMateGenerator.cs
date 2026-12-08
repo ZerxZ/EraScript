@@ -295,16 +295,13 @@ public static class EraTextMateGenerator
                     MatchRule("keyword.other.directive.eraconfig", $"#(?:{directivesAlt})\\b")),
 
                 ["block-headers"] = Patterns(
-                    CaptureRule($"^\\s*({configKindsAlt})\\s*(\\()\\s*(\"[^\"]*\")\\s*(\\))",
+                    CaptureRule($"^\\s*({configKindsAlt}|mod)\\s*(\\()\\s*(\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*)?\\s*(\\))",
                         ("1", "storage.type.block.eraconfig"),
                         ("2", "punctuation.section.parens.begin.eraconfig"),
                         ("3", "entity.name.section.eraconfig"),
                         ("4", "punctuation.section.parens.end.eraconfig")),
-                    CaptureRule($"^\\s*({configKindsAlt})\\s+(\"[^\"]*\")",
-                        ("1", "storage.type.block.eraconfig"),
-                        ("2", "entity.name.section.eraconfig")),
-                    MatchRule("keyword.control.import.eraconfig", "\\b(?:includes|include|defaults)\\b"),
-                    MatchRule("storage.type.block.end.eraconfig", $"\\b(?:{configKindsAlt})_end\\b(?=\\s*\\()")),
+                    MatchRule("keyword.control.import.eraconfig", "\\b(?:includes|defaults|no_auto_defaults|extends|inherit)\\b(?=\\s*\\()"),
+                    MatchRule("storage.type.block.end.eraconfig", $"\\b(?:{configKindsAlt}|defaults|mod)_end\\b(?=\\s*\\()")),
 
                 ["dsl-verbs"] = Patterns(
                     MatchRule("support.function.dsl.eraconfig", "\\b(?:set|add|remove)_[a-zA-Z0-9_]+\\b(?=\\s*\\()")),

@@ -39,8 +39,8 @@ flowchart LR
 ```
 
 ### 四条架构铁律
-1. **纯文本单点真源（Zero Vendor Lock-In）**：Studio 不生成任何专有二进制工程文件或 `.json` 剧情副产物；每一次可视化编辑均通过 `ErkVisualCodec.ToSource` / `ErcVisualCodec.ToSource` 无损回写为规范、可读、可 `git diff` 的 `.erk` / `.erc` 源码。
-2. **编译器驱动的语义可视化**：下拉框中的角色列表、立绘表情白名单、素質芯片（`traits` / `add_traits`）、实时错误红线与 Lua 编译结果全部直接来自 `EraCompiler` + `HostTypeCatalog`，与游戏运行期 100% 一致，绝不维护双份元数据。
+1. **纯文本单点真源（Zero Vendor Lock-In）**：Studio 不生成任何专有二进制工程文件或 `.json` 剧情副产物；每一次可视化编辑均通过 `ErkVisualCodec.ToSource` / `ErcVisualCodec.ToSource` 无损回写为规范、可读、可 `git diff` 的 `.erk` 与 **纯 Xmake 风格 `.erc`（`includes(...)` / `defaults(...)` / `chara(...)` + `set_*`/`add_*`/`remove_*`）** 源码。
+2. **编译器驱动的语义可视化**：下拉框中的角色列表、立绘表情白名单、素質芯片（`talents` / `add_talents`）、实时错误红线与 Lua 编译结果全部直接来自 `EraCompiler` + `HostTypeCatalog`，与游戏运行期 100% 一致，绝不维护双份元数据。
 3. **内核引擎无关、界面可多端嵌入**：`src/EraScript/Visual/` 不依赖 ASP.NET Core、Godot 或任何 UI 框架；React + HeroUI v3 前端与 HTTP/JSON 协议解耦，未来可直接嵌入 **VS Code Webview**、**Godot 4 编辑器面板** 或打包为本地桌面壳。
 4. **桌面与移动端一致的语义设计体系**：前端基于 **HeroUI v3（`@heroui/react` + `@heroui/styles`）+ Tailwind CSS v4** 语义化 Token 构建，原生支持明暗主题切换与桌面三栏 / 移动端流式自适应布局。
 
@@ -58,16 +58,16 @@ flowchart LR
 
 ---
 
-## 3. 当前已交付能力（S1 MVP ✅）
+## 3. 当前已交付能力（S1–S3 + `ers studio` CLI ✅）
 
 ### 3.1 核心代码与测试
 - **纯 C# 双向编解码与舞台推演**：
   - `src/EraScript/Visual/VisualModels.cs`：`ErkVisualDocument`、`ErkVisualSection`、`ErkVisualBlock`、`VisualFlowGraph`、`ErkStageSnapshot`、`ErcVisualDocument`、`StudioProjectMetadata`。
   - `src/EraScript/Visual/ErkVisualCodec.cs`：`FromSource`、`ToSource`、`BuildFlowGraph`、`BuildStageSnapshot`。
-  - `src/EraScript/Visual/ErcVisualCodec.cs`：`FromSource`、`ToSource`。
-  - `tests/EraScript.Tests/VisualStudioCodecTests.cs`：`.erk`/`.erc` 往返无损、流程图拓扑与舞台帧推演单元测试。
-- **后端宿主（`src/EraScript.Studio/`）**：
-  - `StudioProjectService.cs` & `Program.cs`：启动即扫描指定内容目录（默认 `example/content`），按 `kojo/`、`data/`、`scripts/` 分组，自动加载 `data/**/*.erc` 构建 `HostTypeCatalog` 与角色/素質目录。
+  - `src/EraScript/Visual/ErcVisualCodec.cs`：`FromSource`、`ToSource`（输出纯 Xmake 风格 `.erc` DSL，支持 `includes(...)`、`no_auto_defaults()`、`defaults(...)`、`extends(...)` 与 `set_*`/`add_*`/`remove_*` 无损往返）。
+  - `tests/EraScript.Tests/VisualStudioCodecTests.cs` & `RoadmapV04ToV10Tests.cs`：`.erk`/`.erc` 往返无损、流程图拓扑、舞台帧推演、真运行时在线试玩与覆盖率分析单元测试。
+- **后端宿主（`src/EraScript.Studio/` & `ers studio`）**：
+  - `StudioProjectService.cs`、`StudioWorkbenchService.cs` & `Program.cs`：启动即扫描指定内容目录（默认 `example/content`），按 `kojo/`、`data/`、`scripts/` 分组，自动加载 `data/**/*.erc` 构建 `HostTypeCatalog` 与角色/素質目录，支持 `ers studio` CLI 一键唤起。
 - **前端工作台（`src/EraScript.Studio/client/`）**：
   - React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + HeroUI v3（构建产物直出 `src/EraScript.Studio/wwwroot/`）。
   - 4 个核心视图组件：`ErkBlockEditor.tsx`、`ErkFlowGraph.tsx`、`ErcFormEditor.tsx`、`StagePreviewPane.tsx`。
@@ -111,9 +111,9 @@ pnpm dev
 
 ```mermaid
 flowchart LR
-    S1["S1 ✅ (v0.2)<br/>三栏工作台 MVP<br/>积木块 / 流程图 / .erc 表单<br/>静态帧预览"] --> S2["S2 (v0.3)<br/>素材直读 + 音频试听<br/>拖拽重排 + Undo/Redo<br/>实时变量沙箱滑块"]
-    S2 --> S3["S3 (v0.4)<br/>真 EraRuntime 交互试玩<br/>ParaTranz/PO 翻译台<br/>角色关系与口上覆盖率"]
-    S3 --> S4["S4 (v0.5 / v1.0)<br/>ers studio 一键启动<br/>VS Code / Godot 面板嵌入<br/>自定义宿主演出插件"]
+    S1["S1 ✅ (v0.2)<br/>三栏工作台 MVP<br/>积木块 / 流程图 / .erc 表单<br/>静态帧预览"] --> S2["S2 ✅ (v0.3)<br/>素材直读 + studio.manifest.json<br/>Undo/Redo + CodeMirror 6<br/>实时变量沙箱滑块"]
+    S2 --> S3["S3 ✅ (v0.4)<br/>真 EraRuntime 交互试玩<br/>ParaTranz/PO 翻译台<br/>口上覆盖率与全局引用反查"]
+    S3 --> S4["S4 ✅/演进 (v0.5 / v1.0)<br/>ers studio 一键启动<br/>VS Code / Godot 面板嵌入<br/>自定义宿主演出插件"]
 ```
 
 ### S2：高频创作生产力与真实素材渲染（对接 `v0.3`）
@@ -126,7 +126,7 @@ flowchart LR
    - **WebSocket 文件变更监听**：外部 IDE（VS Code / Rider）修改磁盘上的 `.erk`/`.erc` 时，Studio 自动热刷新；
    - 源码模式升级为 **CodeMirror 6**（带 `.erk`/`.erc`/`.ers` 语法高亮、行号定位与错误波浪线，点击诊断自动跳转对应行）。
 3. **动态条件沙箱面板（Live State Simulator）**：
-   - 在右侧舞台下方新增「模拟状态」抽屉：可实时调节 `aria.favor` 滑块、勾选/取消 `traits`（如 `lover`、`barista_ace`）与 `world` 标志；
+   - 在右侧舞台下方新增「模拟状态」抽屉：可实时调节 `aria.favor` 滑块、勾选/取消 `talents`（如 `lover`、`barista_ace`）与 `world` 标志；
    - 流程图上即时高亮「当前模拟状态下实际命中的 `IF`/`ELSEIF`/`ELSE` 路径」，`CHOICE` 的 `WHEN` 显示与 `LOCK` 锁定状态同步响应。
 
 ### S3：真运行时交互试玩与多语言翻译台（对接 `v0.4`）

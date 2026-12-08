@@ -3,10 +3,10 @@ name: erascript-dev
 description: >
   Develop and maintain the EraScript compiler, type checker, Lua code generator, Roslyn
   source generator (EraScript.Generators), EraWorkspace, localization codecs, and pluggable
-  Lua VM backends (LuaCSharp / NLua / MoonSharp) inside the EraScript repository. Use when
-  adding new .ers language features, diagnostics, LuaTarget dialects, IEraLuaBackend adapters,
-  or fixing compiler/emitter/generator bugs. Not for writing game .ers scripts or binding
-  game APIs (`erascript`).
+  Lua VM backends (LuaCSharp / NuLua / NLua / MoonSharp) inside the EraScript repository. Use when
+  adding new .ers / .erc / .erk language features, diagnostics, LuaTarget dialects, IEraLuaBackend
+  adapters, LSP/DAP features, or fixing compiler/emitter/generator bugs. Not for writing game .ers
+  scripts or binding game APIs (`erascript`).
 ---
 
 # EraScript Compiler & Runtime Development
@@ -34,7 +34,7 @@ Maintainer runbook for the standalone `EraScript` repository (`C:\RiderProject\E
 | :--- | :--- | :--- |
 | 1. Lexer | `src/EraScript/Lexing/EraToken.cs`, `EraLexer.cs` | `ReadOnlySpan<char>` tokenization, `SourceSpan`, `BuiltInConfigKinds` (domain metadata only — zero `.erc` lexer keywords!), `ERA001`–`ERA005` |
 | 2. AST | `src/EraScript/Ast/AstNodes.cs`, `EraFileKind.cs` | Immutable `sealed record` AST nodes (`DefaultsDecl` with `TargetKind`/`ResetInherited`, `ConfigEntry`, etc.) + three-file role model |
-| 3. Parser | `src/EraScript/Parsing/EraParser.cs`, `ErcXmakeDesugarer.cs`, `EraParser.Recovery.cs`, `ErkKojoParser.cs` (+ `Directives`, `Scanning`) | Pidgin combinators for `.ers`/`.erc`, standalone `.erc` Xmake desugaring (`defaults("kind")`/`no_auto_defaults()`), multi-error recovery, and Modern EraBasic `.erk` kojo frontend |
+| 3. Parser | `src/EraScript/Parsing/EraParser.cs`, `ErcXmakeDesugarer.cs`, `EraParser.Recovery.cs`, `ErkKojoParser.cs` (+ `Directives`, `Scanning`) | Pidgin combinators for `.ers`/`.erc`, pure Xmake-style `.erc` desugaring (legacy brace `.erc` abolished!), multi-error recovery, and Modern EraBasic `.erk` kojo frontend |
 | 4. Semantics | `src/EraScript/Semantics/EraType.cs`, `HostTypeCatalog.cs` (+ `ConfigSchema`), `EraTypeChecker.cs` (+ `Declarations`, `Statements`, `Expressions`, `Calls`, `Configs`), `ComptimeEvaluator.cs` | Gradual type inference, `.erc` schema export & validation (`ERA222`/`ERA228`/`ERA229`), flow narrowing, `Result<T, E>`, `#assert`/`#run`/`#complete`/`#through`, boundary enforcement (`ERA217`–`ERA219`) |
 | 5. Localization | `src/EraScript/Localization/ParaTranzExtractor.cs`, `LocalizationFormats.cs` | AST dialogue/config (`labels` + `${expr}` templates) extraction, round-trip ParaTranz JSON / PO / CSV / TSV / Godot CSV (`ERA302`–`ERA303`) |
 | 6. CodeGen & LuaInterop | `src/EraScript/CodeGen/LuaEmitter.cs` (+ `Declarations`, `Statements`, `Expressions`), `SourceMap.cs`, `src/EraScript/LuaInterop/LuaAnnotationLoader.cs` (+ `Inference`, `SyntaxUtils`) | 6-target Lua emission, O(1) `switch`/`match` dispatch tables, 200-local spill, Unicode SourceMap demangling, EmmyLua/LuaLS & `.luarc.json` interop |
@@ -64,8 +64,10 @@ Maintainer runbook for the standalone `EraScript` repository (`C:\RiderProject\E
    - TypeChecker positive + diagnostic test (`TypeCheckerTests.cs` / `GenericsAndInferenceTests.cs`),
    - Cross-VM execution test (`LuaCSharpBackend`, `NLuaBackend(Lua54)`, `MoonSharpBackend(Lua51/52)`)
      in `MultiBackendAndLuaTargetTests.cs` or `GenericsAndInferenceTests.cs`.
-4. **Update docs**: keep `README.md`, `README.en.md`, `docs/ERASCRIPT_SPEC.md`, and
-   `.agents/skills/erascript/` in sync.
+4. **Update docs & sync `skills/`**: keep `README.md`, `README.en.md`, `docs/*.md`,
+   top-level `skills/`, and `.agents/skills/` in sync (and regenerate grammars via
+   `dotnet run --project src/EraScript.Lsp/EraScript.Lsp.csproj -- --generate-grammars` whenever
+   keywords, directives, or built-in types change).
 5. **Verify**:
    ```powershell
    dotnet test C:\RiderProject\EraScript\tests\EraScript.Tests\EraScript.Tests.csproj --verbosity minimal

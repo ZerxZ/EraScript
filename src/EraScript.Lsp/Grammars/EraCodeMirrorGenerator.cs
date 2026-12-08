@@ -248,7 +248,7 @@ public static class EraCodeMirrorGenerator
             }
 
             """);
-        sb.AppendLine($"const BLOCK_KINDS = {JsSet(spec.ConfigBlockKinds)};");
+        sb.AppendLine($"const BLOCK_KINDS = {JsSet(spec.ConfigBlockKinds.Concat(["mod"]))};");
         sb.AppendLine($"const BOOL_LITERALS = {JsSet(spec.BoolLiterals)};");
         sb.AppendLine($"const NULL_LITERALS = {JsSet(spec.NullLiterals)};");
         sb.Append("""
@@ -305,7 +305,7 @@ public static class EraCodeMirrorGenerator
                 if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
                   const word = stream.current();
                   if (BLOCK_KINDS.has(word) || word.endsWith("_end")) return "definitionKeyword";
-                  if (word === "includes" || word === "include" || word === "defaults" || word === "const") return "keyword";
+                  if (word === "includes" || word === "defaults" || word === "no_auto_defaults" || word === "extends" || word === "inherit" || word === "const" || word === "enum") return "keyword";
                   if (BOOL_LITERALS.has(word)) return "bool";
                   if (NULL_LITERALS.has(word)) return "null";
                   if (/^(?:set|add|remove)_/.test(word) && stream.peek() === "(") return "standard(variableName)";

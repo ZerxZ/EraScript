@@ -7,7 +7,7 @@
 在仓库根目录执行：
 
 ```bash
-# 自动全链路演示（工作台构建 + 宿主联动 + 三大 Lua VM 后端验证）
+# 自动全链路演示（工作台构建 + 宿主联动 + 四大 Lua VM 后端 + Lua 双向混用 + 社区双 Mod 沙箱）
 dotnet run --project example/EraScript.Example.csproj
 
 # 交互模式（在终端手动选择 .erk 口上选项）
@@ -20,10 +20,10 @@ dotnet run --project example/EraScript.Example.csproj -- --interactive
 example/
 ├── EraScript.Example.csproj           # .NET 10 控制台宿主项目（含 EraScript.Generators 源生成器）
 ├── HostBindings.cs                    # Roslyn 零反射宿主绑定：[EraModule] / [EraGlobal] / [EraHostType]
-├── Program.cs                         # 三段式完整运行演示入口
+├── Program.cs                         # 五段式完整运行演示入口
 └── content/                           # 标准三文件分层 EraScript 项目源码
-    ├── build.ers                      # Jai 风格元编程构建脚本（EraWorkspace）
-    ├── data/                          # .erc 角色与静态数据层（按领域分文件 + _defaults.erc 自动继承）
+    ├── build.ers                      # Xmake + Jai 风格元编程构建脚本（EraWorkspace）
+    ├── data/                          # .erc 纯 Xmake 风格角色与静态数据层（按领域分文件 + _defaults.erc 自动继承）
     │   ├── game.erc                   # 游戏全局元信息与 #assert 编译期常量
     │   ├── talents.erc                # 素質定义表（bool / graded / enum 三形态）
     │   ├── flags.erc                  # 状态标志定义（自动同步 FlagBag）
@@ -34,12 +34,12 @@ example/
     │       ├── aria.erc               # chara("aria") 声明（自动继承 _defaults.erc）
     │       └── leo.erc                # chara("leo") 声明（自动继承 _defaults.erc）
     ├── scripts/                       # .ers 类型化通用逻辑层（StrictFileSeparation）
-    │   ├── models.ers                 # enum / interface / 泛型 record & class / switch #through
-    │   └── cafe_logic.ers             # ES import / #run / using / defer / switch #complete / 零 await 异步调用
-    ├── kojo/                          # .erk 现代文本优先口上层（零前缀符号 + 全大写英文关键字）
+    │   ├── models.ers                 # enum / interface / record / partial class (@AutoSummary / @AutoSnapshot) / switch #through
+    │   └── cafe_logic.ers             # ES import / #run / using / defer / switch #complete / 属性简写 / 零 await 异步调用
+    ├── kojo/                          # .erk 现代文本优先口上层（统一 @ 前缀 + 全大写英文口上指令）
     │   └── aria/
-    │       ├── opening.erk            # 早间开店口上（[TALK]、KOJO、IF/ELSE、CHOICE、DO 代码块、RETURN）
-    │       └── evening.erk            # 打烊闲聊口上（IF/ELSEIF/ELSE、CHOICE [LOCK/REASON]、DO、RETURN）
+    │       ├── opening.erk            # 早间开店口上（@TALK、@KOJO、@IF/@ELSE、@CHOICE、@DO 代码块、@RETURN）
+    │       └── evening.erk            # 打烊闲聊口上（@IF/@ELSEIF/@ELSE、@CHOICE [LOCK/REASON]、@DO、@RETURN）
     └── lua_interop/                   # Lua 与 .ers 完整双向混用子场景
         ├── .luarc.json                # 标准 LuaLS/EmmyLua 配置（workspace.library: ["lua"]）
         ├── lua/
@@ -68,16 +68,16 @@ example/
 ## 演示涵盖的核心特性
 
 1. **`build.ers` 元编程构建流水线（`EraWorkspace`）**
-   - 自动按 `.erc` → `.ers` → `.erk` 三层顺序与依赖拓扑编译，并开启严格文件分层校验（`set_strict_roles(ws, true)`）。
-   - 通过 `Workspace.on_message` 拦截 `FileParsed` 动态注入 `generated/build_manifest.ers` 并完成 `#assert` / `#run` 编译期折叠。
+   - 自动按 `.erc` → `.ers` → `.erk` 三层顺序与依赖拓扑编译，并开启严格文件分层校验（`add_rules(EraRule.StrictRoles)`）。
+   - 支持纯 `.ers` 自定义源代码生成器（`generators/auto_snapshot.ers` 为 `@AutoSnapshot` `partial class` 自动生成快照代码）与 `#assert` / `#run` 编译期折叠。
    - 一键输出 **Lua 5.4**（带内联 EmmyLua 注解）、`meta/starlight_cafe.meta.lua`、`.luarc.json`，以及 **ParaTranz JSON / GNU Gettext `.po` / Godot `.csv`** 多格式本地化文件到 `dist/`，并演示 `LocalizationCodec.ValidateTranslations` 占位符校验。
 2. **Roslyn 零反射 C# 双向绑定 + 实时演出**
    - `[EraModule]` 自动导出 `CafeApi.calc_drink_score` 与异步零 `await` 的 `CafeApi.brew_drink`。
    - `[EraGlobal]` 自动导出 `bgm` / `sfx` / `camera_zoom`。
    - `[EraHostType]` 自动导出 `GuestProfile`，在 `.ers` 中直接修改 `guest.coins` / `guest.visits` 实时写回 C# 实例。
-   - 实时加载并执行 `.erc` 角色/数据、`.ers` 逻辑与两份 `.erk` 口上（全大写关键字 `KOJO`/`IF`/`CHOICE`/`DO`/`RETURN`，统一编译为标准 `Talk` 钩子）。
-3. **三沙箱 Lua VM 后端一致执行（`EraEngine`）**
-   - 同一份独立 `.ers` 脚本同时在 **LuaCSharp（Lua 5.2）**、**NLua（Lua 5.4 `<const>`）** 与 **MoonSharp（Lua 5.1）** 零标准库沙箱下运行并校验一致结果。
+   - 实时加载并执行 `.erc` 角色/数据、`.ers` 逻辑与两份 `.erk` 口上（`@KOJO`/`@IF`/`@CHOICE`/`@DO`/`@RETURN` 统一编译为标准 `Talk` 钩子）。
+3. **四大沙箱 Lua VM 后端一致执行（`EraEngine`）**
+   - 同一份独立 `.ers` 脚本同时在 **LuaCSharp（Lua 5.2）**、**NuLua（Lua 5.4 & Luau）**、**NLua（Lua 5.4 `<const>`）** 与 **MoonSharp（Lua 5.1）** 零标准库沙箱下运行并校验一致结果。
 4. **Lua 与 `.ers` 完整双向混用（`lua_interop/`）**
    - `.luarc.json` 自动发现并推导有注解（`legacy_pricing.lua`）与零注解（`plain_utils.lua`）的原生 Lua 库；
    - `.ers` 直接 `import { ... } from "../lua/*.lua"` 获得完整静态类型检查与运行期原生执行；

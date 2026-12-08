@@ -62,20 +62,27 @@ Detailed reference for applying Xmake's declarative DSL patterns in `build.ers` 
 
 ## 5. Xmake-Style `.erc` Parse-Time Desugaring Table
 
-Xmake-style `.erc` desugars directly in `EraParser` into the exact same AST nodes as brace-style
-`.erc` (`IncludeDecl`, `DefaultsDecl`, `ConfigDecl`), so both styles coexist in the same project
-(even the same file) with zero runtime overhead and 100% shared diagnostics (`ERA207`, `ERA217`,
-`ERA222`), `LuaEmitter`, `ParaTranzExtractor`, and `ErcVisualCodec`:
+`.erc` exclusively uses Xmake-style function-call syntax (legacy brace-block `.erc` syntax has been
+abolished) and desugars directly in `ErcXmakeDesugarer` into `IncludeDecl`, `DefaultsDecl`, and
+`ConfigDecl` AST nodes with zero lexer keywords and zero runtime overhead, sharing 100% of
+diagnostics (`ERA207`, `ERA217`, `ERA222`, `ERA228`, `ERA229`), `LuaEmitter`, `ParaTranzExtractor`,
+`EraFormatter`, and `ErcVisualCodec`:
 
 | Xmake-Style `.erc` Directive | Desugared AST |
 | :--- | :--- |
 | `includes("a.erc", "b.erc")` | `IncludeDecl("a.erc")`, `IncludeDecl("b.erc")` |
-| Top-level `set_<k>(...)` / `add_<k>(...)` / `remove_<k>(...)` | Grouped into `DefaultsDecl` |
-| `<kind>("key")` … (until next block / `<kind>_end()` / EOF) | `ConfigDecl(kind, key, entries)` |
-| `set_<k>(v)` (1 arg) | `ConfigEntry(k, v)` |
+| `no_auto_defaults()` | `DefaultsDecl([], ResetInherited: true)` |
+| `defaults()` / `defaults("chara")` … (`defaults_end()`) | `DefaultsDecl(entries, TargetKind: "chara")` |
+| Top-level `set_<k>(...)` / `add_<k>(...)` / `remove_<k>(...)` | Grouped into root `DefaultsDecl` |
+| `<kind>("key")` … (until next block / `<kind>_end()` / EOF) | `ConfigDecl(kind, key, entries)` (6 core kinds + `mod` in `mod.erc` + host custom kinds) |
+| `extends("base_key")` / `inherit("base_key")` | `ConfigEntry("extends", "base_key")` |
+| `set_<k>(v)` (1 arg) | `ConfigEntry(k, v)` (auto-wrapped into 1-element array for array fields like `talents`/`values`/`tags`) |
 | `set_<k>(v1, v2, ...)` (2+ args) | `ConfigEntry(k, ArrayLiteralExpr([v1, v2, ...]))` |
 | `set_range(min, max)` | `ConfigEntry("min", min)`, `ConfigEntry("max", max)` |
-| `set_talent(key, value)` | Merged into `ConfigEntry("add_talents", ObjectLiteralExpr { [key]: value })` |
+| `set_talent(key, value?)` | Merged into `ConfigEntry("add_talents", ObjectLiteralExpr { [key]: value ?? true })` |
+| `set_relation(chara, affinity)` | `ConfigEntry("add_relations", ObjectLiteralExpr { [chara]: affinity })` |
+| `set_skill(skill, level)` | `ConfigEntry("add_skills", ObjectLiteralExpr { [skill]: level })` |
+| `set_schedule_slot(slot, loc)` | `ConfigEntry("add_schedule", ObjectLiteralExpr { [slot]: loc })` |
 | `add_<k>(a, b, ...)` | `ConfigEntry("add_" + k, ArrayLiteralExpr([a, b, ...]))` (or single map/array arg as-is) |
 | `remove_<k>(a, b, ...)` | `ConfigEntry("remove_" + k, ArrayLiteralExpr([a, b, ...]))` |
-| `<kind>_end()` | Optional explicit scope terminator |
+| `<kind>_end()` / `defaults_end()` / `mod_end()` | Optional explicit scope terminator |

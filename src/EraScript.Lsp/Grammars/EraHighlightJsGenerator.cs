@@ -116,10 +116,11 @@ public static class EraHighlightJsGenerator
 
     private static string BuildEraConfigHljs(EraGrammarSpec spec)
     {
-        var blockEndKeywords = spec.ConfigBlockKinds.Select(k => k + "_end");
-        var allKeywords = spec.ConfigBlockKinds
+        var blockKindsWithMod = spec.ConfigBlockKinds.Concat(["mod"]).ToArray();
+        var blockEndKeywords = blockKindsWithMod.Concat(["defaults"]).Select(k => k + "_end");
+        var allKeywords = blockKindsWithMod
             .Concat(blockEndKeywords)
-            .Concat(["includes", "include", "defaults", "const"])
+            .Concat(["includes", "defaults", "no_auto_defaults", "extends", "inherit", "const", "enum"])
             .Distinct(StringComparer.Ordinal)
             .OrderBy(s => s, StringComparer.Ordinal);
         var allLiterals = spec.BoolLiterals.Concat(spec.NullLiterals).Distinct(StringComparer.Ordinal).OrderBy(s => s, StringComparer.Ordinal);

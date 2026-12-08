@@ -103,18 +103,15 @@ public sealed class ErrorRecoveryAndBootstrapTests
     {
         var compiler = new EraCompiler();
         const string source = """
-            chara broken_one {
-                name: ==
-            }
+            chara("broken_one")
+                set_name(==)
 
-            chara aria {
-                name: "艾莉娅",
-                favor: 50
-            }
+            chara("aria")
+                set_name("艾莉娅")
+                set_favor(50)
 
-            item broken_two {
-                price: *
-            }
+            item("broken_two")
+                set_price(*)
             """;
 
         var result = compiler.Compile(source, "data/chara/mixed.erc");

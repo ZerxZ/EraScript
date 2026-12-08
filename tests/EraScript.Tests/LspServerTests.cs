@@ -639,4 +639,57 @@ public sealed class LspServerTests
             Assert.Contains($"\"{constGroup}\"", ersHljs);
         }
     }
+
+    [Fact]
+    public void XmakeErc_ModManifest_Extends_Defaults_And_DocumentSymbols_WorkInLsp()
+    {
+        string repoRoot = FindRepoRoot();
+        string exampleRoot = Path.Combine(repoRoot, "example");
+        var ws = new EraLspWorkspace();
+        ws.SetWorkspaceRoots([exampleRoot]);
+        var features = new EraLspFeatures(ws);
+
+        // 1. mod.erc 自动注册 mod 配置块，LSP 0 错误，大纲包含 mod("festival_event")，且补全 Mod 清单动词
+        string modErcPath = Path.Combine(exampleRoot, "mods", "festival_event", "mod.erc");
+        string modErcUri = EraLspWorkspace.FilePathToUri(modErcPath);
+        string modProbe = File.ReadAllText(modErcPath) + "\n    ";
+        ws.OpenDocument(modErcUri, modProbe);
+        var modDoc = ws.AnalyzeDocument(modErcUri)!;
+        Assert.DoesNotContain(features.GetDiagnostics(modDoc), d => d.Severity == LspDiagnosticSeverity.Error);
+
+        var modSymbols = features.GetDocumentSymbols(modDoc);
+        Assert.Contains(modSymbols, s => s.Name == "mod(\"festival_event\")");
+
+        var modComp = features.GetCompletions(modDoc, new LspPosition(modDoc.Lines.Length - 1, 4));
+        Assert.Contains(modComp.Items, i => i.Label == "set_allow_override_base");
+        Assert.Contains(modComp.Items, i => i.Label == "add_dependencies");
+
+        // 2. Xmake .erc 中的 defaults("chara") / extends(|) / set_relation(|) / set_schedule_slot(|) 智能补全
+        string probePath = Path.Combine(exampleRoot, "content", "data", "chara", "probe_xmake.erc");
+        string probeUri = EraLspWorkspace.FilePathToUri(probePath);
+        const string probeErc = """
+            defaults("chara")
+                
+            chara("mika")
+                extends(
+                set_relation(
+                set_schedule_slot(morning, 
+            """;
+        ws.OpenDocument(probeUri, probeErc);
+        var probeDoc = ws.AnalyzeDocument(probeUri)!;
+
+        var defaultsCharaComp = features.GetCompletions(probeDoc, new LspPosition(1, 4));
+        Assert.Contains(defaultsCharaComp.Items, i => i.Label == "set_stamina");
+        Assert.Contains(defaultsCharaComp.Items, i => i.Label == "set_favor");
+
+        var extendsComp = features.GetCompletions(probeDoc, new LspPosition(3, 12));
+        Assert.Contains(extendsComp.Items, i => i.Label == "aria");
+        Assert.Contains(extendsComp.Items, i => i.Label == "leo");
+
+        var relComp = features.GetCompletions(probeDoc, new LspPosition(4, 17));
+        Assert.Contains(relComp.Items, i => i.Label == "aria");
+
+        var slotLocComp = features.GetCompletions(probeDoc, new LspPosition(5, 31));
+        Assert.Contains(slotLocComp.Items, i => i.Label == "counter");
+    }
 }

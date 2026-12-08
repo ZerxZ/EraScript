@@ -35,13 +35,14 @@ public sealed partial class AudioModule
 ```
 
 编译器会自动生成：
-- `audioModule.InstallToLua(luaState)` — 零反射拆参、支持默认参数与 `CancellationToken`、异步方法自动包装为 `async LuaFunction`；
+- `audioModule.InstallToLua(luaState)` 与跨后端 `audioModule.InstallToBackend(backend)` — 零反射拆参、支持默认参数与 `CancellationToken`、异步方法自动包装为异步宿主函数；
 - `AudioModule.RegisterToCatalog(catalog)` — 自动把方法签名同步进编译器 `HostTypeCatalog`，单点真源。
 
-### 1.2 `[EraGlobal]`、`[EraHostType]`、`[EraName]` 与 `[EraIgnore]`
+### 1.2 `[EraGlobal]`、`[EraHostType]`、`[EraSerializable]`、`[EraName]` 与 `[EraIgnore]`
 
-- `[EraGlobal]`：将类上全部 `public` 方法直接导出为顶层全局函数（自动转 `snake_case`）；
-- `[EraHostType]`：自动扫描全部脚本兼容的 `public` 属性与 `public` 方法并转为 `snake_case`，生成 `RegisterToCatalog(catalog)` 与 `ToLuaTable()`；
+- `[EraGlobal]`：将类上全部 `public` 方法直接导出为顶层全局函数（自动转 `snake_case`，同时生成 `InstallToLua` 与 `InstallToBackend`）；
+- `[EraHostType]`：自动扫描全部脚本兼容的 `public` 属性与 `public` 方法并转为 `snake_case`，生成 `RegisterToCatalog(catalog)`、`ToLuaTable()` 与跨后端 `ToBackendTable(backend)`（含属性双向实时写回代理）；
+- `[EraSerializable]`：由 `EraSerializerGenerator` 为 `partial class` / `partial record` 生成零反射、NativeAOT 友好的双向 `IEraFormatter<T>` 并通过 `[ModuleInitializer]` 自动注册，支持存档数据跨 4 大 VM 后端无损往返；
 - `[EraName("custom")]` / `[EraIgnore]`：仅在个别成员需要自定义名称或排除导出时使用。
 
 ---
@@ -64,7 +65,7 @@ ws.Define("MASTER_LP", 8000L);
 ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.ParaTranzJson);
 ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.GettextPo);
 ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.GodotCsv);
-ws.AddDataDirectory("data");          // *.erc（角色与静态数据，最先编译，自动同步 trait/chara 白名单）
+ws.AddDataDirectory("data");          // *.erc（Xmake 风格角色与静态数据，最先编译，自动同步 talent/chara/flag 白名单）
 ws.AddScriptDirectory("scripts");     // *.ers（通用库与逻辑）
 ws.AddKojoDirectory("kojo");          // *.erk（口上与演出钩子）
 // 也可以直接 ws.AddBuildDirectory("content") 一次自动发现 .erc / .ers / .erk 并按分层顺序编译！
@@ -81,23 +82,26 @@ ws.OnMessage(msg =>
 var report = await ws.BuildAsync();
 ```
 
-### 2.2 用 `build.ers` 编写元编程构建脚本
+### 2.2 用 Xmake 风格 `build.ers` 编写声明式构建与元编程脚本
+
+推荐使用无状态泄漏的 Xmake 风格声明式 `build.ers`（同时兼容底层 `Workspace.*` 编程式 API）：
 
 ```ers
-const ws = Workspace.create("mod_pack")
-Workspace.set_target(ws, "lua54")
-Workspace.set_strict_roles(ws, true)
-Workspace.define(ws, "MASTER_LP", 8000)
-Workspace.set_output(ws, "dist", true)
-Workspace.export_localization(ws, "json")
-Workspace.export_localization(ws, "po")
-Workspace.export_localization(ws, "csv")
-Workspace.export_localization(ws, "tsv")
-Workspace.add_config_dir(ws, "config")
-Workspace.add_script_dir(ws, "scripts")
-Workspace.add_kojo_dir(ws, "kojo")
+set_project("starlight_cafe")
+set_version("0.2.0")
+set_target_lua(LuaTarget.Lua54)
+set_outdir("dist", true)
 
-const report = Workspace.build(ws)
+add_rules(EraRule.StrictRoles, EraRule.EmitAnnotations, EraRule.EmitMeta)
+add_defines({ MASTER_LP: 8000 })
+
+includes("generators/auto_snapshot.ers")
+
+target("core")
+    add_files("data/**/*.erc", "scripts/**/*.ers", "kojo/**/*.erk")
+    add_generators(EraGenerator.AutoSummary, EraGenerator.ErcCatalog, "auto_snapshot")
+    add_i18n(I18n.Json, I18n.Po, I18n.Csv, I18n.Tsv, I18n.GodotCsv)
+target_end()
 ```
 
 ---

@@ -66,18 +66,21 @@ rt.Compiler.Catalog.RegisterGlobal("profile", rt.Compiler.Catalog.NamedTypes["Pl
 
 ---
 
-## 2. 脚本编写与回调（`.ers` ↔ C#）
+## 2. Xmake 风格 `.erc` 配置与 `.ers` 脚本回调（`.erc` / `.ers` ↔ C#）
 
-脚本中可以直接调用上述 C# 模块、宿主对象、定义 `record`、`chara` 数据、导出 `function` 给 C# 主动调用，或挂上 `@Talk` / `@Duel` 特性钩子：
+静态角色/数据通过 Xmake 风格 `.erc` 声明（`chara("dmg")` + `set_*`），运行期逻辑与钩子在 `.ers`（或口上 `.erk`）中调用上述 C# 模块、宿主对象、定义 `record` 并导出 `function` 给 C# 主动调用：
+
+```erc
+// data/chara/dmg.erc
+chara("dmg")
+    set_id(101)
+    set_name("黑魔导女孩")
+    set_favor(120)
+```
 
 ```ers
+// scripts/quest.ers
 record BattleSummary(total_dp: int, rank: string, choice: string)
-
-chara "dmg" {
-    id: 101,
-    name: "黑魔导女孩",
-    favor: 120
-}
 
 @Talk(priority: 200)
 function on_morning_talk(dmg: Chara): bool {
@@ -97,7 +100,7 @@ export function run_quest(bonus: int = 50): BattleSummary {
 
 ---
 
-## 3. C# 主动调用 `.ers` 函数、触发钩子与读取返回值
+## 3. C# 主动加载 `.erc`、调用 `.ers` 函数、触发钩子与读取返回值
 
 ```csharp
 // 1) 拦截角色台词演出（可异步等待前端文字演出播完再继续跑下一句！）
@@ -108,7 +111,9 @@ rt.UseSayHandler(async (req, ct) =>
     dialogueLog.Add($"{req.Expression}:{req.Text}");
 });
 
-// 2) 注入角色对象并执行 .ers 文件（获取模块导出的表）
+// 2) 执行 .erc 配置块、注入角色对象并执行 .ers 文件（获取模块导出的表）
+await rt.ExecuteAsync(ercSource, "data/chara/dmg.erc");
+
 var dmgTable = new LuaTable { ["name"] = "黑魔导女孩", ["favor"] = 120 };
 rt.SetCharacter("dmg", dmgTable);
 
@@ -126,16 +131,16 @@ string choice = summary["choice"].Read<string>();    // "accept"
 // 4) C# 按优先级触发 .ers 中注册的 @Talk 钩子
 int fired = await rt.Hooks.InvokeAsync(rt.State, "Talk", [dmgTable], stopOnHandled: true);
 
-// 5) C# 读取 .ers 声明的 chara 配置块
+// 5) C# 读取 .erc 声明的 chara 配置块
 var dmgCfg = rt.Configs.Find("chara", "dmg");
 string charaName = dmgCfg!.Data["name"].Read<string>(); // "黑魔导女孩"
 ```
 
 ---
 
-## 4. 跨 Lua 后端通用交互（`EraEngine`）
+## 4. 跨 Lua 后端通用交互（`EraEngine` + 四大 VM 后端）
 
-如果你希望宿主代码完全不绑定到 `LuaCSharp`，可以在 **`LuaCSharpBackend`**、**`NLuaBackend`（原生 C Lua 5.4）** 或 **`MoonSharpBackend`** 上使用同一套 `EraEngine` API：
+如果你希望宿主代码完全不绑定到 `LuaCSharp`，可以在 **`LuaCSharpBackend`**、**`NuLuaBackend`（原生 Lua 5.4 & Luau 异步）**、**`NLuaBackend`（原生 C Lua 5.4）** 或 **`MoonSharpBackend`** 上使用同一套 `EraEngine` API（Roslyn 源生成器同样提供跨后端 `InstallToBackend(engine.Backend)` 与 `ToBackendTable(engine.Backend)`）：
 
 ```csharp
 using EraScript.CodeGen;

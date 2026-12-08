@@ -16,12 +16,6 @@ namespace EraScript.Parsing;
 /// </summary>
 public static partial class EraParser
 {
-    [ThreadStatic]
-    private static IReadOnlySet<string>? _activeCustomConfigKinds;
-
-    private static bool IsActiveConfigKind(string name) =>
-        BuiltInConfigKinds.Contains(name) || (_activeCustomConfigKinds?.Contains(name) ?? false);
-
     private static Parser<EraToken, EraToken> Tok(EraTokenKind kind) =>
         Token(t => t.Kind == kind).Labelled(kind.ToString());
 
@@ -929,64 +923,6 @@ public static partial class EraParser
             Tok(EraTokenKind.StringLiteral),
             OptionalSemi);
 
-        var includeDecl = Try(Map(
-            (kw, path, _) => (EraDecl)new IncludeDecl(path.Text, kw.Span.Merge(path.Span)),
-            Tok(EraTokenKind.Identifier).Where(t => t.Text == "include"),
-            Tok(EraTokenKind.StringLiteral),
-            OptionalSemi));
-
-        // 配置条目（允许省略逗号，换行或逗号皆可分隔；所有配置键统一使用英文规范）
-        var configEntry = Map(
-            (k, _, v, _) => new ConfigEntry(k.Text, v, k.Span.Merge(v.Span)),
-            OneOf(IdentOrKeywordAsName, Tok(EraTokenKind.StringLiteral)),
-            Tok(EraTokenKind.Colon),
-            lazyExpr,
-            Tok(EraTokenKind.Comma).Optional());
-
-        var configMethod = Try(Map(
-            (name, _, ps, _, ret, body, _) => new FunctionDecl([], false, name.Text, ps.ToArray(), ret.GetValueOrDefault(), body, name.Span.Merge(body.Span)),
-            IdentOrKeywordAsName,
-            Tok(EraTokenKind.LParen),
-            paramParser.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
-            Tok(EraTokenKind.RParen),
-            Tok(EraTokenKind.Colon).Then(TypeRefParser).Optional(),
-            lazyBlock,
-            Tok(EraTokenKind.Comma).Optional()));
-
-        var defaultsDecl = Try(Map(
-            (kw, kindOpt, _, entries, close) => (EraDecl)new DefaultsDecl(
-                entries.ToArray(),
-                kw.Span.Merge(close.Span),
-                TargetKind: kindOpt.HasValue ? kindOpt.Value.Text : null),
-            Tok(EraTokenKind.Identifier).Where(t => t.Text == "defaults"),
-            OneOf(IdentOrKeywordAsName, Tok(EraTokenKind.StringLiteral)).Optional(),
-            Tok(EraTokenKind.LBrace),
-            configEntry.Many(),
-            Tok(EraTokenKind.RBrace)));
-
-        var configKind = Tok(EraTokenKind.Identifier).Where(t => IsActiveConfigKind(t.Text));
-
-        var configItem = OneOf(
-            configMethod.Select(m => (Entry: (ConfigEntry?)null, Method: (FunctionDecl?)m)),
-            configEntry.Select(e => (Entry: (ConfigEntry?)e, Method: (FunctionDecl?)null)));
-
-        var configDecl = Try(Map(
-            (kind, keyOpt, _, items, close) =>
-            {
-                var list = items.ToArray();
-                return (EraDecl)new ConfigDecl(
-                    kind.Text,
-                    keyOpt.HasValue ? keyOpt.Value.Text : null,
-                    list.Where(x => x.Entry is not null).Select(x => x.Entry!).ToArray(),
-                    list.Where(x => x.Method is not null).Select(x => x.Method!).ToArray(),
-                    kind.Span.Merge(close.Span));
-            },
-            configKind,
-            OneOf(IdentOrKeywordAsName, Tok(EraTokenKind.StringLiteral)).Optional(),
-            Tok(EraTokenKind.LBrace),
-            configItem.Many(),
-            Tok(EraTokenKind.RBrace)));
-
         // function / local function（同时支持花括号 { ... } 与 Lua 风格 ... end！）
         var funcHeader = Map(
             (_, _, name, tps) => (name, tps: tps.GetValueOrDefault()),
@@ -1185,9 +1121,6 @@ public static partial class EraParser
 
         var topLevelDecl = OneOf(
             importDecl,
-            includeDecl,
-            defaultsDecl,
-            configDecl,
             attributedDecl,
             exportVarDecl,
             lazyStmt.Select(s => (EraDecl)new TopLevelStmtDecl(s, s.Span)));
@@ -1247,51 +1180,40 @@ public static partial class EraParser
         IReadOnlySet<string>? customConfigKinds = null,
         IReadOnlyDictionary<string, string>? customConfigKindAliases = null)
     {
-        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine, customConfigKinds, customConfigKindAliases);
+        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine, customConfigKindAliases);
         if (lexDiags.Count > 0)
         {
             return (null, lexDiags);
         }
 
-        var prevCustom = _activeCustomConfigKinds;
-        _activeCustomConfigKinds = customConfigKinds;
-        try
+        // 快速路径：无语法错误时零额外开销直接返回
+        var result = FileDeclsParser.Parse(tokens);
+        if (result.Success)
         {
-            // 快速路径：无语法错误时零额外开销直接返回
-            var result = FileDeclsParser.Parse(tokens);
-            if (result.Success)
+            IReadOnlyList<EraDecl> finalDecls = result.Value;
+            if (fileKind == EraFileKind.Config)
             {
-                IReadOnlyList<EraDecl> finalDecls = result.Value;
-                if (fileKind == EraFileKind.Config)
+                var desugarDiags = new List<EraDiagnostic>();
+                finalDecls = ErcXmakeDesugarer.Desugar(finalDecls, customConfigKinds, desugarDiags);
+                if (desugarDiags.Count > 0)
                 {
-                    var desugarDiags = new List<EraDiagnostic>();
-                    finalDecls = ErcXmakeDesugarer.Desugar(finalDecls, customConfigKinds, desugarDiags);
-                    if (desugarDiags.Count > 0)
-                    {
-                        return (new EraScriptFile(filePath, finalDecls, fileKind), desugarDiags);
-                    }
+                    return (new EraScriptFile(filePath, finalDecls, fileKind), desugarDiags);
                 }
-
-                return (new EraScriptFile(filePath, finalDecls, fileKind), []);
             }
 
-            // 多错误恢复路径：在顶层声明与函数语句块边界同步恢复，一次性收集全部语法错误并保留有效部分 AST
-            var tokenArray = tokens as EraToken[] ?? tokens.ToArray();
-            var (recoveredDecls, parseDiags) = ParseDeclsWithRecovery(tokenArray, filePath, startLine, result.Error!);
-            IReadOnlyList<EraDecl> finalRecovered = recoveredDecls;
-            if (fileKind == EraFileKind.Config && recoveredDecls.Count > 0)
-            {
-                finalRecovered = ErcXmakeDesugarer.Desugar(recoveredDecls, customConfigKinds, parseDiags);
-            }
-
-            var partialAst = finalRecovered.Count > 0 ? new EraScriptFile(filePath, finalRecovered, fileKind) : null;
-            return (partialAst, parseDiags);
+            return (new EraScriptFile(filePath, finalDecls, fileKind), []);
         }
-        finally
+
+        // 多错误恢复路径：在顶层声明与函数语句块边界同步恢复，一次性收集全部语法错误并保留有效部分 AST
+        var tokenArray = tokens as EraToken[] ?? tokens.ToArray();
+        var (recoveredDecls, parseDiags) = ParseDeclsWithRecovery(tokenArray, filePath, startLine, result.Error!);
+        IReadOnlyList<EraDecl> finalRecovered = recoveredDecls;
+        if (fileKind == EraFileKind.Config && recoveredDecls.Count > 0)
         {
-            _activeCustomConfigKinds = prevCustom;
+            finalRecovered = ErcXmakeDesugarer.Desugar(recoveredDecls, customConfigKinds, parseDiags);
         }
-    }
 
-    private static readonly HashSet<string> BuiltInConfigKinds = new(EraLexer.BuiltInConfigKinds, StringComparer.Ordinal);
+        var partialAst = finalRecovered.Count > 0 ? new EraScriptFile(filePath, finalRecovered, fileKind) : null;
+        return (partialAst, parseDiags);
+    }
 }

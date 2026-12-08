@@ -249,19 +249,16 @@ public sealed class LanguageEvolutionTests
     public async Task ErcSchema_ExportsTypedSymbolsAndHydratesRuntimeGlobals()
     {
         const string erc = """
-            game {
-                title: "Starlight Chronicles",
-                version: 2,
-            }
+            game()
+                set_title("Starlight Chronicles")
+                set_version(2)
 
-            item "potion" {
-                name: "生命药水",
-                price: 150,
-            }
+            item("potion")
+                set_name("生命药水")
+                set_price(150)
 
-            flag "chapter" {
-                default: 1,
-            }
+            flag("chapter")
+                set_default(1)
             """;
 
         const string ers = """
@@ -440,8 +437,11 @@ public sealed class LanguageEvolutionTests
         });
 
         ws.AddBuildString("config/items.erc", """
-            item "coffee" { name: "拿铁", price: 30 }
-            flag "opened" { default: true }
+            item("coffee")
+                set_name("拿铁")
+                set_price(30)
+            flag("opened")
+                set_default(true)
             """);
         ws.AddBuildString("scripts/calc.ers", """
             export function price_with_tax(): int {

@@ -28,9 +28,9 @@ flowchart LR
 - **已交付能力**：
   - 两段式 `ReadOnlySpan<char>` `EraLexer` + `Pidgin` `EraParser` + 不可变 `sealed record` AST；
   - 融合语法：现代 C# 12–14（`@Attribute` 装饰器、主构造 `class`、`record` + `with`、`interface`、`enum`、空安全 `?.`/`??`/`??=` 与流窄化、切片 `[^1]`/`[a..b]`）、Jai（`defer`、`using`、增强 `for`、`#assert`/`#run`、`#complete`/`#through`）、JS/TS & YueScript（`|>`、链式比较、零分配 `in`、列表推导、解构/展开）；
-  - **渐进式全自动类型推导 + 一等公民擦除泛型**：类型标注完全非强制、无标注多态函数调用点特化、对象字面量动态扩展形状与 `ERA214` 提示、泛型函数/记录/类/方法/接口/约束（`ERA215`/`ERA216`）、内建 `Map<K, V>`、`InferredTypeHint` 元数据；
+  - **渐进式全自动类型推导 + 零类型体操护栏（`ERA223`）**：类型标注完全非强制、无标注多态函数调用点特化、对象字面量（含属性简写）动态扩展形状与 `ERA214` 提示、内建 `Map<K, V>` 与 `Result<T, E>`、`InferredTypeHint` 元数据，并由 `ERA223` 拦截自定义泛型 `<T>` 与底层元表操作以保障可读性；
   - **6 大 `LuaTarget`**：`Lua51`、`LuaJIT`、`Lua52`、`Lua53`、`Lua54`（`<const>`）、`Luau`（原生 `continue`/复合赋值/内联三元）；
-  - **3 大零 Lua 标准库沙箱后端**：`EraScript.Runtime`（`LuaCSharp`，支持脚本零 `await` 异步挂起）、`EraScript.Runtime.NLua`（C Lua 5.4）、`EraScript.Runtime.MoonSharp`（`CoreModules.None`），共享 `IEraLuaBackend` + `EraEngine`；
+  - **4 大零 Lua 标准库沙箱后端**：`EraScript.Runtime`（`LuaCSharp`，支持脚本零 `await` 异步挂起）、`EraScript.Runtime.NuLua`（原生 Lua 5.4 & Luau 异步挂起）、`EraScript.Runtime.NLua`（C Lua 5.4）、`EraScript.Runtime.MoonSharp`（`CoreModules.None`），共享 `IEraLuaBackend` + `EraEngine`；
   - **Roslyn 零反射增量源生成器**（`EraScript.Generators`）：类级 `[EraModule]`/`[EraGlobal]`/`[EraHostType]` 自动转 `snake_case` 与剥离 `Async`；
   - **`EraWorkspace` + `build.ers`** 元编程工作台与 **5 种多格式本地化编解码**（ParaTranz JSON / GNU Gettext `.po` / `.csv` / `.tsv` / Godot `.csv`）及占位符/标签校验（`ERA302`/`ERA303`）；
   - **三文件独立分层架构（`.erc` / `.erk` / `.ers`）**：`data/chara/*.erc` 角色分文件与静态配置（`ERA217`）、`kojo/<chara>/*.erk` 角色口上与路径自动绑定（`ERA218` + `kojo.<chara>` ParaTranz 上下文）、`.ers` 通用脚本与可选严格分离（`ERA219`）；
@@ -46,9 +46,9 @@ flowchart LR
 #### 已交付能力 ✅
 1. **完整跨文件 `import` / `export` 模块图与类型链接**：
    - `EraWorkspace` 与 `EraCompiler` 构建模块依赖 DAG（拓扑排序编译）；
-   - 通过 `EraModuleExports` 跨文件传递导出符号表（函数、泛型 `record`/`class`/`interface`、`enum` 与常量类型）；
+   - 通过 `EraModuleExports` 跨文件传递导出符号表（函数、`record`/`partial class`/`interface`、`enum` 与常量类型）；
    - 循环依赖静态检测（`ERA220`）与未解析导出项检测（`ERA221`）；
-   - `.erc` 配置模板 `include "..."` 与多级 `defaults { ... }` 静态合并，`data/chara/` 角色目录规范落地。
+   - `.erc` 纯 Xmake 风格声明式配置（彻底废除旧式关键字+花括号配置块）、`includes("...")` 与多级 `_defaults.erc` / `defaults("kind")` / `no_auto_defaults()` / `extends(...)` 静态合并，`data/chara/` 角色目录规范落地。
 2. **沙箱执行配额与防逃逸加固**：
    - 为 `EraRuntime` / `EraEngine` 引入 `EraSandboxLimits`（`MaxSteps` 步数预算与 `ExecutionTimeout` 执行超时）及 `EraSandboxLimitException`，在 3 大 VM 后端上安全中止死循环并还原 `.ers` 文件名与行号；
    - 封堵 `NLuaBackend` 与 `LuaCSharp` 字符串元表逃逸。
@@ -150,9 +150,9 @@ flowchart LR
 
 | 文档路径 | 面向读者 | 覆盖主题 | 当前状态 | 目标版本 |
 | :--- | :--- | :--- | :--- | :--- |
-| [docs/ERASCRIPT_SPEC.md](ERASCRIPT_SPEC.md) | 全部开发者 | `.ers`/`.erc`/`.erk` 完整语法、类型推导/泛型、Jai 特性、诊断码（`ERA001`–`ERA401`）与编译规范 | ✅ 已就绪（持续同步） | v0.1 → v1.0 |
-| [docs/CSHARP_INTEROP.md](CSHARP_INTEROP.md) | .NET 宿主开发者 | C# ↔ `.ers` 双向调用、异步零 `await` 挂起、对象写回代理、事件钩子与错误处理 | ✅ 已就绪（持续同步） | v0.1 → v1.0 |
-| [docs/BACKENDS_AND_TARGETS.md](BACKENDS_AND_TARGETS.md) | 宿主/架构师 | 6 大 `LuaTarget` 差异、3 大零标准库 VM 后端对比、`EraSandboxLimits` 与自定义 `IEraLuaBackend` | ✅ 已就绪（持续同步） | v0.1 → v1.0 |
+| [docs/ERASCRIPT_SPEC.md](ERASCRIPT_SPEC.md) | 全部开发者 | `.ers`/`.erc`（纯 Xmake DSL）/`.erk` 完整语法、渐进推导与 `ERA223` 规范、Jai 特性、诊断码（`ERA001`–`ERA401`）与编译规范 | ✅ 已就绪（持续同步） | v0.1 → v1.0 |
+| [docs/CSHARP_INTEROP.md](CSHARP_INTEROP.md) | .NET 宿主开发者 | C# ↔ `.ers`/`.erc` 双向调用、异步零 `await` 挂起、对象写回代理、事件钩子与错误处理 | ✅ 已就绪（持续同步） | v0.1 → v1.0 |
+| [docs/BACKENDS_AND_TARGETS.md](BACKENDS_AND_TARGETS.md) | 宿主/架构师 | 6 大 `LuaTarget` 差异、4 大零标准库 VM 后端（含 `NuLua`）对比、`EraSandboxLimits` 与自定义 `IEraLuaBackend` | ✅ 已就绪（持续同步） | v0.1 → v1.0 |
 | [docs/GENERATORS_AND_LOCALIZATION.md](GENERATORS_AND_LOCALIZATION.md) | 宿主/翻译团队 | Roslyn 源生成器、`EraWorkspace`/`build.ers`、EmmyLua/LuaLS `.luarc.json` 双向互操作与 5 格式 i18n | ✅ 已就绪（持续同步） | v0.1 → v1.0 |
 | [docs/STUDIO_AND_VISUAL_EDITOR.md](STUDIO_AND_VISUAL_EDITOR.md) | 剧作者/工具开发者 | `EraScript.Studio`（React + HeroUI v3）架构、双向 Visual IR、REST API 契约与 S1→S4 路线 | ✅ 已新建 | v0.2 → v1.0 |
 | [docs/ROADMAP.md](ROADMAP.md) | 维护者/社区 | v0.1 → v1.0 版本演进、Studio 路线、文档规划、NuGet 矩阵与下游联动 | ✅ 已更新 | 全周期 |
@@ -169,20 +169,20 @@ flowchart LR
 
 | `EraScript` 版本 | 解锁的关键能力 | 对接下游宿主里程碑 |
 | :--- | :--- | :--- |
-| **`v0.1` ✅** | 核心编译器、泛型推导、`LuaCSharp` 零 `await` 沙箱、Roslyn 源生成器、`EraWorkspace`、多格式本地化 | 跨库冒烟、基础 `.ers`/`.erc`/`.erk` 剧本与配置接入 |
-| **`v0.2` ✅** | 跨文件 `import`/`export` 模块图、`include` 模板、`EraSandboxLimits`、跨后端源生成、**Studio S1 MVP**、多错误恢复与 `__era_*` 单源对齐 | 完整角色养成循环、可视化口上/角色初版创作流与安全 Mod 执行 |
-| **`v0.3` 🎯** | `EraCoroutineScheduler` + `DisposalToken`、零反射双向序列化、增量热重载、`ers` CLI、**Studio S2（素材/拖拽/状态模拟）** | 安全切场取消协程、存档与卡包配置热重载、带真实立绘背景的口上编写 |
-| **`v0.4`** | TextMate 高亮、`EraScript.Lsp`（Inlay Hints + 表情/素質补全）、`ers fmt`、**Studio S3（真 VM 试玩 + 翻译台）** | Mod 创作者完整 IDE 工具链与社区众包翻译闭环 |
-| **`v0.5` / `v1.0`** | `EraDebugger` + TCP DAP 源码断点、预编译嵌入产物、NativeAOT、**Studio S4（VS Code/引擎桥接）**与 NuGet 稳定版 | Mod 断点调试、发布期零解析打包与多宿主稳定分发 |
+| **`v0.1` ✅** | 核心编译器、渐进类型推导、`LuaCSharp` 零 `await` 沙箱、Roslyn 源生成器、`EraWorkspace`、多格式本地化 | 跨库冒烟、基础 `.ers`/`.erc`/`.erk` 剧本与配置接入 |
+| **`v0.2` ✅** | 跨文件 `import`/`export` 模块图、Xmake `.erc` + `_defaults.erc` 模板、`EraSandboxLimits`、跨后端源生成、**Studio S1 MVP**、多错误恢复与 `__era_*` 单源对齐 | 完整角色养成循环、可视化口上/角色初版创作流与安全 Mod 执行 |
+| **`v0.3` ✅** | `EraCoroutineScheduler` + `DisposalToken`、零反射双向序列化、增量热重载、`ers` CLI、**Studio S2（素材/`studio.manifest.json`）** | 安全切场取消协程、存档与配置热重载、带静态素材挂载的口上编写 |
+| **`v0.4` ✅** | 三端单源语法高亮、`EraScript.Lsp`（References/Rename/Inlay Hints/Xmake `.erc` 补全）、`ers fmt`、**Studio S3（真 VM 试玩 + 翻译台 + 覆盖率）** | Mod 创作者完整 IDE 工具链与社区众包翻译闭环 |
+| **`v0.5` / `v1.0` ✅** | `EraDebugger` + TCP DAP 源码断点、`EraBundle` 预编译嵌入产物、`NuLuaBackend`、社区双 Mod 沙箱示例（`example/mods/`）、可分发 `skills/` 与 NuGet 1.0 稳定矩阵 | Mod 断点调试、发布期零解析打包、多 AI 协同创作与多宿主稳定分发 |
 
 ---
 
-## 五、近期执行建议（按优先级）
+## 五、当前基线状态与持续演进方向（v1.0+）
 
-1. **整理 `v0.2` 里程碑基线提交**：当前 `v0.2` 全部目标已达成且 **87 项测试全绿**，可按特性整理基线提交。
-2. **启动 `v0.3` 运行期基础设施与 CLI**：
-   - `EraCoroutineScheduler` + `DisposalToken` + 零反射双向 `IEraFormatter<T>`；
-   - `EraScript.Cli`（`ers check/build/run/i18n/studio`）。
-3. **同步推进 Studio S2 与实战文档**：
-   - Studio S2（真实背景/立绘/BGM 素材挂载 + Undo/Redo + 右侧变量沙箱滑块联动流程图/选项）；
-   - 编写 `docs/COOKBOOK_LUA_INTEROP.md` 与 `docs/MIGRATION_FROM_ERABASIC.md`。
+1. **`v0.1` → `v1.0` 全部里程碑已交付 ✅**：
+   - 全仓库 **152+ 项 xUnit 测试全绿**，`.NET 10` 全解决方案 **0 警告 0 错误**；
+   - `.erc` 已全面收敛为无词法关键字冲突的 **纯 Xmake 声明式 DSL**，并与 `EraScript.Lsp`、三端语法生成器（TextMate / CodeMirror 6 / highlight.js）、`EraFormatter`、`ErcVisualCodec` 单源同步；
+   - 五段式 `example/`（含 `lua_interop/` 与 `mods/` 双社区 Mod 沙箱）及顶层 [`skills/`](../skills/README.md) AI Agent Skills 合集开箱即用。
+2. **后续生态扩展方向（v1.x）**：
+   - VS Code Custom Editor 内嵌 `EraScript.Studio` Webview 分栏编辑；
+   - 下游游戏引擎（Godot 4 / Unity / 自研 .NET 宿主）独立桥接模板仓库与创意工坊打包脚手架。

@@ -67,7 +67,7 @@
     "block-headers": {
       "patterns": [
         {
-          "match": "^\\s*(location|talent|chara|flag|game|item)\\s*(\\()\\s*(\"[^\"]*\")\\s*(\\))",
+          "match": "^\\s*(location|talent|chara|flag|game|item|mod)\\s*(\\()\\s*(\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*)?\\s*(\\))",
           "captures": {
             "1": {
               "name": "storage.type.block.eraconfig"
@@ -84,23 +84,12 @@
           }
         },
         {
-          "match": "^\\s*(location|talent|chara|flag|game|item)\\s+(\"[^\"]*\")",
-          "captures": {
-            "1": {
-              "name": "storage.type.block.eraconfig"
-            },
-            "2": {
-              "name": "entity.name.section.eraconfig"
-            }
-          }
-        },
-        {
           "name": "keyword.control.import.eraconfig",
-          "match": "\\b(?:includes|include|defaults)\\b"
+          "match": "\\b(?:includes|defaults|no_auto_defaults|extends|inherit)\\b(?=\\s*\\()"
         },
         {
           "name": "storage.type.block.end.eraconfig",
-          "match": "\\b(?:location|talent|chara|flag|game|item)_end\\b(?=\\s*\\()"
+          "match": "\\b(?:location|talent|chara|flag|game|item|defaults|mod)_end\\b(?=\\s*\\()"
         }
       ]
     },

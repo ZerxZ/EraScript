@@ -170,6 +170,11 @@ public sealed partial class EraLspFeatures
                 typeItems.Add(new LspCompletionItem("Map", LspCompletionItemKind.Class, "Map<K, V>", MakeDoc("内置泛型键值映射容器 `Map<K, V>`。"), "Map<${1:string}, ${2:any}>", LspInsertTextFormat.Snippet, SortText: "1_Map"));
             }
 
+            if (seenTypes.Add("Result"))
+            {
+                typeItems.Add(new LspCompletionItem("Result", LspCompletionItemKind.Class, "Result<T, E>", MakeDoc(BuiltInDocs["Result"]), "Result<${1:int}, ${2:string}>", LspInsertTextFormat.Snippet, SortText: "1_Result"));
+            }
+
             return new LspCompletionList(false, typeItems);
         }
 
@@ -236,6 +241,7 @@ public sealed partial class EraLspFeatures
         }
 
         AddItem(new LspCompletionItem("Map", LspCompletionItemKind.Class, "Map<K, V>", MakeDoc("内置泛型键值映射容器 `Map<K, V>`。"), "Map<${1:string}, ${2:any}>", LspInsertTextFormat.Snippet, SortText: "2_Map"));
+        AddItem(new LspCompletionItem("Result", LspCompletionItemKind.Class, "Result<T, E>", MakeDoc(BuiltInDocs["Result"]), "Result<${1:int}, ${2:string}>", LspInsertTextFormat.Snippet, SortText: "2_Result"));
 
         // 7d. 宿主全局符号（Math, Str, Rng, CafeApi, guest, world, aria, leo, build.ers DSL, .meta.lua 模块等）
         foreach (var (name, gType) in doc.Catalog.Globals)
@@ -481,7 +487,70 @@ public sealed partial class EraLspFeatures
             }
         }
 
-        string? activeKind = DetectActiveConfigBlockKind(doc.Lines, pos.Line);
+        string? activeKind = DetectActiveConfigBlockKind(doc.Lines, pos.Line, doc.Catalog.CustomConfigKinds);
+
+        // 2b. defaults(|) -> 补全可限定的配置实体类型
+        if (Regex.IsMatch(prefix, @"\bdefaults\s*\(\s*(?:""[^""]*|[A-Za-z_0-9]*)$"))
+        {
+            return
+            [
+                new LspCompletionItem("chara", LspCompletionItemKind.Keyword, "角色默认属性块"),
+                new LspCompletionItem("talent", LspCompletionItemKind.Keyword, "素質默认属性块"),
+                new LspCompletionItem("item", LspCompletionItemKind.Keyword, "道具默认属性块"),
+                new LspCompletionItem("location", LspCompletionItemKind.Keyword, "场景地点默认属性块"),
+                new LspCompletionItem("flag", LspCompletionItemKind.Keyword, "标志默认属性块"),
+            ];
+        }
+
+        // 2c. extends(|) / inherit(|) -> 按当前配置块类型补全工作区已有同类型基类实体键
+        if (Regex.IsMatch(prefix, @"\b(?:extends|inherit)\s*\(\s*(?:""[^""]*|[A-Za-z_0-9]*)$"))
+        {
+            var pool = activeKind switch
+            {
+                "chara" => _workspace.Characters.Values,
+                "talent" => _workspace.Talents.Values,
+                "item" => _workspace.Items.Values,
+                "location" => _workspace.Locations.Values,
+                "flag" => _workspace.Flags.Values,
+                _ => Enumerable.Empty<ErcEntityInfo>(),
+            };
+            return pool.Select(ent => new LspCompletionItem(
+                ent.Key,
+                LspCompletionItemKind.Value,
+                ent.DisplayName ?? ent.Key,
+                MakeDoc(FormatErcEntityDoc(ent)))).ToList();
+        }
+
+        // 2d. set_relation(|) -> 第一个参数补全工作区角色键
+        if (Regex.IsMatch(prefix, @"\bset_relation\s*\(\s*(?:""[^""]*|[A-Za-z_0-9]*)$"))
+        {
+            return _workspace.Characters.Values.Select(ch => new LspCompletionItem(
+                ch.Key,
+                LspCompletionItemKind.Value,
+                ch.DisplayName ?? ch.Key,
+                MakeDoc(FormatErcEntityDoc(ch)))).ToList();
+        }
+
+        // 2e. set_schedule_slot(slot, loc) -> 第一个参数补全时段，第二个参数补全地点
+        if (Regex.IsMatch(prefix, @"\bset_schedule_slot\s*\(\s*(?:""[^""]*|[A-Za-z_0-9]*)$"))
+        {
+            return
+            [
+                new LspCompletionItem("morning", LspCompletionItemKind.EnumMember, "早间时段"),
+                new LspCompletionItem("afternoon", LspCompletionItemKind.EnumMember, "午后时段"),
+                new LspCompletionItem("evening", LspCompletionItemKind.EnumMember, "夜间时段"),
+                new LspCompletionItem("night", LspCompletionItemKind.EnumMember, "深夜时段"),
+            ];
+        }
+
+        if (Regex.IsMatch(prefix, @"\bset_schedule_slot\s*\(\s*(?:""[^""]+""|[A-Za-z_][A-Za-z0-9_]*)\s*,\s*(?:""[^""]*|[A-Za-z_0-9]*)$"))
+        {
+            return _workspace.Locations.Values.Select(loc => new LspCompletionItem(
+                loc.Key,
+                LspCompletionItemKind.Value,
+                loc.DisplayName ?? loc.Key,
+                MakeDoc(FormatErcEntityDoc(loc)))).ToList();
+        }
 
         // 3. set_kind(|) / set_scope(|) / set_type(|) 固定枚举值补全（支持裸标识符，无需引号，同时兼容引号）
         if (Regex.IsMatch(prefix, @"\bset_kind\s*\(\s*(?:""[^""]*|[A-Za-z_0-9]*)$"))
@@ -662,13 +731,42 @@ public sealed partial class EraLspFeatures
         }
 
         // 非缩进行（第 0 列）优先展示所有顶层配置块声明；缩进行内优先展示当前块动词，同时仍保留顶层块声明以免被卡住
-        if (!isIndented || activeKind is null)
+        bool isModManifest = Path.GetFileName(doc.FilePath).Equals("mod.erc", StringComparison.OrdinalIgnoreCase);
+
+        void AddTopLevelConfigBlocks(string sortTier)
         {
+            if (isModManifest)
+            {
+                AddVerb(
+                    "mod",
+                    LspCompletionItemKind.Keyword,
+                    "声明社区 Mod 清单配置块",
+                    "mod(\"${1:mod_id}\")\n    set_name(\"${2:Mod 名称}\")\n    set_version(\"${3:1.0.0}\")\n    set_author(\"${4:作者}\")",
+                    $"{sortTier}_00_");
+            }
+
             for (int i = 0; i < ErcTopLevelBlocks.Length; i++)
             {
                 var b = ErcTopLevelBlocks[i];
-                AddVerb(b.Label, LspCompletionItemKind.Keyword, b.Detail, b.Snippet, $"0_{i:D2}_");
+                AddVerb(b.Label, LspCompletionItemKind.Keyword, b.Detail, b.Snippet, $"{sortTier}_{i + 1:D2}_");
             }
+
+            int customIdx = 50;
+            foreach (string customKind in doc.Catalog.CustomConfigKinds)
+            {
+                if (customKind == "mod" && isModManifest) continue;
+                AddVerb(
+                    customKind,
+                    LspCompletionItemKind.Keyword,
+                    $"宿主扩展配置块 '{customKind}'",
+                    $"{customKind}(\"${{1:key}}\")\n    $0",
+                    $"{sortTier}_{customIdx++:D2}_");
+            }
+        }
+
+        if (!isIndented || activeKind is null)
+        {
+            AddTopLevelConfigBlocks("0");
         }
 
         var blockVerbs = GetErcVerbsForKind(activeKind);
@@ -681,11 +779,7 @@ public sealed partial class EraLspFeatures
 
         if (isIndented && activeKind is not null)
         {
-            for (int i = 0; i < ErcTopLevelBlocks.Length; i++)
-            {
-                var b = ErcTopLevelBlocks[i];
-                AddVerb(b.Label, LspCompletionItemKind.Keyword, b.Detail, b.Snippet, $"2_{i:D2}_");
-            }
+            AddTopLevelConfigBlocks("2");
         }
 
         if (!TryExtractMemberAccessReceiver(prefix, out _))
@@ -700,6 +794,7 @@ public sealed partial class EraLspFeatures
     {
         "chara" =>
         [
+            ("extends", "继承基类角色模板属性与素質", "extends(\"${1:base_chara}\")"),
             ("set_id", "设置角色唯一数值 ID", "set_id(${1:1001})"),
             ("set_name", "设置角色全名", "set_name(\"${1:名字}\")"),
             ("set_call_name", "设置角色日常称呼", "set_call_name(\"${1:称呼}\")"),
@@ -713,15 +808,19 @@ public sealed partial class EraLspFeatures
             ("set_expressions", "覆写角色允许的表情白名单（免引号）", "set_expressions(${1:normal}, ${2:smile})"),
             ("add_expressions", "追加角色可用的立绘表情（免引号）", "add_expressions(${1:smile})"),
             ("set_skills", "设置技能等级表", "set_skills({ ${1:cooking}: ${2:1} })"),
+            ("set_skill", "设置单个技能初始等级", "set_skill(${1:cooking}, ${2:1})"),
             ("set_relations", "设置与其他角色的关系相性", "set_relations({ ${1:aria}: ${2:100} })"),
+            ("set_relation", "设置与单个角色的关系相性", "set_relation(${1:aria}, ${2:100})"),
             ("set_favor", "设置初始好感度", "set_favor(${1:0})"),
             ("set_stamina", "设置初始体力", "set_stamina(${1:1000})"),
             ("set_energy", "设置初始精力", "set_energy(${1:1000})"),
             ("set_schedule", "设置日程地点安排（免引号）", "set_schedule({ morning: ${1:counter}, afternoon: ${2:counter}, evening: ${3:terrace} })"),
+            ("set_schedule_slot", "设置单个时段的所在地点", "set_schedule_slot(${1|morning,afternoon,evening,night|}, ${2:counter})"),
             ("chara_end", "显式结束当前 chara 作用域", "chara_end()"),
         ],
         "talent" =>
         [
+            ("extends", "继承基类素質定义", "extends(\"${1:base_talent}\")"),
             ("set_name", "设置素質显示名称", "set_name(\"${1:名称}\")"),
             ("set_category", "设置素質分类（免引号）", "set_category(${1|personality,skill,faction,physical,status,background|})"),
             ("set_desc", "设置素質描述", "set_desc(\"${1:描述}\")"),
@@ -738,6 +837,7 @@ public sealed partial class EraLspFeatures
         ],
         "flag" =>
         [
+            ("extends", "继承基类标志定义", "extends(\"${1:base_flag}\")"),
             ("set_name", "设置标志显示名称", "set_name(\"${1:名称}\")"),
             ("set_scope", "设置作用域（global / chara / session，免引号）", "set_scope(${1|global,chara,session|})"),
             ("set_type", "设置标志类型（bool / int / float / string，免引号）", "set_type(${1|bool,int,float,string|})"),
@@ -747,6 +847,7 @@ public sealed partial class EraLspFeatures
         ],
         "item" =>
         [
+            ("extends", "继承基类道具模板", "extends(\"${1:base_item}\")"),
             ("set_name", "设置道具名称", "set_name(\"${1:名称}\")"),
             ("set_category", "设置道具分类（免引号）", "set_category(${1|consumable,ingredient,equipment,gift,key_item,book|})"),
             ("set_consumable", "是否为消耗品", "set_consumable(${1:true})"),
@@ -754,10 +855,12 @@ public sealed partial class EraLspFeatures
             ("set_desc", "设置道具说明", "set_desc(\"${1:说明}\")"),
             ("set_price", "设置价格", "set_price(${1:100})"),
             ("set_tags", "设置道具标签（免引号）", "set_tags(${1:shop})"),
+            ("add_tags", "追加道具标签（免引号）", "add_tags(${1:gift})"),
             ("item_end", "显式结束当前 item 作用域", "item_end()"),
         ],
         "location" =>
         [
+            ("extends", "继承基类地点模板", "extends(\"${1:base_location}\")"),
             ("set_name", "设置地点名称", "set_name(\"${1:名称}\")"),
             ("set_desc", "设置地点说明", "set_desc(\"${1:说明}\")"),
             ("set_connections", "覆写相邻可通行地点列表（免引号）", "set_connections(${1:counter})"),
@@ -774,12 +877,30 @@ public sealed partial class EraLspFeatures
             ("set_starting_coins", "设置初始资金", "set_starting_coins(${1:300})"),
             ("game_end", "显式结束当前 game 作用域", "game_end()"),
         ],
+        "mod" =>
+        [
+            ("set_name", "设置 Mod 显示名称", "set_name(\"${1:Mod 名称}\")"),
+            ("set_version", "设置 Mod 版本号（SemVer）", "set_version(\"${1:1.0.0}\")"),
+            ("set_author", "设置 Mod 作者署名", "set_author(\"${1:作者}\")"),
+            ("set_desc", "设置 Mod 简介说明", "set_desc(\"${1:Mod 说明}\")"),
+            ("set_min_game_version", "设置兼容的最低宿主游戏版本", "set_min_game_version(\"${1:0.2.0}\")"),
+            ("set_workshop_id", "设置创意工坊 ID", "set_workshop_id(\"${1:ws_10001}\")"),
+            ("set_load_order", "设置同层拓扑加载权重", "set_load_order(${1:100})"),
+            ("set_allow_override_base", "是否允许覆写宿主基础包配置", "set_allow_override_base(${1:false})"),
+            ("add_dependencies", "追加强依赖前置 Mod（支持 @>=1.0.0）", "add_dependencies(\"${1:other_mod@>=1.0.0}\")"),
+            ("add_load_after", "追加软性后置加载约束", "add_load_after(\"${1:other_mod}\")"),
+            ("add_load_before", "追加软性前置加载约束", "add_load_before(\"${1:other_mod}\")"),
+            ("add_incompatible_with", "声明互斥冲突 Mod ID", "add_incompatible_with(\"${1:conflict_mod}\")"),
+            ("mod_end", "显式结束当前 mod 作用域", "mod_end()"),
+        ],
         _ =>
         [
             ("set_stamina", "默认体力", "set_stamina(${1:1000})"),
             ("set_energy", "默认精力", "set_energy(${1:1000})"),
-            ("add_talents", "追加默认素質", "add_talents(\"${1:cheerful}\")"),
-            ("set_schedule", "默认日程安排", "set_schedule({ morning: \"${1:counter}\" })"),
+            ("add_talents", "追加默认素質", "add_talents(${1:cheerful})"),
+            ("set_talent", "设置默认分级或枚举素質", "set_talent(${1:bravery}, ${2:1})"),
+            ("set_schedule", "默认日程安排", "set_schedule({ morning: ${1:counter} })"),
+            ("defaults_end", "显式结束当前 defaults 作用域", "defaults_end()"),
         ],
     };
 

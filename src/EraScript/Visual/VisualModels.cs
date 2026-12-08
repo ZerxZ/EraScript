@@ -170,6 +170,8 @@ public sealed class ErcVisualDocument
     public string FilePath { get; set; } = "";
     public List<string> HeaderComments { get; set; } = [];
     public List<string> Includes { get; set; } = [];
+    public bool NoAutoDefaults { get; set; }
+    public string? DefaultsTargetKind { get; set; }
     public List<ErcConstantItem> Constants { get; set; } = [];
     public List<ErcAssertItem> Asserts { get; set; } = [];
     public List<ErcFieldItem> Defaults { get; set; } = [];

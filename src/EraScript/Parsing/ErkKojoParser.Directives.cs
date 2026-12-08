@@ -23,8 +23,7 @@ public static partial class ErkKojoParser
         var (condExpr, condDiags) = EraParser.ParseExpressionSnippet(
             condText,
             state.FilePath,
-            ifLine.LineNumber,
-            state.CustomConfigKinds);
+            ifLine.LineNumber);
         state.Diagnostics.AddRange(condDiags);
 
         // 条件表达式解析出错时仍继续吞并缩进体与配对的 @ELSEIF/@ELSE，避免孤立分支与卡死
@@ -73,8 +72,7 @@ public static partial class ErkKojoParser
         var (subjectExpr, subjDiags) = EraParser.ParseExpressionSnippet(
             rest,
             state.FilePath,
-            matchLine.LineNumber,
-            state.CustomConfigKinds);
+            matchLine.LineNumber);
         state.Diagnostics.AddRange(subjDiags);
 
         var cases = new List<SwitchCaseBranch>();
@@ -128,8 +126,7 @@ public static partial class ErkKojoParser
             var (stubStmt, stubDiags) = EraParser.ParseStatementSnippet(
                 syntheticSwitch,
                 state.FilePath,
-                cl.LineNumber,
-                state.CustomConfigKinds);
+                cl.LineNumber);
             state.Diagnostics.AddRange(stubDiags);
 
             var caseBody = ParseIndentedBody(state, caseIndent);
@@ -178,8 +175,7 @@ public static partial class ErkKojoParser
                 var (objExpr, metaDiags) = EraParser.ParseExpressionSnippet(
                     $"{{ {inside} }}",
                     state.FilePath,
-                    cl.LineNumber,
-                    state.CustomConfigKinds);
+                    cl.LineNumber);
                 state.Diagnostics.AddRange(metaDiags);
                 if (objExpr is ObjectLiteralExpr obj)
                 {
@@ -195,8 +191,7 @@ public static partial class ErkKojoParser
                 var (wExpr, wDiags) = EraParser.ParseExpressionSnippet(
                     meta,
                     state.FilePath,
-                    cl.LineNumber,
-                    state.CustomConfigKinds);
+                    cl.LineNumber);
                 state.Diagnostics.AddRange(wDiags);
                 weightExpr = wExpr;
             }
@@ -314,8 +309,7 @@ public static partial class ErkKojoParser
         var (condExpr, condDiags) = EraParser.ParseExpressionSnippet(
             condText,
             state.FilePath,
-            whileLine.LineNumber,
-            state.CustomConfigKinds);
+            whileLine.LineNumber);
         state.Diagnostics.AddRange(condDiags);
 
         var body = ParseIndentedBody(state, baseIndent);
@@ -341,8 +335,7 @@ public static partial class ErkKojoParser
         var (stmt, diags) = EraParser.ParseStatementSnippet(
             snippet,
             state.FilePath,
-            line.LineNumber,
-            state.CustomConfigKinds);
+            line.LineNumber);
         state.Diagnostics.AddRange(diags);
         return stmt;
     }
@@ -463,8 +456,7 @@ public static partial class ErkKojoParser
                     var (objExpr, diags) = EraParser.ParseExpressionSnippet(
                         $"{{ {inside} }}",
                         state.FilePath,
-                        lineNumber,
-                        state.CustomConfigKinds);
+                        lineNumber);
                     state.Diagnostics.AddRange(diags);
                     if (objExpr is ObjectLiteralExpr obj)
                     {
@@ -582,8 +574,7 @@ public static partial class ErkKojoParser
         var (stmt, stmtDiags) = EraParser.ParseStatementSnippet(
             normalizedStmt,
             state.FilePath,
-            line.LineNumber,
-            state.CustomConfigKinds);
+            line.LineNumber);
         state.Diagnostics.AddRange(stmtDiags);
         return stmt is not null ? [stmt] : [];
     }
@@ -736,7 +727,7 @@ public static partial class ErkKojoParser
             }
 
             string exprSrc = text[(idx + 2)..(cursor - 1)].Trim();
-            var (expr, exprDiags) = EraParser.ParseExpressionSnippet(exprSrc, state.FilePath, span.Line, state.CustomConfigKinds);
+            var (expr, exprDiags) = EraParser.ParseExpressionSnippet(exprSrc, state.FilePath, span.Line);
             state.Diagnostics.AddRange(exprDiags);
             parts.Add(new TemplatePart(true, exprSrc, expr ?? new StringLiteralExpr($"${{{exprSrc}}}", span)));
             pos = cursor;
@@ -751,7 +742,7 @@ public static partial class ErkKojoParser
         int lineNumber,
         HostTypeCatalog? catalog)
     {
-        var (attrs, diags) = EraParser.ParseAttributesSnippet(raw, filePath, lineNumber, catalog?.CustomConfigKinds);
+        var (attrs, diags) = EraParser.ParseAttributesSnippet(raw, filePath, lineNumber);
         if (attrs is null) return (null, diags);
 
         var mapped = new List<EraAttribute>(attrs.Count);

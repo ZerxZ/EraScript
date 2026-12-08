@@ -12,20 +12,23 @@ public sealed class WorkspaceTests
     public async Task EraWorkspace_CompilesDirectory_InjectsDynamicCodeOnIntercept_And_ExportsLuaAndParaTranz()
     {
         string tempRoot = Path.Combine(Path.GetTempPath(), $"erascript_ws_{Guid.NewGuid():N}");
+        string dataDir = Path.Combine(tempRoot, "data");
         string srcDir = Path.Combine(tempRoot, "scripts");
         string outDir = Path.Combine(tempRoot, "dist");
+        Directory.CreateDirectory(dataDir);
         Directory.CreateDirectory(srcDir);
 
         try
         {
-            await File.WriteAllTextAsync(Path.Combine(srcDir, "dmg_talk.ers"), """
+            await File.WriteAllTextAsync(Path.Combine(dataDir, "dmg.erc"), """
                 #assert(MASTER_LP == 8000, "必须是大师规则 LP")
 
-                chara "dark_magician_girl" {
-                    name: "黑魔导女孩",
-                    starting_lp: #run MASTER_LP
-                }
+                chara("dark_magician_girl")
+                    set_name("黑魔导女孩")
+                    set_starting_lp(#run MASTER_LP)
+                """);
 
+            await File.WriteAllTextAsync(Path.Combine(srcDir, "dmg_talk.ers"), """
                 @Talk(priority: 200)
                 function greet(dmg: Chara) {
                     dmg.smile("欢迎来到决斗学院，{player_name}！")
@@ -41,14 +44,16 @@ public sealed class WorkspaceTests
             ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.ParaTranzJson);
 
             ws.Define("MASTER_LP", 8000L);
-            ws.AddBuildDirectory("scripts");
+            ws.AddDataDirectory("data");
+            ws.AddScriptDirectory("scripts");
 
             // 模拟 Jai 编译器拦截：在解析到 dmg_talk.ers 后动态注入一份生成代码（add_build_string）
             var seenPhases = new List<EraWorkspaceMessageKind>();
             ws.OnMessage(msg =>
             {
                 seenPhases.Add(msg.Kind);
-                if (msg.Kind == EraWorkspaceMessageKind.FileParsed && msg.FilePath == "dmg_talk.ers")
+                if (msg.Kind == EraWorkspaceMessageKind.FileParsed &&
+                    msg.FilePath?.EndsWith("dmg_talk.ers", StringComparison.Ordinal) == true)
                 {
                     ws.AddBuildString("generated/manifest.ers", """
                         export const PACK_ID = "core_mod"
@@ -60,8 +65,8 @@ public sealed class WorkspaceTests
             var report = await ws.BuildAsync();
 
             Assert.True(report.Success, string.Join("; ", report.Diagnostics));
-            Assert.Equal(2, report.Units.Count);
-            Assert.Contains(report.Units, u => u.VirtualPath == "dmg_talk.ers" && u.EmittedLuaPath is not null && File.Exists(u.EmittedLuaPath));
+            Assert.Equal(3, report.Units.Count);
+            Assert.Contains(report.Units, u => u.VirtualPath.EndsWith("dmg_talk.ers", StringComparison.Ordinal) && u.EmittedLuaPath is not null && File.Exists(u.EmittedLuaPath));
             Assert.Contains(report.Units, u => u.VirtualPath == "generated/manifest.ers" && u.CompileResult.LuaCode.Contains("local FOLDED_LP = 4000"));
             Assert.True(report.ExportedLocalizationPaths.TryGetValue(LocalizationFormat.ParaTranzJson, out var ptPath));
             Assert.True(File.Exists(ptPath));
@@ -86,13 +91,13 @@ public sealed class WorkspaceTests
             const ws = Workspace.create("live_metaprogram")
             Workspace.define(ws, "RULE_LP", 8000)
 
-            Workspace.add_build_string(ws, "main.ers", "chara \"dmg\" { name: \"黑魔导女孩\", lp: #run RULE_LP }")
+            Workspace.add_build_string(ws, "data/dmg.erc", "chara(\"dmg\")\n    set_name(\"黑魔导女孩\")\n    set_lp(#run RULE_LP)")
 
             let parsedFiles = []
             Workspace.on_message(ws, msg => {
                 if (msg.kind == "FileParsed") {
                     parsedFiles.push(msg.file)
-                    if (msg.file == "main.ers") {
+                    if (msg.file == "data/dmg.erc") {
                         Workspace.add_build_string(ws, "gen/auto.ers", "const auto_val = #run (RULE_LP + 500)")
                     }
                 }
@@ -126,19 +131,19 @@ public sealed class WorkspaceTests
         var ws = EraWorkspace.Create("mod_graph");
 
         ws.AddBuildString("config/dmg.erc", """
-            include "base_defaults.erc"
-            chara "dmg" {
-                name: "黑魔导女孩",
-                add_talents: ["spellcaster"]
-            }
+            includes("base_defaults.erc")
+            chara("dmg")
+                set_name("黑魔导女孩")
+                add_talents("spellcaster")
             """);
         ws.AddBuildString("config/base_defaults.erc", """
-            talent duelist { name: "决斗者" }
-            talent spellcaster { name: "魔法师" }
-            defaults {
-                starting_lp: 8000,
-                talents: ["duelist"]
-            }
+            talent("duelist")
+                set_name("决斗者")
+            talent("spellcaster")
+                set_name("魔法师")
+            defaults()
+                set_starting_lp(8000)
+                set_talents("duelist")
             """);
 
         // 故意先注册 app.ers（依赖 ./lib/models.ers 的 record 与 export 函数）

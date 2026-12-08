@@ -1,6 +1,7 @@
 using EraScript.Ast;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
+using EraScript.Lexing;
 
 namespace EraScript.Semantics;
 
@@ -452,6 +453,28 @@ public sealed partial class EraTypeChecker
                 break;
 
             case EraFileKind.Script when _strictFileSeparation:
+            {
+                var locallyDeclaredCallables = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var d in file.Declarations)
+                {
+                    switch (d)
+                    {
+                        case FunctionDecl f:
+                            locallyDeclaredCallables.Add(f.Name);
+                            break;
+                        case TopLevelStmtDecl { Statement: VarDeclStmt v }:
+                            locallyDeclaredCallables.Add(v.Name);
+                            break;
+                        case ImportDecl imp:
+                            foreach (string importedName in imp.Names)
+                            {
+                                locallyDeclaredCallables.Add(importedName);
+                            }
+
+                            break;
+                    }
+                }
+
                 foreach (var decl in file.Declarations)
                 {
                     if (decl is ConfigDecl or DefaultsDecl)
@@ -460,6 +483,23 @@ public sealed partial class EraTypeChecker
                             "ERA219",
                             DiagnosticSeverity.Error,
                             "严格分文件模式下，.ers 脚本文件禁止声明静态配置块（请迁移至 .erc 文件）。",
+                            decl.Span);
+                    }
+                    else if (decl is TopLevelStmtDecl
+                             {
+                                 IsExport: false,
+                                 Statement: ExprStmt { Expression: CallExpr { Callee: IdentExpr callee } }
+                             } &&
+                             (EraLexer.BuiltInConfigKinds.Contains(callee.Name) ||
+                              _catalog.CustomConfigKinds.Contains(callee.Name) ||
+                              callee.Name is "defaults" or "no_auto_defaults") &&
+                             !locallyDeclaredCallables.Contains(callee.Name) &&
+                             !_catalog.Globals.ContainsKey(callee.Name))
+                    {
+                        Report(
+                            "ERA219",
+                            DiagnosticSeverity.Error,
+                            $"严格分文件模式下，.ers 脚本文件禁止声明 Xmake 静态配置作用域 '{callee.Name}(...)'（请迁移至 .erc 文件）。",
                             decl.Span);
                     }
                     else if (decl is FunctionDecl fn && fn.Attributes.Any(a => IsKojoHookAttribute(a.Name)))
@@ -473,6 +513,7 @@ public sealed partial class EraTypeChecker
                 }
 
                 break;
+            }
         }
     }
 
