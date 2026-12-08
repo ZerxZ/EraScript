@@ -10,8 +10,6 @@ using EraScript.Semantics;
 namespace EraScript.Workspace;
 
 /// <summary>
-
-/// <summary>
 /// 借鉴 Jai 语言 <c>compiler_create_workspace</c> 的编译工作台：
 /// 支持 <c>.erc</c>（角色/配置）→ <c>.ers</c>（通用脚本）→ <c>.erk</c>（角色口上）三层顺序编译，
 /// 自动将 <c>.erc</c> 声明的 <c>trait</c>/<c>chara</c> 注入编译器类型目录，支持消息拦截、动态 <c>AddBuildString</c> 与多格式本地化导出。

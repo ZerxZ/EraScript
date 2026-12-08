@@ -77,7 +77,11 @@ public sealed partial class HostTypeCatalog
             _globals[cfg.Key] = BuildCharacterTypeWithExpressions(cfg.Key, charaType, mergedEntries);
         }
 
-        string? registryName = MapConfigKindToRegistryName(kindLower);
+        string? registryName = _configDesugarCatalog.TryGetDescriptor(kindLower, out var desc) &&
+                               !string.IsNullOrEmpty(desc.RegistryName) &&
+                               !string.Equals(kindLower, "game", StringComparison.Ordinal)
+            ? desc.RegistryName
+            : MapConfigKindToRegistryName(kindLower);
         if (registryName is not null)
         {
             if (!_configRegistryMembers.TryGetValue(registryName, out var regMembers))
@@ -130,56 +134,20 @@ public sealed partial class HostTypeCatalog
         return baseHost with { Name = $"Chara<{charaKey}>", AllowedExpressions = exprs };
     }
 
-    public static EraFlagDefinition ParseFlagDefinitionFromConfig(Ast.ConfigDecl cfg)
+    /// <summary>
+    /// 从 <c>.erc</c> 的 <c>flag</c> 配置块 AST 解析结构化 <see cref="EraFlagDefinition"/>（由 <c>[EraConfig]</c> 源生成水合驱动）。
+    /// </summary>
+    public static EraFlagDefinition ParseFlagDefinitionFromConfig(Ast.ConfigDecl cfg) =>
+        Config.EraFlagConfig.FromConfigDecl(cfg).ToFlagDefinition(cfg);
+
+    public static string? MapConfigKindToRegistryName(string kind)
     {
-        string scope = "global";
-        EraType valueType = EraType.Any;
-        string? displayName = null;
-        EraType? defaultInferred = null;
-
-        foreach (var e in cfg.Entries)
-        {
-            switch (e.Key)
-            {
-                case "scope" when e.Value is Ast.StringLiteralExpr sc:
-                    scope = sc.Value.ToLowerInvariant();
-                    break;
-                case "type" when e.Value is Ast.StringLiteralExpr tp:
-                    valueType = tp.Value.ToLowerInvariant() switch
-                    {
-                        "bool" => EraType.Bool,
-                        "int" => EraType.Int,
-                        "float" => EraType.Float,
-                        "string" => EraType.String,
-                        _ => EraType.Any,
-                    };
-                    break;
-                case "default":
-                    defaultInferred = InferStaticConfigExprType(e.Value, null);
-                    break;
-                case "name" when e.Value is Ast.StringLiteralExpr nm:
-                    displayName = nm.Value;
-                    break;
-            }
-        }
-
-        if (valueType == EraType.Any && defaultInferred is not null)
-        {
-            valueType = defaultInferred;
-        }
-
-        return new EraFlagDefinition(cfg.Key ?? "", scope, valueType, displayName);
+        string lower = kind.ToLowerInvariant();
+        if (lower == "game") return null;
+        return Config.EraBuiltInConfigs.DefaultDesugarCatalog.TryGetDescriptor(lower, out var desc)
+            ? desc.RegistryName
+            : null;
     }
-
-    public static string? MapConfigKindToRegistryName(string kind) => kind.ToLowerInvariant() switch
-    {
-        "flag" => "Flags",
-        "item" => "Items",
-        "location" => "Locations",
-        "chara" => "Charas",
-        "talent" => "Talents",
-        _ => null,
-    };
 
     private static ObjectShapeType InferConfigBlockShape(
         IReadOnlyList<Ast.ConfigEntry> entries,
@@ -246,95 +214,10 @@ public sealed partial class HostTypeCatalog
         _talentDefinitions.TryGetValue(key, out definition!);
 
     /// <summary>
-    /// 从 <c>.erc</c> 的 <c>talent</c> 配置块 AST 解析结构化 <see cref="EraTalentDefinition"/>（单点真源）。
+    /// 从 <c>.erc</c> 的 <c>talent</c> 配置块 AST 解析结构化 <see cref="EraTalentDefinition"/>（由 <c>[EraConfig]</c> 源生成水合驱动）。
     /// </summary>
-    public static EraTalentDefinition ParseTalentDefinitionFromConfig(Ast.ConfigDecl cfg)
-    {
-        string key = cfg.Key ?? "";
-        EraTalentKind kind = EraTalentKind.Bool;
-        int? min = null;
-        int? max = null;
-        object? defaultVal = null;
-        List<string>? values = null;
-        string? displayName = null;
-        string? category = null;
-        Dictionary<string, string>? labels = null;
-        bool hidden = false;
-
-        static bool TryReadStringOrIdent(Ast.EraExpr expr, out string text)
-        {
-            if (expr is Ast.StringLiteralExpr s) { text = s.Value; return true; }
-            if (expr is Ast.IdentExpr id) { text = id.Name; return true; }
-            text = "";
-            return false;
-        }
-
-        foreach (var e in cfg.Entries)
-        {
-            switch (e.Key)
-            {
-                case "kind" when TryReadStringOrIdent(e.Value, out string kindStr):
-                    kind = kindStr.ToLowerInvariant() switch
-                    {
-                        "graded" or "int" => EraTalentKind.Graded,
-                        "enum" => EraTalentKind.Enum,
-                        _ => EraTalentKind.Bool,
-                    };
-                    break;
-                case "range" when e.Value is Ast.ArrayLiteralExpr rangeArr && rangeArr.Elements.Count >= 2:
-                    if (TryReadConstInt(rangeArr.Elements[0].Expression, out int rMin)) min = rMin;
-                    if (TryReadConstInt(rangeArr.Elements[1].Expression, out int rMax)) max = rMax;
-                    break;
-                case "min" when TryReadConstInt(e.Value, out int minVal):
-                    min = minVal;
-                    break;
-                case "max" when TryReadConstInt(e.Value, out int maxVal):
-                    max = maxVal;
-                    break;
-                case "default":
-                    if (e.Value is Ast.BoolLiteralExpr bv) defaultVal = bv.Value;
-                    else if (TryReadConstInt(e.Value, out int iv)) defaultVal = iv;
-                    else if (TryReadStringOrIdent(e.Value, out string sv)) defaultVal = sv;
-                    break;
-                case "values" when e.Value is Ast.ArrayLiteralExpr arr:
-                    values = arr.Elements
-                        .Select(el => TryReadStringOrIdent(el.Expression, out string sv) ? sv : null)
-                        .Where(v => !string.IsNullOrEmpty(v))
-                        .Cast<string>()
-                        .ToList();
-                    break;
-                case "name" when TryReadStringOrIdent(e.Value, out string ns):
-                    displayName = ns;
-                    break;
-                case "category" when TryReadStringOrIdent(e.Value, out string cs):
-                    category = cs;
-                    break;
-                case "hidden" when e.Value is Ast.BoolLiteralExpr hb:
-                    hidden = hb.Value;
-                    break;
-                case "labels" when e.Value is Ast.ObjectLiteralExpr obj:
-                    labels = new Dictionary<string, string>(StringComparer.Ordinal);
-                    foreach (var le in obj.Entries)
-                    {
-                        if (!le.IsSpread && le.Key is not null && le.Value is Ast.StringLiteralExpr lsv)
-                        {
-                            labels[le.Key] = lsv.Value;
-                        }
-                    }
-
-                    break;
-            }
-        }
-
-        // 若未显式写 kind 但声明了 values，自动视为 enum；若声明了 min/max，自动视为 graded
-        if (kind == EraTalentKind.Bool)
-        {
-            if (values is { Count: > 0 }) kind = EraTalentKind.Enum;
-            else if (min.HasValue || max.HasValue) kind = EraTalentKind.Graded;
-        }
-
-        return new EraTalentDefinition(key, kind, min, max, defaultVal, values, displayName, category, labels, hidden);
-    }
+    public static EraTalentDefinition ParseTalentDefinitionFromConfig(Ast.ConfigDecl cfg) =>
+        Config.EraTalentConfig.FromConfigDecl(cfg).ToTalentDefinition();
 
     internal static bool TryReadConstInt(Ast.EraExpr expr, out int value)
     {

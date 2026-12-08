@@ -1,5 +1,6 @@
 using EraScript.Ast;
 using EraScript.CodeGen;
+using EraScript.Config;
 using EraScript.LuaInterop;
 
 namespace EraScript.Semantics;
@@ -17,6 +18,7 @@ public sealed partial class HostTypeCatalog
     private readonly HashSet<string> _defaultExpressions = new(StringComparer.Ordinal);
     private readonly HashSet<string> _customConfigKinds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _customConfigKindAliases = new(StringComparer.Ordinal);
+    private readonly EraConfigDesugarCatalog _configDesugarCatalog = EraBuiltInConfigs.CreateDefaultDesugarCatalog();
     private readonly HashSet<string> _kojoHookAttributes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _hookDefaultContextTypes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _hookAttributeAliases = new(StringComparer.Ordinal);
@@ -35,6 +37,8 @@ public sealed partial class HostTypeCatalog
     public IReadOnlySet<string> CustomConfigKinds => _customConfigKinds;
     /// <summary>下游宿主外部注册的自定义配置块中/日文别名到英文主规范键的映射（例如 <c>卡包</c> → <c>card_pack</c>）。</summary>
     public IReadOnlyDictionary<string, string> CustomConfigKindAliases => _customConfigKindAliases;
+    /// <summary>由 <c>[EraConfig]</c> 源生成器与外部宿主注册驱动的 <c>.erc</c> Xmake 去糖规则与动词元数据目录。</summary>
+    public EraConfigDesugarCatalog ConfigDesugarCatalog => _configDesugarCatalog;
     /// <summary>被识别为口上/演出钩子的特性名集合（用于严格分层校验 <c>ERA219</c>）。</summary>
     public IReadOnlySet<string> KojoHookAttributes => _kojoHookAttributes;
     /// <summary>钩子特性名到默认上下文类型名的映射（未标注参数类型时自动推导，且 <c>.erk</c> 可省略显式 <c>(ctx)</c>）。</summary>
@@ -75,12 +79,34 @@ public sealed partial class HostTypeCatalog
     public IReadOnlySet<string> GetConfigKeys(string kind) =>
         _configKeysByKind.TryGetValue(kind, out var set) ? set : new HashSet<string>(StringComparer.Ordinal);
 
-    /// <summary>
-
     public HostTypeCatalog AddDefaultExpressions(params string[] expressions)
     {
         foreach (string e in expressions) _defaultExpressions.Add(e);
         if (expressions.Length > 0) Interlocked.Increment(ref _version);
+        return this;
+    }
+
+    /// <summary>
+    /// 注册由 <c>[EraConfig]</c> 源生成器生成的配置块描述符（单点真源：同时注入去糖规则表、多语种别名与 LSP 动词元数据）。
+    /// </summary>
+    public HostTypeCatalog RegisterConfigDescriptor(EraConfigKindDescriptor descriptor)
+    {
+        if (descriptor is null || string.IsNullOrWhiteSpace(descriptor.Kind)) return this;
+        _configDesugarCatalog.RegisterDescriptor(descriptor);
+        if (!descriptor.IsBuiltIn)
+        {
+            _customConfigKinds.Add(descriptor.Kind);
+        }
+
+        foreach (string alias in descriptor.Aliases)
+        {
+            if (!string.IsNullOrWhiteSpace(alias))
+            {
+                _customConfigKindAliases[alias] = descriptor.Kind;
+            }
+        }
+
+        Interlocked.Increment(ref _version);
         return this;
     }
 
@@ -93,9 +119,13 @@ public sealed partial class HostTypeCatalog
         bool changed = false;
         foreach (string kind in kinds)
         {
-            if (!string.IsNullOrWhiteSpace(kind) && _customConfigKinds.Add(kind))
+            if (!string.IsNullOrWhiteSpace(kind))
             {
-                changed = true;
+                _configDesugarCatalog.RegisterBareKind(kind);
+                if (_customConfigKinds.Add(kind))
+                {
+                    changed = true;
+                }
             }
         }
 
@@ -109,6 +139,7 @@ public sealed partial class HostTypeCatalog
     public HostTypeCatalog RegisterConfigKindAliases(string canonicalKind, params string[] aliases)
     {
         if (string.IsNullOrWhiteSpace(canonicalKind)) return this;
+        _configDesugarCatalog.RegisterBareKind(canonicalKind);
         bool changed = _customConfigKinds.Add(canonicalKind);
         foreach (string alias in aliases)
         {

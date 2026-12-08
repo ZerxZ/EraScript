@@ -1,35 +1,16 @@
 using EraScript.Ast;
+using EraScript.Config;
 using EraScript.Diagnostics;
-using EraScript.Lexing;
 
 namespace EraScript.Parsing;
 
 /// <summary>
-/// 单一职责的 <c>.erc</c> Xmake 风格声明式 DSL 去糖器：
-/// 将 <c>includes(...)</c>、<c>defaults(...)</c>、<c>no_auto_defaults()</c>、<c>chara(...)</c>、<c>set_*</c>/<c>add_*</c>/<c>remove_*</c>
-/// 无损转换为标准 <see cref="IncludeDecl"/> / <see cref="DefaultsDecl"/> / <see cref="ConfigDecl"/> AST。
+/// 单一职责的表驱动 <c>.erc</c> Xmake 风格声明式 DSL 去糖器：
+/// 所有实体块类型、符号化字段、列表字段、复合动词（如 <c>set_range</c>）与单项映射动词（如 <c>set_talent</c> / <c>set_relation</c>）
+/// 均由 <c>[EraConfig]</c> Roslyn 增量源生成器产出的 <see cref="EraConfigDesugarCatalog"/> 单点真源驱动，零硬编码规则副本。
 /// </summary>
 internal static class ErcXmakeDesugarer
 {
-    private static readonly HashSet<string> BuiltInConfigKinds = new(EraLexer.BuiltInConfigKinds, StringComparer.Ordinal);
-
-    /// <summary>
-    /// 在 <c>.erc</c> 文件中将 Xmake 风格声明式作用域语句（<c>includes(...)</c>、顶层 <c>set_*</c>/<c>add_*</c>、
-    /// <c>chara("aria")</c> / <c>talent("bravery")</c> / <c>set_range(min, max)</c> / <c>set_talent(k, v)</c> /
-    /// <c>set_*</c> / <c>add_*</c> / <c>remove_*</c> / <c>*_end()</c>）无损去糖为标准 <see cref="IncludeDecl"/> /
-    /// <see cref="DefaultsDecl"/> / <see cref="ConfigDecl"/> AST 节点，零运行期开销。
-    /// </summary>
-    private static readonly HashSet<string> SymbolicConfigFields = new(StringComparer.Ordinal)
-    {
-        "kind", "scope", "type", "category", "kojo_style", "default",
-        "values", "talents", "expressions", "connections", "tags", "schedule",
-    };
-
-    private static readonly HashSet<string> ArrayConfigFields = new(StringComparer.Ordinal)
-    {
-        "values", "talents", "expressions", "connections", "tags",
-    };
-
     private static EraExpr NormalizeSymbolicConfigExpr(EraExpr expr, HashSet<string> declaredConsts, bool recurseObjects = false)
     {
         switch (expr)
@@ -62,11 +43,14 @@ internal static class ErcXmakeDesugarer
 
     public static IReadOnlyList<EraDecl> Desugar(
         IReadOnlyList<EraDecl> decls,
+        EraConfigDesugarCatalog? desugarCatalog,
         IReadOnlySet<string>? customConfigKinds,
         List<EraDiagnostic> diagnostics)
     {
+        var rules = desugarCatalog ?? EraBuiltInConfigs.DefaultDesugarCatalog;
+
         bool IsConfigKindName(string name) =>
-            BuiltInConfigKinds.Contains(name) || (customConfigKinds?.Contains(name) ?? false);
+            rules.IsConfigKind(name) || (customConfigKinds?.Contains(name) ?? false);
 
         var declaredConsts = new HashSet<string>(StringComparer.Ordinal);
         foreach (var d in decls)
@@ -87,16 +71,20 @@ internal static class ErcXmakeDesugarer
         SourceSpan? openStartSpan = null;
         SourceSpan? openEndSpan = null;
         List<ConfigEntry>? openEntries = null;
-        List<ObjectEntry>? pendingTalentPairs = null;
-        SourceSpan? pendingTalentStartSpan = null;
-        SourceSpan? pendingTalentEndSpan = null;
 
-        void FlushPendingTalentPairs()
+        string? pendingMapTarget = null;
+        List<ObjectEntry>? pendingMapPairs = null;
+        SourceSpan? pendingMapStartSpan = null;
+        SourceSpan? pendingMapEndSpan = null;
+
+        string? EffectiveFieldScope() => openKind == "__defaults__" ? openKey : openKind;
+
+        void FlushPendingMapPairs()
         {
-            if (pendingTalentPairs is null || pendingTalentPairs.Count == 0) return;
-            var span = pendingTalentStartSpan!.Value.Merge(pendingTalentEndSpan!.Value);
-            var objExpr = new ObjectLiteralExpr(pendingTalentPairs.ToArray(), span);
-            var entry = new ConfigEntry("add_talents", objExpr, span);
+            if (pendingMapTarget is null || pendingMapPairs is null || pendingMapPairs.Count == 0) return;
+            var span = pendingMapStartSpan!.Value.Merge(pendingMapEndSpan!.Value);
+            var objExpr = new ObjectLiteralExpr(pendingMapPairs.ToArray(), span);
+            var entry = new ConfigEntry(pendingMapTarget, objExpr, span);
             if (openEntries is not null)
             {
                 openEntries.Add(entry);
@@ -109,14 +97,15 @@ internal static class ErcXmakeDesugarer
                 rootDefaultEndSpan = span;
             }
 
-            pendingTalentPairs = null;
-            pendingTalentStartSpan = null;
-            pendingTalentEndSpan = null;
+            pendingMapTarget = null;
+            pendingMapPairs = null;
+            pendingMapStartSpan = null;
+            pendingMapEndSpan = null;
         }
 
         void FlushRootDefaults()
         {
-            FlushPendingTalentPairs();
+            FlushPendingMapPairs();
             if (rootDefaultEntries.Count == 0) return;
             var span = rootDefaultStartSpan!.Value.Merge(rootDefaultEndSpan!.Value);
             output.Add(new DefaultsDecl(rootDefaultEntries.ToArray(), span));
@@ -127,7 +116,7 @@ internal static class ErcXmakeDesugarer
 
         void FlushOpenEntity()
         {
-            FlushPendingTalentPairs();
+            FlushPendingMapPairs();
             if (openKind is null || openEntries is null) return;
             var span = openStartSpan!.Value.Merge(openEndSpan ?? openStartSpan.Value);
             if (openKind == "__defaults__")
@@ -151,7 +140,7 @@ internal static class ErcXmakeDesugarer
 
         void AppendEntry(ConfigEntry entry)
         {
-            FlushPendingTalentPairs();
+            FlushPendingMapPairs();
             if (openEntries is not null)
             {
                 openEntries.Add(entry);
@@ -212,7 +201,7 @@ internal static class ErcXmakeDesugarer
                     continue;
                 }
 
-                // 1.5 no_auto_defaults() -> 显式阻断从祖先目录 _defaults.erc / defaults.erc 自动继承默认配置
+                // 2. no_auto_defaults() -> 阻断祖先目录 _defaults.erc 自动继承
                 if (name == "no_auto_defaults")
                 {
                     FlushOpenEntity();
@@ -228,7 +217,7 @@ internal static class ErcXmakeDesugarer
                     continue;
                 }
 
-                // 1.6 defaults("chara") / defaults() -> 开启按实体类型限定（或全局）的默认属性块
+                // 3. defaults("chara") / defaults() -> 开启默认属性作用域
                 if (name == "defaults")
                 {
                     FlushOpenEntity();
@@ -263,7 +252,7 @@ internal static class ErcXmakeDesugarer
                     continue;
                 }
 
-                // 2. <kind>_end() / defaults_end() -> 显式闭合当前配置块作用域
+                // 4. <kind>_end() / defaults_end() -> 显式闭合当前作用域
                 if (name.EndsWith("_end", StringComparison.Ordinal) && name.Length > 4 && call.Arguments.Count == 0)
                 {
                     string kindPrefix = name[..^4];
@@ -274,7 +263,7 @@ internal static class ErcXmakeDesugarer
                     }
                 }
 
-                // 3. <kind>("key") / <kind>() -> 开启新的 Xmake 风格配置块作用域
+                // 5. <kind>("key") / <kind>() -> 开启配置块作用域
                 if (IsConfigKindName(name))
                 {
                     FlushOpenEntity();
@@ -309,7 +298,7 @@ internal static class ErcXmakeDesugarer
                     continue;
                 }
 
-                // 3.5 extends("base_key") / inherit("base_key") -> 实体级继承
+                // 6. extends("base_key") / inherit("base_key") -> 实体继承
                 if (name is "extends" or "inherit")
                 {
                     string? baseKey = call.Arguments.Count == 1 && call.Arguments[0].Name is null
@@ -333,27 +322,39 @@ internal static class ErcXmakeDesugarer
                     continue;
                 }
 
-                // 4. set_range(min, max) -> min + max 两个配置条目
-                if (name == "set_range")
+                string? activeScope = EffectiveFieldScope();
+
+                // 7. 源生成器驱动的复合多参数动词（如 [EraConfigCompositeVerb("set_range", "min", "max")]）
+                if (rules.TryGetCompositeVerb(activeScope, name, out var composite))
                 {
-                    if (call.Arguments.Count == 2 && call.Arguments[0].Name is null && call.Arguments[1].Name is null)
+                    int expected = composite.TargetFields.Count;
+                    if (call.Arguments.Count == expected && call.Arguments.All(a => a.Name is null))
                     {
-                        AppendEntry(new ConfigEntry("min", call.Arguments[0].Value, call.Arguments[0].Span));
-                        AppendEntry(new ConfigEntry("max", call.Arguments[1].Value, call.Arguments[1].Span));
+                        for (int i = 0; i < expected; i++)
+                        {
+                            var arg = call.Arguments[i];
+                            EraExpr argVal = composite.SymbolicArgs
+                                ? NormalizeSymbolicConfigExpr(arg.Value, declaredConsts)
+                                : arg.Value;
+                            AppendEntry(new ConfigEntry(composite.TargetFields[i], argVal, arg.Span));
+                        }
                     }
                     else
                     {
                         diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
-                            "set_range(min, max) 需要正好传入 2 个边界参数。", call.Span));
+                            $"{name}({string.Join(", ", composite.TargetFields)}) 需要正好传入 {expected} 个边界参数。", call.Span));
                     }
 
                     continue;
                 }
 
-                // 5. set_talent("bravery", 1) / set_talent(bravery, 1) / set_talent(element, light) -> 聚合进 add_talents 对象
-                if (name == "set_talent")
+                // 8. 源生成器驱动的单项键值映射动词（如 [EraConfigMapVerb("set_talent" / "set_relation" / "set_skill" / "set_schedule_slot")]）
+                if (rules.TryGetMapEntryVerb(activeScope, name, out var mapVerb))
                 {
-                    string? talentKeyName = call.Arguments.Count is 1 or 2 && call.Arguments[0].Name is null
+                    bool validCount = mapVerb.OptionalBoolDefault
+                        ? call.Arguments.Count is 1 or 2
+                        : call.Arguments.Count == 2;
+                    string? mapKey = validCount && call.Arguments[0].Name is null
                         ? call.Arguments[0].Value switch
                         {
                             StringLiteralExpr s => s.Value,
@@ -362,61 +363,38 @@ internal static class ErcXmakeDesugarer
                         }
                         : null;
 
-                    if (talentKeyName is not null &&
-                        (call.Arguments.Count == 1 || call.Arguments[1].Name is null))
+                    if (mapKey is not null && (call.Arguments.Count == 1 || call.Arguments[1].Name is null))
                     {
                         EraExpr valExpr = call.Arguments.Count == 2
-                            ? NormalizeSymbolicConfigExpr(call.Arguments[1].Value, declaredConsts)
+                            ? (mapVerb.SymbolicValue
+                                ? NormalizeSymbolicConfigExpr(call.Arguments[1].Value, declaredConsts)
+                                : call.Arguments[1].Value)
                             : new BoolLiteralExpr(true, call.Span);
-                        pendingTalentPairs ??= [];
-                        pendingTalentStartSpan ??= call.Span;
-                        pendingTalentEndSpan = call.Span;
-                        pendingTalentPairs.Add(new ObjectEntry(false, talentKeyName, valExpr, call.Span));
-                    }
-                    else
-                    {
-                        diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
-                            "set_talent(key, value?) 的第一个参数必须是素質标识符或字符串。", call.Span));
-                    }
 
-                    continue;
-                }
-
-                // 5.5 通用单键映射设置动词：set_relation(k, v) / set_skill(k, v) / set_schedule_slot(slot, loc)
-                if (name is "set_relation" or "set_skill" or "set_schedule_slot")
-                {
-                    string targetCollection = name switch
-                    {
-                        "set_relation" => "add_relations",
-                        "set_skill" => "add_skills",
-                        _ => "add_schedule",
-                    };
-                    string? mapKey = call.Arguments.Count == 2 && call.Arguments[0].Name is null && call.Arguments[1].Name is null
-                        ? call.Arguments[0].Value switch
+                        if (pendingMapTarget is not null && pendingMapTarget != mapVerb.TargetCollection)
                         {
-                            StringLiteralExpr s => s.Value,
-                            IdentExpr id when !declaredConsts.Contains(id.Name) => id.Name,
-                            _ => null,
+                            FlushPendingMapPairs();
                         }
-                        : null;
-                    if (mapKey is not null)
-                    {
-                        EraExpr mapVal = name == "set_schedule_slot"
-                            ? NormalizeSymbolicConfigExpr(call.Arguments[1].Value, declaredConsts)
-                            : call.Arguments[1].Value;
-                        var obj = new ObjectLiteralExpr([new ObjectEntry(false, mapKey, mapVal, call.Span)], call.Span);
-                        AppendEntry(new ConfigEntry(targetCollection, obj, call.Span));
+
+                        pendingMapTarget = mapVerb.TargetCollection;
+                        pendingMapPairs ??= [];
+                        pendingMapStartSpan ??= call.Span;
+                        pendingMapEndSpan = call.Span;
+                        pendingMapPairs.Add(new ObjectEntry(false, mapKey, valExpr, call.Span));
                     }
                     else
                     {
+                        string usage = mapVerb.OptionalBoolDefault
+                            ? $"{name}({mapVerb.KeyParam}, {mapVerb.ValueParam}?)"
+                            : $"{name}({mapVerb.KeyParam}, {mapVerb.ValueParam})";
                         diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
-                            $"{name}(key, value) 需要传入 2 个参数（键名与值）。", call.Span));
+                            $"{usage} 参数非法（首个参数必须是键标识符或字符串）。", call.Span));
                     }
 
                     continue;
                 }
 
-                // 6. set_<key>(v) / set_<key>(v1, v2, ...)
+                // 9. 通用正交动词代数：set_<key>(v, ...) / add_<key>(a, ...) / remove_<key>(a, ...)
                 if (name.StartsWith("set_", StringComparison.Ordinal) && name.Length > 4)
                 {
                     string fieldKey = name[4..];
@@ -427,15 +405,14 @@ internal static class ErcXmakeDesugarer
                         continue;
                     }
 
-                    bool isSymbolic = SymbolicConfigFields.Contains(fieldKey);
-                    bool recurseObj = fieldKey is "schedule" or "talents";
+                    bool isSymbolic = rules.IsSymbolicField(activeScope, fieldKey, out bool recurseObj);
                     EraExpr Wrap(EraExpr e) => isSymbolic ? NormalizeSymbolicConfigExpr(e, declaredConsts, recurseObj) : e;
 
                     EraExpr valExpr;
                     if (call.Arguments.Count == 1)
                     {
                         var single = Wrap(call.Arguments[0].Value);
-                        valExpr = ArrayConfigFields.Contains(fieldKey) && single is not ArrayLiteralExpr and not ObjectLiteralExpr
+                        valExpr = rules.IsArrayField(activeScope, fieldKey) && single is not ArrayLiteralExpr and not ObjectLiteralExpr
                             ? new ArrayLiteralExpr([new ArrayElement(false, single)], call.Span)
                             : single;
                     }
@@ -445,11 +422,11 @@ internal static class ErcXmakeDesugarer
                             call.Arguments.Select(a => new ArrayElement(false, Wrap(a.Value))).ToArray(),
                             call.Span);
                     }
+
                     AppendEntry(new ConfigEntry(fieldKey, valExpr, call.Span));
                     continue;
                 }
 
-                // 7. add_<key>(a, b, ...)
                 if (name.StartsWith("add_", StringComparison.Ordinal) && name.Length > 4)
                 {
                     if (call.Arguments.Count == 0)
@@ -460,8 +437,7 @@ internal static class ErcXmakeDesugarer
                     }
 
                     string fieldKey = name[4..];
-                    bool isSymbolic = SymbolicConfigFields.Contains(fieldKey);
-                    bool recurseObj = fieldKey is "schedule" or "talents";
+                    bool isSymbolic = rules.IsSymbolicField(activeScope, fieldKey, out bool recurseObj);
                     EraExpr Wrap(EraExpr e) => isSymbolic ? NormalizeSymbolicConfigExpr(e, declaredConsts, recurseObj) : e;
 
                     EraExpr valExpr = call.Arguments.Count == 1 && call.Arguments[0].Value is ArrayLiteralExpr or ObjectLiteralExpr
@@ -473,7 +449,6 @@ internal static class ErcXmakeDesugarer
                     continue;
                 }
 
-                // 8. remove_<key>(a, b, ...)
                 if (name.StartsWith("remove_", StringComparison.Ordinal) && name.Length > 7)
                 {
                     if (call.Arguments.Count == 0)
@@ -484,7 +459,7 @@ internal static class ErcXmakeDesugarer
                     }
 
                     string fieldKey = name[7..];
-                    bool isSymbolic = SymbolicConfigFields.Contains(fieldKey);
+                    bool isSymbolic = rules.IsSymbolicField(activeScope, fieldKey, out _);
                     EraExpr Wrap(EraExpr e) => isSymbolic ? NormalizeSymbolicConfigExpr(e, declaredConsts) : e;
 
                     EraExpr valExpr = call.Arguments.Count == 1 && call.Arguments[0].Value is ArrayLiteralExpr

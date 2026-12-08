@@ -608,7 +608,7 @@ public sealed partial class EraLspFeatures
     private static string? DetectActiveConfigBlockKind(
         string[] lines,
         int cursorLine,
-        IReadOnlySet<string>? customConfigKinds = null)
+        HostTypeCatalog? catalog = null)
     {
         for (int i = Math.Min(cursorLine, lines.Length - 1); i >= 0; i--)
         {
@@ -620,27 +620,43 @@ public sealed partial class EraLspFeatures
                 continue;
             }
 
-            if (Regex.IsMatch(trimmed, @"^[A-Za-z_][A-Za-z0-9_]*_end\s*\(\s*\)$") ||
+            if (Regex.IsMatch(trimmed, @"^[\p{L}_][\p{L}\p{Nd}_]*_end\s*\(\s*\)$") ||
                 Regex.IsMatch(trimmed, @"^(?:includes|no_auto_defaults)\s*\("))
             {
                 return null;
             }
 
-            var defMatch = Regex.Match(trimmed, @"^defaults\s*\(\s*(?:""([^""]+)""|([A-Za-z_][A-Za-z0-9_]*))?\s*\)");
+            var defMatch = Regex.Match(trimmed, @"^defaults\s*\(\s*(?:""([^""]+)""|([\p{L}_][\p{L}\p{Nd}_]*))?\s*\)");
             if (defMatch.Success)
             {
-                if (defMatch.Groups[1].Success) return defMatch.Groups[1].Value;
-                if (defMatch.Groups[2].Success) return defMatch.Groups[2].Value;
-                return "defaults";
+                string? target = defMatch.Groups[1].Success
+                    ? defMatch.Groups[1].Value
+                    : defMatch.Groups[2].Success
+                        ? defMatch.Groups[2].Value
+                        : null;
+                if (target is not null &&
+                    catalog is not null &&
+                    catalog.CustomConfigKindAliases.TryGetValue(target, out string? canonicalTarget))
+                {
+                    return canonicalTarget;
+                }
+
+                return target ?? "defaults";
             }
 
-            var m = Regex.Match(trimmed, @"^([A-Za-z_][A-Za-z0-9_]*)\s*\(");
+            var m = Regex.Match(trimmed, @"^([\p{L}_][\p{L}\p{Nd}_]*)\s*\(");
             if (m.Success)
             {
                 string head = m.Groups[1].Value;
+                if (catalog is not null && catalog.CustomConfigKindAliases.TryGetValue(head, out string? canonicalHead))
+                {
+                    return canonicalHead;
+                }
+
                 if (EraLexer.BuiltInConfigKinds.Contains(head) ||
                     head == "mod" ||
-                    (customConfigKinds?.Contains(head) ?? false))
+                    (catalog?.ConfigDesugarCatalog.IsConfigKind(head) ?? false) ||
+                    (catalog?.CustomConfigKinds.Contains(head) ?? false))
                 {
                     return head;
                 }

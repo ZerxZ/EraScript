@@ -65,12 +65,13 @@ public static partial class EraParser
         var lazyStmt = Rec(() => stmtRef!);
         var lazyBlock = Rec(() => blockRef!);
 
-        // 函数/特性参数：支持命名参数 name: expr、.erc 符号实参 enum（如 set_kind(enum)）或位置参数 expr
+        // 函数/特性参数：支持命名参数 name: expr、.erc 符号实参（如 set_kind(enum) / set_tags(indoor, public)）或位置参数 expr
         var callArg = OneOf(
             Try(IdentOrKeywordAsName.Before(Tok(EraTokenKind.Colon)).Then(lazyExpr,
                 (name, val) => new EraCallArg(name.Text, val, name.Span.Merge(val.Span)))),
-            Try(Tok(EraTokenKind.Enum).Before(Lookahead(OneOf(Tok(EraTokenKind.RParen), Tok(EraTokenKind.Comma))))
-                .Select(tok => new EraCallArg(null, new IdentExpr("enum", tok.Span), tok.Span))),
+            Try(OneOf(Tok(EraTokenKind.Enum), Tok(EraTokenKind.Public), Tok(EraTokenKind.Private))
+                .Before(Lookahead(OneOf(Tok(EraTokenKind.RParen), Tok(EraTokenKind.Comma))))
+                .Select(tok => new EraCallArg(null, new IdentExpr(tok.Text, tok.Span), tok.Span))),
             lazyExpr.Select(val => new EraCallArg(null, val, val.Span)));
 
         var argList = callArg.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma))
@@ -1169,7 +1170,8 @@ public static partial class EraParser
             filePath,
             fileKind,
             customConfigKinds: catalog?.CustomConfigKinds,
-            customConfigKindAliases: catalog?.CustomConfigKindAliases);
+            customConfigKindAliases: catalog?.CustomConfigKindAliases,
+            configDesugarCatalog: catalog?.ConfigDesugarCatalog);
     }
 
     internal static (EraScriptFile? Ast, IReadOnlyList<EraDiagnostic> Diagnostics) ParseEraCode(
@@ -1178,7 +1180,8 @@ public static partial class EraParser
         EraFileKind fileKind,
         int startLine = 1,
         IReadOnlySet<string>? customConfigKinds = null,
-        IReadOnlyDictionary<string, string>? customConfigKindAliases = null)
+        IReadOnlyDictionary<string, string>? customConfigKindAliases = null,
+        Config.EraConfigDesugarCatalog? configDesugarCatalog = null)
     {
         var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine, customConfigKindAliases);
         if (lexDiags.Count > 0)
@@ -1194,7 +1197,7 @@ public static partial class EraParser
             if (fileKind == EraFileKind.Config)
             {
                 var desugarDiags = new List<EraDiagnostic>();
-                finalDecls = ErcXmakeDesugarer.Desugar(finalDecls, customConfigKinds, desugarDiags);
+                finalDecls = ErcXmakeDesugarer.Desugar(finalDecls, configDesugarCatalog, customConfigKinds, desugarDiags);
                 if (desugarDiags.Count > 0)
                 {
                     return (new EraScriptFile(filePath, finalDecls, fileKind), desugarDiags);
@@ -1210,7 +1213,7 @@ public static partial class EraParser
         IReadOnlyList<EraDecl> finalRecovered = recoveredDecls;
         if (fileKind == EraFileKind.Config && recoveredDecls.Count > 0)
         {
-            finalRecovered = ErcXmakeDesugarer.Desugar(recoveredDecls, customConfigKinds, parseDiags);
+            finalRecovered = ErcXmakeDesugarer.Desugar(recoveredDecls, configDesugarCatalog, customConfigKinds, parseDiags);
         }
 
         var partialAst = finalRecovered.Count > 0 ? new EraScriptFile(filePath, finalRecovered, fileKind) : null;

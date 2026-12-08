@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using EraScript.Ast;
+using EraScript.Config;
 using EraScript.Parsing;
 using EraScript.Semantics;
 
@@ -118,13 +119,9 @@ public static class ErcVisualCodec
         return doc;
     }
 
-    private static readonly HashSet<string> ArrayVerbConfigFields = new(StringComparer.Ordinal)
+    public static string ToSource(ErcVisualDocument doc, HostTypeCatalog? catalog = null)
     {
-        "values", "talents", "expressions", "connections", "tags",
-    };
-
-    public static string ToSource(ErcVisualDocument doc)
-    {
+        var desugarRules = catalog?.ConfigDesugarCatalog ?? EraBuiltInConfigs.DefaultDesugarCatalog;
         var sb = new StringBuilder();
 
         foreach (string c in doc.HeaderComments)
@@ -175,7 +172,7 @@ public static class ErcVisualCodec
             sb.AppendLine(")");
             foreach (var f in doc.Defaults)
             {
-                sb.Append("    ").AppendLine(FormatXmakeVerbLine(f));
+                sb.Append("    ").AppendLine(FormatXmakeVerbLine(f, doc.DefaultsTargetKind, desugarRules));
             }
 
             sb.AppendLine();
@@ -195,14 +192,14 @@ public static class ErcVisualCodec
             sb.AppendLine(")");
             foreach (var f in blk.Fields)
             {
-                sb.Append("    ").AppendLine(FormatXmakeVerbLine(f));
+                sb.Append("    ").AppendLine(FormatXmakeVerbLine(f, blk.Kind, desugarRules));
             }
         }
 
         return sb.ToString().TrimEnd() + "\n";
     }
 
-    private static string FormatXmakeVerbLine(ErcFieldItem f)
+    private static string FormatXmakeVerbLine(ErcFieldItem f, string? activeKind, EraConfigDesugarCatalog desugarRules)
     {
         if (f.Key == "extends")
         {
@@ -224,7 +221,7 @@ public static class ErcVisualCodec
 
         if (f.ValueType == "string_array" &&
             f.ArrayValues is { Count: > 0 } &&
-            (f.ArrayValues.Count > 1 || ArrayVerbConfigFields.Contains(f.Key)))
+            (f.ArrayValues.Count > 1 || desugarRules.IsArrayField(activeKind, f.Key)))
         {
             return $"set_{f.Key}({string.Join(", ", f.ArrayValues.Select(Quote))})";
         }

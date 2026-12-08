@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using EraScript.Ast;
+using EraScript.Attributes;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
 using EraScript.Parsing;
@@ -36,27 +37,59 @@ public sealed class EraModSandboxProfile
 }
 
 /// <summary>
-/// Steam 创意工坊 / 本地 Mod 清单模型（支持从 <c>mod.json</c> 或 <c>mod.erc</c> 声明式加载，零引擎/Steam SDK 耦合）。
+/// Steam 创意工坊 / 本地 Mod 清单模型（支持从 <c>mod.json</c> 或 <c>mod.erc</c> 声明式加载，由 <c>[EraConfig("mod")]</c> 零反射水合，零引擎/Steam SDK 耦合）。
 /// </summary>
-public sealed class EraModManifest
+[EraConfig("mod", AllowExtends = false, Description = "声明社区 Mod 包清单配置块。")]
+public sealed partial class EraModManifest
 {
+    [EraConfigKey]
     public string Id { get; set; } = "";
+
+    [EraConfigField(Description = "设置 Mod 显示名称", Snippet = "set_name(\"${1:Mod 名称}\")")]
     public string Name { get; set; } = "";
+
+    [EraConfigField(Description = "设置 Mod 版本号（SemVer）", Snippet = "set_version(\"${1:1.0.0}\")")]
     public string Version { get; set; } = "0.1.0";
+
+    [EraConfigField(Description = "设置 Mod 作者署名", Snippet = "set_author(\"${1:作者}\")")]
     public string Author { get; set; } = "";
+
+    [EraName("desc")]
+    [EraConfigField(Aliases = ["description"], Description = "设置 Mod 简介说明", Snippet = "set_desc(\"${1:Mod 说明}\")")]
     public string Description { get; set; } = "";
+
+    [EraConfigField(Description = "设置兼容的最低宿主游戏版本号", Snippet = "set_min_game_version(\"${1:0.2.0}\")")]
     public string? MinGameVersion { get; set; }
+
     /// <summary>可选：Steam 创意工坊物品 ID（PublishedFileId），由 <c>mod.json</c> 或工坊目录名自动填充。</summary>
+    [EraConfigField(Description = "设置创意工坊条目 ID", Snippet = "set_workshop_id(${1:10001})")]
     public ulong? WorkshopId { get; set; }
+
     /// <summary>同拓扑层级加载优先级（数值越小越先加载，后加载的 Mod 拥有更高覆盖权）。</summary>
+    [EraConfigField(Description = "设置同层拓扑加载权重（越小越先加载）", Snippet = "set_load_order(${1:100})")]
     public int LoadOrder { get; set; }
+
     /// <summary>是否允许该 Mod 覆盖本体（Base Game）同名文件；默认 <c>false</c>（仅追加新内容，防止恶意劫持核心脚本）。</summary>
+    [EraName("allow_override_base")]
+    [EraConfigField(Aliases = ["allow_override_base_files"], Description = "是否允许覆写宿主基础包同名文件", Snippet = "set_allow_override_base(${1:false})")]
     public bool AllowOverrideBaseFiles { get; set; }
+
+    [EraConfigField(Description = "声明强依赖的前置 Mod ID 列表", Snippet = "set_dependencies(\"${1:other_mod}\")")]
     public List<EraModDependency> Dependencies { get; set; } = [];
+
+    [EraConfigField(Description = "声明软性后置加载约束", Snippet = "set_load_after(\"${1:other_mod}\")")]
     public List<string> LoadAfter { get; set; } = [];
+
+    [EraConfigField(Description = "声明软性前置加载约束", Snippet = "set_load_before(\"${1:other_mod}\")")]
     public List<string> LoadBefore { get; set; } = [];
+
+    [EraConfigField(Description = "声明互斥冲突的 Mod ID 列表", Snippet = "set_incompatible_with(\"${1:conflict_mod}\")")]
     public List<string> IncompatibleWith { get; set; } = [];
+
+    [EraConfigField(Symbolic = true, Description = "设置 Mod 分类标签", Snippet = "set_tags(${1:story})")]
     public List<string> Tags { get; set; } = [];
+
+    [EraIgnore]
     public EraModSandboxProfile Sandbox { get; set; } = new();
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -82,7 +115,8 @@ public sealed class EraModManifest
 
     public static EraModManifest FromErc(string ercSource, string filePath = "mod.erc", ulong? fallbackWorkshopId = null)
     {
-        var modCatalog = HostTypeCatalog.CreateStandalone().RegisterConfigKind("mod");
+        var modCatalog = HostTypeCatalog.CreateStandalone();
+        RegisterToCatalog(modCatalog);
         var (ast, diags) = EraParser.Parse(ercSource, filePath, modCatalog);
         if (ast is null || diags.Any(d => d.Severity == DiagnosticSeverity.Error))
         {
@@ -92,52 +126,15 @@ public sealed class EraModManifest
         var cfg = ast.Declarations.OfType<ConfigDecl>().FirstOrDefault(c => c.Kind.Equals("mod", StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidDataException($"{filePath} 中未找到 mod(...) 配置块。");
 
-        var manifest = new EraModManifest
+        var manifest = FromConfigDecl(cfg);
+        if (manifest.WorkshopId is null || manifest.WorkshopId == 0)
         {
-            Id = cfg.Key ?? "",
-            WorkshopId = fallbackWorkshopId,
-        };
-
-        foreach (var e in cfg.Entries)
-        {
-            switch (e.Key)
-            {
-                case "name" when e.Value is StringLiteralExpr s: manifest.Name = s.Value; break;
-                case "version" when e.Value is StringLiteralExpr s: manifest.Version = s.Value; break;
-                case "author" when e.Value is StringLiteralExpr s: manifest.Author = s.Value; break;
-                case "desc" or "description" when e.Value is StringLiteralExpr s: manifest.Description = s.Value; break;
-                case "min_game_version" when e.Value is StringLiteralExpr s: manifest.MinGameVersion = s.Value; break;
-                case "workshop_id" when e.Value is IntLiteralExpr iv && iv.Value > 0: manifest.WorkshopId = (ulong)iv.Value; break;
-                case "load_order" when e.Value is IntLiteralExpr iv: manifest.LoadOrder = (int)iv.Value; break;
-                case "allow_override_base" when e.Value is BoolLiteralExpr bv: manifest.AllowOverrideBaseFiles = bv.Value; break;
-                case "dependencies" or "add_dependencies":
-                    foreach (string dep in ReadStringList(e.Value)) manifest.Dependencies.Add(new EraModDependency(dep));
-                    break;
-                case "load_after" or "add_load_after":
-                    manifest.LoadAfter.AddRange(ReadStringList(e.Value));
-                    break;
-                case "load_before" or "add_load_before":
-                    manifest.LoadBefore.AddRange(ReadStringList(e.Value));
-                    break;
-                case "incompatible_with" or "add_incompatible_with":
-                    manifest.IncompatibleWith.AddRange(ReadStringList(e.Value));
-                    break;
-                case "tags" or "add_tags":
-                    manifest.Tags.AddRange(ReadStringList(e.Value));
-                    break;
-            }
+            manifest.WorkshopId = fallbackWorkshopId;
         }
 
         if (string.IsNullOrWhiteSpace(manifest.Name)) manifest.Name = manifest.Id;
         return manifest;
     }
-
-    private static IEnumerable<string> ReadStringList(EraExpr expr) => expr switch
-    {
-        StringLiteralExpr s => [s.Value],
-        ArrayLiteralExpr arr => arr.Elements.Select(el => el.Expression).OfType<StringLiteralExpr>().Select(s => s.Value),
-        _ => [],
-    };
 }
 
 /// <summary>单个已发现的 Mod 包（绑定独立的只读沙箱虚拟文件系统）。</summary>

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using EraScript.Ast;
+using EraScript.Config;
 using EraScript.Diagnostics;
 using EraScript.Lexing;
 using EraScript.Lsp.Protocol;
@@ -487,19 +488,26 @@ public sealed partial class EraLspFeatures
             }
         }
 
-        string? activeKind = DetectActiveConfigBlockKind(doc.Lines, pos.Line, doc.Catalog.CustomConfigKinds);
+        string? activeKind = DetectActiveConfigBlockKind(doc.Lines, pos.Line, doc.Catalog);
 
-        // 2b. defaults(|) -> 补全可限定的配置实体类型
+        // 2b. defaults(|) -> 从 [EraConfig] 注册表动态补全所有可限定的配置实体类型
         if (Regex.IsMatch(prefix, @"\bdefaults\s*\(\s*(?:""[^""]*|[A-Za-z_0-9]*)$"))
         {
-            return
-            [
-                new LspCompletionItem("chara", LspCompletionItemKind.Keyword, "角色默认属性块"),
-                new LspCompletionItem("talent", LspCompletionItemKind.Keyword, "素質默认属性块"),
-                new LspCompletionItem("item", LspCompletionItemKind.Keyword, "道具默认属性块"),
-                new LspCompletionItem("location", LspCompletionItemKind.Keyword, "场景地点默认属性块"),
-                new LspCompletionItem("flag", LspCompletionItemKind.Keyword, "标志默认属性块"),
-            ];
+            var defaultKinds = new List<LspCompletionItem>();
+            var seenKinds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var d in doc.Catalog.ConfigDesugarCatalog.Descriptors.Values)
+            {
+                if (d.KeyOptional || d.Kind == "mod" || !seenKinds.Add(d.Kind)) continue;
+                defaultKinds.Add(new LspCompletionItem(d.Kind, LspCompletionItemKind.Keyword, d.Description));
+            }
+
+            foreach (string customKind in doc.Catalog.CustomConfigKinds)
+            {
+                if (customKind == "mod" || !seenKinds.Add(customKind)) continue;
+                defaultKinds.Add(new LspCompletionItem(customKind, LspCompletionItemKind.Keyword, $"宿主扩展配置块 '{customKind}' 默认属性"));
+            }
+
+            return defaultKinds;
         }
 
         // 2c. extends(|) / inherit(|) -> 按当前配置块类型补全工作区已有同类型基类实体键
@@ -717,14 +725,14 @@ public sealed partial class EraLspFeatures
         var itemsOut = new List<LspCompletionItem>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
-        void AddVerb(string label, int kind, string detail, string snippet, string sortPrefix)
+        void AddVerb(string label, int kind, string detail, string snippet, string sortPrefix, string? customDoc = null)
         {
             if (!seen.Add(label)) return;
             itemsOut.Add(new LspCompletionItem(
                 label,
                 kind,
                 detail,
-                MakeDoc(BuiltInDocs.GetValueOrDefault(label)),
+                MakeDoc(customDoc ?? BuiltInDocs.GetValueOrDefault(label)),
                 snippet,
                 LspInsertTextFormat.Snippet,
                 SortText: sortPrefix + label));
@@ -735,23 +743,49 @@ public sealed partial class EraLspFeatures
 
         void AddTopLevelConfigBlocks(string sortTier)
         {
-            if (isModManifest)
+            if (isModManifest && doc.Catalog.ConfigDesugarCatalog.TryGetDescriptor("mod", out var modDesc))
             {
                 AddVerb(
-                    "mod",
+                    modDesc.Kind,
                     LspCompletionItemKind.Keyword,
-                    "声明社区 Mod 清单配置块",
-                    "mod(\"${1:mod_id}\")\n    set_name(\"${2:Mod 名称}\")\n    set_version(\"${3:1.0.0}\")\n    set_author(\"${4:作者}\")",
-                    $"{sortTier}_00_");
+                    modDesc.Description,
+                    modDesc.TopLevelSnippet,
+                    $"{sortTier}_00_",
+                    $"【mod.erc】{modDesc.Description}");
             }
 
-            for (int i = 0; i < ErcTopLevelBlocks.Length; i++)
+            int idx = 1;
+            foreach (var d in EraBuiltInConfigs.AllDescriptors)
             {
-                var b = ErcTopLevelBlocks[i];
-                AddVerb(b.Label, LspCompletionItemKind.Keyword, b.Detail, b.Snippet, $"{sortTier}_{i + 1:D2}_");
+                AddVerb(
+                    d.Kind,
+                    LspCompletionItemKind.Keyword,
+                    d.Description,
+                    d.TopLevelSnippet,
+                    $"{sortTier}_{idx++:D2}_",
+                    $"【.erc】{d.Description}");
+            }
+
+            for (int i = 0; i < ErcStructuralBlocks.Length; i++)
+            {
+                var b = ErcStructuralBlocks[i];
+                AddVerb(b.Label, LspCompletionItemKind.Keyword, b.Detail, b.Snippet, $"{sortTier}_{idx++:D2}_");
             }
 
             int customIdx = 50;
+            foreach (var d in doc.Catalog.ConfigDesugarCatalog.Descriptors.Values)
+            {
+                if (d.IsBuiltIn || (d.Kind == "mod" && isModManifest)) continue;
+                string tag = d.Kind == "mod" ? "mod.erc" : ".erc";
+                AddVerb(
+                    d.Kind,
+                    LspCompletionItemKind.Keyword,
+                    d.Description,
+                    d.TopLevelSnippet,
+                    $"{sortTier}_{customIdx++:D2}_",
+                    $"【{tag}】{d.Description}");
+            }
+
             foreach (string customKind in doc.Catalog.CustomConfigKinds)
             {
                 if (customKind == "mod" && isModManifest) continue;
@@ -769,12 +803,12 @@ public sealed partial class EraLspFeatures
             AddTopLevelConfigBlocks("0");
         }
 
-        var blockVerbs = GetErcVerbsForKind(activeKind);
+        var blockVerbs = GetErcVerbsForKind(doc, activeKind);
         string verbPriority = isIndented && activeKind is not null ? "0_" : "1_";
-        for (int i = 0; i < blockVerbs.Length; i++)
+        for (int i = 0; i < blockVerbs.Count; i++)
         {
             var v = blockVerbs[i];
-            AddVerb(v.Label, LspCompletionItemKind.Method, v.Detail, v.Snippet, $"{verbPriority}{i:D2}_");
+            AddVerb(v.Name, LspCompletionItemKind.Method, v.Detail, v.Snippet, $"{verbPriority}{i:D2}_", v.Documentation);
         }
 
         if (isIndented && activeKind is not null)
@@ -790,119 +824,24 @@ public sealed partial class EraLspFeatures
         return null;
     }
 
-    private static (string Label, string Detail, string Snippet)[] GetErcVerbsForKind(string? activeKind) => activeKind switch
+    private static IReadOnlyList<EraConfigVerbDescriptor> GetErcVerbsForKind(AnalyzedDocument doc, string? activeKind)
     {
-        "chara" =>
-        [
-            ("extends", "继承基类角色模板属性与素質", "extends(\"${1:base_chara}\")"),
-            ("set_id", "设置角色唯一数值 ID", "set_id(${1:1001})"),
-            ("set_name", "设置角色全名", "set_name(\"${1:名字}\")"),
-            ("set_call_name", "设置角色日常称呼", "set_call_name(\"${1:称呼}\")"),
-            ("set_color", "设置角色主题色（Hex）", "set_color(\"${1:#60a5fa}\")"),
-            ("set_kojo_style", "设置口上语气风格标签（免引号）", "set_kojo_style(${1|cheerful,cool,gentle,shy,energetic,polite|})"),
-            ("set_bio", "设置角色人物简介", "set_bio(\"${1:简介}\")"),
-            ("add_talents", "追加布尔素質列表（免引号）", "add_talents(${1:barista_ace})"),
-            ("set_talents", "覆写角色布尔素質列表（免引号）", "set_talents(${1:barista_ace})"),
-            ("remove_talents", "移除从默认模板继承的素質（免引号）", "remove_talents(${1:cheerful})"),
-            ("set_talent", "设置分级或枚举素質值（免引号）", "set_talent(${1:bravery}, ${2:1})"),
-            ("set_expressions", "覆写角色允许的表情白名单（免引号）", "set_expressions(${1:normal}, ${2:smile})"),
-            ("add_expressions", "追加角色可用的立绘表情（免引号）", "add_expressions(${1:smile})"),
-            ("set_skills", "设置技能等级表", "set_skills({ ${1:cooking}: ${2:1} })"),
-            ("set_skill", "设置单个技能初始等级", "set_skill(${1:cooking}, ${2:1})"),
-            ("set_relations", "设置与其他角色的关系相性", "set_relations({ ${1:aria}: ${2:100} })"),
-            ("set_relation", "设置与单个角色的关系相性", "set_relation(${1:aria}, ${2:100})"),
-            ("set_favor", "设置初始好感度", "set_favor(${1:0})"),
-            ("set_stamina", "设置初始体力", "set_stamina(${1:1000})"),
-            ("set_energy", "设置初始精力", "set_energy(${1:1000})"),
-            ("set_schedule", "设置日程地点安排（免引号）", "set_schedule({ morning: ${1:counter}, afternoon: ${2:counter}, evening: ${3:terrace} })"),
-            ("set_schedule_slot", "设置单个时段的所在地点", "set_schedule_slot(${1|morning,afternoon,evening,night|}, ${2:counter})"),
-            ("chara_end", "显式结束当前 chara 作用域", "chara_end()"),
-        ],
-        "talent" =>
-        [
-            ("extends", "继承基类素質定义", "extends(\"${1:base_talent}\")"),
-            ("set_name", "设置素質显示名称", "set_name(\"${1:名称}\")"),
-            ("set_category", "设置素質分类（免引号）", "set_category(${1|personality,skill,faction,physical,status,background|})"),
-            ("set_desc", "设置素質描述", "set_desc(\"${1:描述}\")"),
-            ("set_order", "设置显示排序权重", "set_order(${1:10})"),
-            ("set_kind", "设置素質形态：bool / graded / enum（免引号）", "set_kind(${1|bool,graded,enum|})"),
-            ("set_range", "设置 graded 素質取值区间 (min, max)", "set_range(${1:-1}, ${2:1})"),
-            ("set_min", "设置 graded 素質最小值下限", "set_min(${1:-1})"),
-            ("set_max", "设置 graded 素質最大值上限", "set_max(${1:1})"),
-            ("set_default", "设置默认值", "set_default(${1:0})"),
-            ("set_values", "设置 enum 素質允许的离散值列表（免引号）", "set_values(${1:light}, ${2:dark})"),
-            ("set_labels", "设置分级/枚举值对应的显示文案映射", "set_labels({ ${1:key}: \"${2:显示名}\" })"),
-            ("set_hidden", "是否对玩家界面隐藏", "set_hidden(${1:false})"),
-            ("talent_end", "显式结束当前 talent 作用域", "talent_end()"),
-        ],
-        "flag" =>
-        [
-            ("extends", "继承基类标志定义", "extends(\"${1:base_flag}\")"),
-            ("set_name", "设置标志显示名称", "set_name(\"${1:名称}\")"),
-            ("set_scope", "设置作用域（global / chara / session，免引号）", "set_scope(${1|global,chara,session|})"),
-            ("set_type", "设置标志类型（bool / int / float / string，免引号）", "set_type(${1|bool,int,float,string|})"),
-            ("set_default", "设置默认值", "set_default(${1:false})"),
-            ("set_desc", "设置标志说明", "set_desc(\"${1:说明}\")"),
-            ("flag_end", "显式结束当前 flag 作用域", "flag_end()"),
-        ],
-        "item" =>
-        [
-            ("extends", "继承基类道具模板", "extends(\"${1:base_item}\")"),
-            ("set_name", "设置道具名称", "set_name(\"${1:名称}\")"),
-            ("set_category", "设置道具分类（免引号）", "set_category(${1|consumable,ingredient,equipment,gift,key_item,book|})"),
-            ("set_consumable", "是否为消耗品", "set_consumable(${1:true})"),
-            ("set_max_stack", "最大堆叠上限", "set_max_stack(${1:99})"),
-            ("set_desc", "设置道具说明", "set_desc(\"${1:说明}\")"),
-            ("set_price", "设置价格", "set_price(${1:100})"),
-            ("set_tags", "设置道具标签（免引号）", "set_tags(${1:shop})"),
-            ("add_tags", "追加道具标签（免引号）", "add_tags(${1:gift})"),
-            ("item_end", "显式结束当前 item 作用域", "item_end()"),
-        ],
-        "location" =>
-        [
-            ("extends", "继承基类地点模板", "extends(\"${1:base_location}\")"),
-            ("set_name", "设置地点名称", "set_name(\"${1:名称}\")"),
-            ("set_desc", "设置地点说明", "set_desc(\"${1:说明}\")"),
-            ("set_connections", "覆写相邻可通行地点列表（免引号）", "set_connections(${1:counter})"),
-            ("add_connections", "追加相邻可通行地点（免引号）", "add_connections(${1:terrace})"),
-            ("set_tags", "设置地点场景标签（免引号）", "set_tags(${1:indoor}, ${2:public})"),
-            ("add_tags", "追加地点场景标签（免引号）", "add_tags(${1:event})"),
-            ("location_end", "显式结束当前 location 作用域", "location_end()"),
-        ],
-        "game" =>
-        [
-            ("set_name", "设置游戏标题", "set_name(\"${1:标题}\")"),
-            ("set_version", "设置游戏版本号", "set_version(\"${1:0.1.0}\")"),
-            ("set_min_save_version", "设置兼容的最低存档版本", "set_min_save_version(\"${1:0.1.0}\")"),
-            ("set_starting_coins", "设置初始资金", "set_starting_coins(${1:300})"),
-            ("game_end", "显式结束当前 game 作用域", "game_end()"),
-        ],
-        "mod" =>
-        [
-            ("set_name", "设置 Mod 显示名称", "set_name(\"${1:Mod 名称}\")"),
-            ("set_version", "设置 Mod 版本号（SemVer）", "set_version(\"${1:1.0.0}\")"),
-            ("set_author", "设置 Mod 作者署名", "set_author(\"${1:作者}\")"),
-            ("set_desc", "设置 Mod 简介说明", "set_desc(\"${1:Mod 说明}\")"),
-            ("set_min_game_version", "设置兼容的最低宿主游戏版本", "set_min_game_version(\"${1:0.2.0}\")"),
-            ("set_workshop_id", "设置创意工坊 ID", "set_workshop_id(\"${1:ws_10001}\")"),
-            ("set_load_order", "设置同层拓扑加载权重", "set_load_order(${1:100})"),
-            ("set_allow_override_base", "是否允许覆写宿主基础包配置", "set_allow_override_base(${1:false})"),
-            ("add_dependencies", "追加强依赖前置 Mod（支持 @>=1.0.0）", "add_dependencies(\"${1:other_mod@>=1.0.0}\")"),
-            ("add_load_after", "追加软性后置加载约束", "add_load_after(\"${1:other_mod}\")"),
-            ("add_load_before", "追加软性前置加载约束", "add_load_before(\"${1:other_mod}\")"),
-            ("add_incompatible_with", "声明互斥冲突 Mod ID", "add_incompatible_with(\"${1:conflict_mod}\")"),
-            ("mod_end", "显式结束当前 mod 作用域", "mod_end()"),
-        ],
-        _ =>
-        [
-            ("set_stamina", "默认体力", "set_stamina(${1:1000})"),
-            ("set_energy", "默认精力", "set_energy(${1:1000})"),
-            ("add_talents", "追加默认素質", "add_talents(${1:cheerful})"),
-            ("set_talent", "设置默认分级或枚举素質", "set_talent(${1:bravery}, ${2:1})"),
-            ("set_schedule", "默认日程安排", "set_schedule({ morning: ${1:counter} })"),
-            ("defaults_end", "显式结束当前 defaults 作用域", "defaults_end()"),
-        ],
-    };
+        if (doc.Catalog.ConfigDesugarCatalog.TryGetDescriptor(activeKind, out var desc))
+        {
+            return desc.Verbs;
+        }
+
+        if (!string.IsNullOrEmpty(activeKind) && activeKind != "defaults")
+        {
+            return
+            [
+                new("extends", new FunctionType([("base_key", EraType.String, false)], EraType.Void), $"继承基类 {activeKind} 实体", BuiltInDocs["extends"], "extends(\"${1:base_key}\")"),
+                new($"{activeKind}_end", new FunctionType([], EraType.Void), $"显式结束当前 {activeKind} 作用域", $"【.erc】显式闭合当前 `{activeKind}(...)` 作用域块。", $"{activeKind}_end()"),
+            ];
+        }
+
+        return DefaultErcScopeVerbs;
+    }
 
     private static bool IsInsideUnclosedDoubleQuote(string text)
     {

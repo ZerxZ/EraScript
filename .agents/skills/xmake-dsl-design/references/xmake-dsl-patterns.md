@@ -86,3 +86,6 @@ diagnostics (`ERA207`, `ERA217`, `ERA222`, `ERA228`, `ERA229`), `LuaEmitter`, `P
 | `add_<k>(a, b, ...)` | `ConfigEntry("add_" + k, ArrayLiteralExpr([a, b, ...]))` (or single map/array arg as-is) |
 | `remove_<k>(a, b, ...)` | `ConfigEntry("remove_" + k, ArrayLiteralExpr([a, b, ...]))` |
 | `<kind>_end()` / `defaults_end()` / `mod_end()` | Optional explicit scope terminator |
+
+### Single-Source `.erc` Schema Generation (`[EraConfig]`)
+All 6 built-in `.erc` blocks (`EraBuiltInConfigs`), `EraModManifest` (`mod.erc`), and downstream host custom `.erc` blocks are declared with `[EraConfig]` (`EraConfigGenerator`). Never hardcode duplicate desugaring field sets or LSP verb tables — decorate a `partial class` with `[EraConfig("recipe", RegistryName = "Recipes")]` (`[EraConfigField(Symbolic = true)]`, `[EraConfigCompositeVerb]`, `[EraConfigMapVerb]`) and call `RecipeConfig.RegisterToCatalog(catalog)` so `ErcXmakeDesugarer`, `HostTypeCatalog`, `ErcVisualCodec`, `FromConfigDecl`, and `EraLspFeatures` share one generated `EraConfigKindDescriptor`.

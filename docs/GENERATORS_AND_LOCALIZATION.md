@@ -45,6 +45,46 @@ public sealed partial class AudioModule
 - `[EraSerializable]`：由 `EraSerializerGenerator` 为 `partial class` / `partial record` 生成零反射、NativeAOT 友好的双向 `IEraFormatter<T>` 并通过 `[ModuleInitializer]` 自动注册，支持存档数据跨 4 大 VM 后端无损往返；
 - `[EraName("custom")]` / `[EraIgnore]`：仅在个别成员需要自定义名称或排除导出时使用。
 
+### 1.3 `[EraConfig]` — `.erc` Xmake DSL 单点真源去糖、LSP 元数据与零反射反序列化
+
+内置 6 大 `.erc` 配置块（`EraGameConfig` / `EraCharaConfig` / `EraTalentConfig` / `EraFlagConfig` / `EraItemConfig` / `EraLocationConfig`）、`EraModManifest`（`mod.erc`）以及下游宿主自定义的领域 `.erc` 配置块，统一由 `EraConfigGenerator`（`[EraConfig]`）在编译期生成单点真源描述符与零反射 AST 读取器，彻底消除手写去糖表、`switch` 反序列化与 LSP 动词签名副本：
+
+```csharp
+using EraScript.Attributes;
+
+[EraConfig("recipe", RegistryName = "Recipes", Aliases = ["配方"], Description = "咖啡馆饮品配方配置块。")]
+[EraConfigCompositeVerb("set_temp_range", "min_temp", "max_temp", Description = "设置最佳饮用温度区间")]
+public sealed partial class RecipeConfig
+{
+    [EraConfigKey]
+    public string Key { get; set; } = "";
+
+    public string? Extends { get; set; }
+
+    [EraConfigField(Description = "设置配方名称")]
+    public string Name { get; set; } = "";
+
+    [EraConfigField(Description = "设置配方售价")]
+    public int Price { get; set; }
+
+    [EraConfigField(Symbolic = true, Description = "设置配方分类（免引号）")]
+    public string Category { get; set; } = "";
+
+    [EraConfigField(Symbolic = true, AllowRemoveVerb = true, Description = "设置口味标签（免引号）")]
+    public List<string> Tags { get; set; } = [];
+
+    [EraConfigMapVerb("set_ingredient", KeyParam = "item", ValueParam = "amount", Description = "设置单种原料用量")]
+    public Dictionary<string, int> Ingredients { get; set; } = new(StringComparer.Ordinal);
+
+    public int MinTemp { get; set; }
+    public int MaxTemp { get; set; }
+}
+```
+
+源生成器会自动生成：
+- `RecipeConfig.ConfigDescriptor`（`EraConfigKindDescriptor`）与 `RecipeConfig.RegisterToCatalog(catalog)`：一次性将配置块名称、多语种别名、`Symbolic` 免引号符号字段、数组/映射集合动词、`[EraConfigCompositeVerb]` 复合动词、`[EraConfigMapVerb]` 单项键值动词、`RegistryName` 强类型全局注册表（如 `.ers` 中的 `Recipes.latte.price`）以及 LSP 悬停文档/参数签名/代码片段同步给 `ErcXmakeDesugarer`、`HostTypeCatalog`、`ErcVisualCodec` 与 `EraLspFeatures`；
+- `RecipeConfig.FromConfigDecl(ConfigDecl, IEnumerable<ConfigEntry>? inheritedDefaults)` 与 `ApplyConfigEntries(...)`：零反射将去糖后的 `.erc` AST（含 `defaults(...)` 与 `set_*`/`add_*`/`remove_*` 增量集合操作）直接反序列化为强类型 C# 对象。
+
 ---
 
 ## 2. Jai 风格编译工作台（`EraWorkspace` & `build.ers`）

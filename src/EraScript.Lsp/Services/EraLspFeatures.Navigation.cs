@@ -84,13 +84,13 @@ public sealed partial class EraLspFeatures
             }
         }
 
-        // 2. .erc 动词签名与文档悬停（内置 + 任意自定义 set_<key>/add_<key>/remove_<key>）
+        // 2. .erc 动词签名与文档悬停（由 [EraConfig] 源生成元数据表驱动 + 任意自定义 set_<key>/add_<key>/remove_<key>）
         if (doc.FileKind == EraFileKind.Config)
         {
-            if (ErcVerbSignatures.TryGetValue(word, out var ercSig))
+            if (TryResolveErcVerbInfo(doc, pos.Line, word, out var ercSig, out var eDoc))
             {
                 string md = $"```eraconfig\n{word}{ercSig}\n```";
-                if (BuiltInDocs.TryGetValue(word, out var eDoc)) md += $"\n\n{eDoc}";
+                if (!string.IsNullOrWhiteSpace(eDoc)) md += $"\n\n{eDoc}";
                 return new LspHover(new LspMarkupContent("markdown", md), hoverRange);
             }
 
@@ -290,8 +290,8 @@ public sealed partial class EraLspFeatures
         FunctionType? fnType = null;
         string displayName = calleeExpr;
 
-        // .erc 动词签名提示
-        if (doc.FileKind == EraFileKind.Config && ErcVerbSignatures.TryGetValue(calleeExpr, out var ercFn))
+        // .erc 动词签名提示（由 [EraConfig] 源生成元数据表驱动）
+        if (doc.FileKind == EraFileKind.Config && TryResolveErcVerbInfo(doc, pos.Line, calleeExpr, out var ercFn, out _))
         {
             fnType = ercFn;
         }

@@ -2,13 +2,13 @@
 name: erascript
 description: >
   Write EraScript (.ers / .erc / .erk) scripts, integrate EraScript with C# (.NET 10) hosts using
-  Roslyn source generators ([EraModule], [EraGlobal], [EraHostType], [EraSerializable]), configure
+  Roslyn source generators ([EraModule], [EraGlobal], [EraHostType], [EraSerializable], [EraConfig]), configure
   EraRuntime / EraEngine across 6 Lua targets (Lua51/LuaJIT/Lua52/Lua53/Lua54/Luau) and 4 sandboxed
   Lua VMs (LuaCSharp / NuLua / NLua / MoonSharp), orchestrate EraWorkspace / Xmake-style build.ers
   metaprogramming, export/validate multi-format localization (ParaTranz JSON, PO, CSV, TSV, Godot CSV),
   and fix ERA001-ERA401 diagnostics. Use whenever creating or editing .ers / .erc / .erk files,
-  binding C# APIs to EraScript, or running EraWorkspace builds. Not for modifying the EraScript
-  compiler internals themselves (`erascript-dev`).
+  binding C# APIs or custom .erc config schemas to EraScript, or running EraWorkspace builds. Not for
+  modifying the EraScript compiler internals themselves (`erascript-dev`).
 ---
 
 # EraScript (`.ers` / `.erc` / `.erk`) — Modern EraBasic Language
@@ -61,10 +61,9 @@ and `MoonSharpBackend` (pure C# Lua 5.2/5.1).
      (`EraScript.Runtime.Abstractions`).
 2. **Expose C# APIs with zero reflection (never hand-write boilerplate glue):**
    - Add `<ProjectReference Include="...\EraScript.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />`.
-   - Put `[EraModule]`, `[EraGlobal]`, or `[EraHostType]` on a `partial class`.
-   - Every script-compatible `public` method/property is automatically exported in `.ers`
-     `snake_case` (stripping `Async` suffixes and `Era`/`Module` affixes). Use `[EraName("...")]`
-     only for overrides and `[EraIgnore]` to opt out.
+   - Put `[EraModule]`, `[EraGlobal]`, `[EraHostType]`, `[EraSerializable]`, or `[EraConfig]` on a `partial class` / `partial record`.
+   - For host APIs/objects (`[EraModule]` / `[EraGlobal]` / `[EraHostType]`), every script-compatible `public` method/property is automatically exported in `.ers` `snake_case` (stripping `Async` suffixes and `Era`/`Module` affixes). Use `[EraName("...")]` only for overrides and `[EraIgnore]` to opt out.
+   - For custom `.erc` schemas (`[EraConfig("recipe", RegistryName = "Recipes")]`), call `RecipeConfig.RegisterToCatalog(catalog)` so `.erc` Xmake desugaring, typed `.ers` `Recipes.<key>` schema export, `FromConfigDecl` hydration, and LSP completions/hover share one generated descriptor.
    - Always call **both** `InstallToLua(rt.State)` (or `ToLuaTable()`) **and**
      `RegisterToCatalog(rt.Compiler.Catalog)` so runtime and static type checking share one source of truth.
 3. **Write `.ers` scripts cleanly:**

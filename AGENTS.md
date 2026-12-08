@@ -6,7 +6,7 @@
 
 1. **零引擎耦合**：严禁引用 `Godot.*`、`UnityEngine.*` 或特定游戏（如 `EgoPro.*`）业务命名空间，保持纯 .NET 10 / `netstandard2.0` 独立可测试。
 2. **零 Lua 内置库暴露**：`EraRuntime` 默认使用裸机 `LuaState.Create()`，严禁开启 Lua 原生 `os`/`io`/`debug`/`package`/`string`/`table`/`math` 标准库；所有能力通过 C# Opt-In + `[EraModule]` 源生成器注入。
-3. **零反射单点真源**：新增宿主模块或类型绑定优先使用 `EraScript.Generators`（`[EraModule]` / `[EraGlobal]` / `[EraHostType]`），禁止手写重复的 LuaFunction 胶水与类型目录副本。
+3. **零反射单点真源**：新增宿主模块、类型绑定或 `.erc` 配置块 Schema 优先使用 `EraScript.Generators`（`[EraModule]` / `[EraGlobal]` / `[EraHostType]` / `[EraSerializable]` / `[EraConfig]`），禁止手写重复的 LuaFunction 胶水、去糖规则表与类型目录副本。
 4. **0 警告 0 错误**：`Directory.Build.props` 全局开启 `<Nullable>enable</Nullable>` 与 `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`，所有改动必须通过 `dotnet test tests/EraScript.Tests/EraScript.Tests.csproj`。
 
 ## 文档索引

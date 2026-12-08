@@ -1,6 +1,10 @@
 using EraScript.Ast;
+using EraScript.Attributes;
 using EraScript.CodeGen;
+using EraScript.Config;
 using EraScript.Diagnostics;
+using EraScript.Lsp.Protocol;
+using EraScript.Lsp.Services;
 using EraScript.Parsing;
 using EraScript.Runtime;
 using EraScript.Runtime.Workspace;
@@ -575,4 +579,227 @@ public sealed class XmakeDslTests
             if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task EraConfigGenerator_CustomConfig_Desugar_Hydration_Workspace_VisualCodec_And_Lsp()
+    {
+        const string ercSrc = """
+            defaults("recipe")
+                set_tags(hot, cafe)
+                set_temp_range(60, 80)
+
+            recipe("latte")
+                set_name("焦糖拿铁")
+                set_price(42)
+                set_category(classic)
+                add_tags(creamy)
+                set_ingredient("milk", 2)
+                set_ingredient("espresso", 1)
+
+            配方("iced_mocha")
+                extends("latte")
+                set_name("冰摩卡")
+                set_price(48)
+                set_category(seasonal)
+                remove_tags(hot)
+                add_tags(iced)
+                set_temp_range(4, 10)
+                set_ingredient("chocolate", 2)
+            """;
+
+        // 1. 单点真源注册：零手写去糖表、零反射反序列化
+        var catalog = HostTypeCatalog.CreateDefault();
+        RecipeTestConfig.RegisterToCatalog(catalog);
+
+        var (ast, diags) = EraParser.Parse(ercSrc, "data/recipes.erc", catalog);
+        Assert.Empty(diags);
+        Assert.NotNull(ast);
+
+        var defaultsDecl = Assert.Single(ast!.Declarations.OfType<DefaultsDecl>());
+        var configs = ast.Declarations.OfType<ConfigDecl>().ToArray();
+        Assert.Equal(2, configs.Length);
+        Assert.All(configs, c => Assert.Equal("recipe", c.Kind));
+
+        var latte = RecipeTestConfig.FromConfigDecl(configs[0], defaultsDecl.Entries);
+        Assert.Equal("latte", latte.Key);
+        Assert.Equal("焦糖拿铁", latte.Name);
+        Assert.Equal(42, latte.Price);
+        Assert.Equal("classic", latte.Category);
+        Assert.Equal(["hot", "cafe", "creamy"], latte.Tags);
+        Assert.Equal(60, latte.MinTemp);
+        Assert.Equal(80, latte.MaxTemp);
+        Assert.Equal(2, latte.Ingredients["milk"]);
+        Assert.Equal(1, latte.Ingredients["espresso"]);
+
+        var icedMocha = RecipeTestConfig.FromConfigDecl(configs[1], defaultsDecl.Entries);
+        Assert.Equal("iced_mocha", icedMocha.Key);
+        Assert.Equal("latte", icedMocha.Extends);
+        Assert.Equal("seasonal", icedMocha.Category);
+        Assert.Equal(["cafe", "iced"], icedMocha.Tags);
+        Assert.Equal(4, icedMocha.MinTemp);
+        Assert.Equal(10, icedMocha.MaxTemp);
+        Assert.Equal(2, icedMocha.Ingredients["chocolate"]);
+
+        // 2. ErcVisualCodec 自动从 ConfigDescriptor 识别 Tags 为数组字段
+        var visualDoc = ErcVisualCodec.FromSource(ercSrc, "data/recipes.erc", catalog);
+        Assert.Empty(visualDoc.Diagnostics);
+        Assert.Equal(2, visualDoc.Blocks.Count);
+        Assert.Contains(visualDoc.Blocks[0].Fields, f => f.Key == "add_tags" && f.ArrayValues is ["creamy"]);
+
+        // 3. EraWorkspace 自动导出强类型 Recipes.<key> Schema 至 .ers，并静态拦截拼写错误
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"erascript_eraconfig_gen_{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(tempRoot, "data"));
+            Directory.CreateDirectory(Path.Combine(tempRoot, "scripts"));
+            File.WriteAllText(Path.Combine(tempRoot, "data", "recipes.erc"), ercSrc);
+            File.WriteAllText(Path.Combine(tempRoot, "scripts", "menu.ers"), """
+                export function total_featured_price(): int {
+                    return Recipes.latte.price + Recipes.iced_mocha.price + Recipes.iced_mocha.min_temp
+                }
+                """);
+
+            var ws = EraWorkspace.Create("recipe_demo", new EraWorkspaceOptions { BaseDirectory = tempRoot });
+            RecipeTestConfig.RegisterToCatalog(ws.Compiler.Catalog);
+            ws.AddBuildDirectory(tempRoot);
+
+            var report = await ws.BuildAsync();
+            Assert.True(report.Success, string.Join("; ", report.Diagnostics.Select(d => d.ToString())));
+
+            // 拼写错误的配方键在编译期直接报 ERA206
+            var checkCompiler = new EraCompiler(ws.Compiler.Catalog);
+            var badCheck = checkCompiler.Compile("const p = Recipes.unknown_drink.price", "bad_menu.ers", useCache: false);
+            Assert.False(badCheck.Success);
+            Assert.Contains(badCheck.Diagnostics, d => d.Code == "ERA206");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+
+        // 4. EraLspFeatures 自动共享同一份 [EraConfig] 描述符（顶层块补全、块内动词补全、悬停文档、参数签名提示）
+        var lspWs = new EraLspWorkspace { ConfigureCatalog = RecipeTestConfig.RegisterToCatalog };
+        var lsp = new EraLspFeatures(lspWs);
+        string uri = EraLspWorkspace.FilePathToUri(Path.Combine(Path.GetTempPath(), "lsp_recipes.erc"));
+        const string lspSrc = """
+            recipe("latte")
+                set_temp_range(65, 85)
+                set_ingredient("milk", 
+            """;
+        lspWs.OpenDocument(uri, lspSrc);
+        var doc = lspWs.AnalyzeDocument(uri)!;
+
+        var topComp = lsp.GetCompletions(doc, new LspPosition(0, 2));
+        Assert.Contains(topComp.Items, i => i.Label == "recipe");
+
+        var innerComp = lsp.GetCompletions(doc, new LspPosition(1, 4));
+        Assert.Contains(innerComp.Items, i => i.Label == "set_temp_range");
+        Assert.Contains(innerComp.Items, i => i.Label == "set_ingredient");
+        Assert.Contains(innerComp.Items, i => i.Label == "remove_tags");
+        Assert.Contains(innerComp.Items, i => i.Label == "recipe_end");
+
+        var hover = lsp.GetHover(doc, new LspPosition(1, 8));
+        Assert.NotNull(hover);
+        Assert.Contains("set_temp_range(min_temp: int, max_temp: int) => void", hover!.Contents.Value);
+        Assert.Contains("设置最佳饮用温度区间", hover.Contents.Value);
+
+        var sigHelp = lsp.GetSignatureHelp(doc, new LspPosition(2, 27));
+        Assert.NotNull(sigHelp);
+        Assert.Equal(1, sigHelp!.ActiveParameter);
+        Assert.Contains("amount: int", sigHelp.Signatures[0].Label);
+    }
+
+    [Fact]
+    public void EraConfigGenerator_BuiltInConfigs_Hydrate_Chara_And_Location_ZeroReflection()
+    {
+        const string ercSrc = """
+            chara("aria")
+                set_id(1001)
+                set_name("艾莉娅")
+                set_call_name("小艾")
+                set_kojo_style(gentle)
+                add_talents(barista_ace, night_owl)
+                set_talent(bravery, 2)
+                set_talent(element, light)
+                set_skill("barista", 4)
+                set_relation(leo, 55)
+                set_schedule_slot(morning, counter)
+
+            location("counter")
+                set_name("主吧台")
+                set_connections(terrace, lobby)
+                add_tags(indoor, public)
+            """;
+
+        var (ast, diags) = EraParser.Parse(ercSrc, "data/world.erc");
+        Assert.Empty(diags);
+        Assert.NotNull(ast);
+
+        var decls = ast!.Declarations.OfType<ConfigDecl>().ToArray();
+        var chara = EraCharaConfig.FromConfigDecl(decls[0]);
+        Assert.Equal("aria", chara.Key);
+        Assert.Equal(1001, chara.Id);
+        Assert.Equal("艾莉娅", chara.Name);
+        Assert.Equal("小艾", chara.CallName);
+        Assert.Equal("gentle", chara.KojoStyle);
+        Assert.Equal(true, chara.Talents["barista_ace"]);
+        Assert.Equal(true, chara.Talents["night_owl"]);
+        Assert.Equal(2, chara.Talents["bravery"]);
+        Assert.Equal("light", chara.Talents["element"]);
+        Assert.Equal(4, chara.Skills["barista"]);
+        Assert.Equal(55, chara.Relations["leo"]);
+        Assert.Equal("counter", chara.Schedule["morning"]);
+
+        var loc = EraLocationConfig.FromConfigDecl(decls[1]);
+        Assert.Equal("counter", loc.Key);
+        Assert.Equal("主吧台", loc.Name);
+        Assert.Equal(["terrace", "lobby"], loc.Connections);
+        Assert.Equal(["indoor", "public"], loc.Tags);
+    }
+}
+
+[EraConfig(
+    "recipe",
+    RegistryName = "Recipes",
+    Aliases = ["配方"],
+    Description = "声明咖啡馆饮品配方配置块。")]
+[EraConfigCompositeVerb(
+    "set_temp_range",
+    "min_temp",
+    "max_temp",
+    Description = "设置最佳饮用温度区间",
+    Snippet = "set_temp_range(${1:60}, ${2:85})")]
+public sealed partial class RecipeTestConfig
+{
+    [EraConfigKey]
+    public string Key { get; set; } = "";
+
+    public string? Extends { get; set; }
+
+    [EraConfigField(Description = "设置配方名称")]
+    public string Name { get; set; } = "";
+
+    [EraConfigField(Description = "设置配方售价")]
+    public int Price { get; set; }
+
+    [EraConfigField(Symbolic = true, Description = "设置配方分类（免引号）")]
+    public string Category { get; set; } = "";
+
+    [EraConfigField(Symbolic = true, AllowRemoveVerb = true, Description = "设置口味标签（免引号）")]
+    public List<string> Tags { get; set; } = [];
+
+    [EraConfigField(Description = "设置原料用量表")]
+    [EraConfigMapVerb(
+        "set_ingredient",
+        KeyParam = "item",
+        ValueParam = "amount",
+        Description = "设置单种原料用量",
+        Snippet = "set_ingredient(\"${1:milk}\", ${2:1})")]
+    public Dictionary<string, int> Ingredients { get; set; } = new(StringComparer.Ordinal);
+
+    [EraConfigField(Description = "最佳饮用最低温度")]
+    public int MinTemp { get; set; }
+
+    [EraConfigField(Description = "最佳饮用最高温度")]
+    public int MaxTemp { get; set; }
 }

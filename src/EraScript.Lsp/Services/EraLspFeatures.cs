@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using EraScript.Ast;
+using EraScript.Config;
 using EraScript.Diagnostics;
 using EraScript.Lexing;
 using EraScript.Lsp.Protocol;
@@ -81,75 +82,10 @@ public sealed partial class EraLspFeatures(EraLspWorkspace workspace)
         ["has_config"] = "【build.ers】判断某 `option(...)` 开关是否为真。",
         ["get_config"] = "【build.ers】读取某 `option(...)` 的当前配置值。",
 
-        // .erc 配置块与动词文档
-        ["game"] = "【.erc】声明游戏全局配置块（名称、版本、初始资金等）。",
-        ["game_end"] = "【.erc】显式闭合当前 `game(...)` 作用域块。",
-        ["chara"] = "【.erc】声明角色实体配置块（推荐每角色一文件放在 `data/chara/*.erc`）。",
-        ["chara_end"] = "【.erc】显式闭合当前 `chara(...)` 作用域块。",
-        ["talent"] = "【.erc】声明素質定义块，支持 `bool` / `graded` / `enum` 三种形态。",
-        ["talent_end"] = "【.erc】显式闭合当前 `talent(...)` 作用域块。",
-        ["flag"] = "【.erc】声明游戏状态标志定义块。",
-        ["flag_end"] = "【.erc】显式闭合当前 `flag(...)` 作用域块。",
-        ["item"] = "【.erc】声明道具配置块。",
-        ["item_end"] = "【.erc】显式闭合当前 `item(...)` 作用域块。",
-        ["location"] = "【.erc】声明场景地点配置块。",
-        ["location_end"] = "【.erc】显式闭合当前 `location(...)` 作用域块。",
+        // .erc 结构指令与 build.ers 共享动词（实体块与字段动词全部由 [EraConfig] 源生成器单点真源提供）
         ["extends"] = "【.erc】继承同类型基类实体的全部字段与集合（如 `extends(\"base_staff\")`），当前块可通过 `set_*` / `add_*` / `remove_*` 增量覆写。",
         ["inherit"] = "【.erc】`extends(...)` 的等价别名，继承同类型基类实体。",
-        ["mod"] = "【mod.erc】声明社区 Mod 包清单块（如 `mod(\"festival_event\")`）。",
-        ["mod_end"] = "【mod.erc】显式闭合当前 `mod(...)` 作用域块。",
-        ["set_author"] = "【mod.erc】设置 Mod 作者署名。",
-        ["set_min_game_version"] = "【mod.erc】设置 Mod 要求的最低宿主游戏版本号。",
-        ["set_workshop_id"] = "【mod.erc】设置创意工坊 / 社区仓库条目 ID。",
-        ["set_load_order"] = "【mod.erc】设置 Mod 拓扑加载同层排序权重（整数，越小越先加载）。",
-        ["set_allow_override_base"] = "【mod.erc】是否允许覆写宿主基础包同名配置项。",
-        ["add_dependencies"] = "【mod.erc】追加强依赖的前置 Mod ID（可附带 `@>=1.0.0` 版本约束）。",
-        ["add_load_after"] = "【mod.erc】追加软性加载顺序约束：在指定 Mod 之后加载。",
-        ["add_load_before"] = "【mod.erc】追加软性加载顺序约束：在指定 Mod 之前加载。",
-        ["add_incompatible_with"] = "【mod.erc】声明与当前 Mod 互斥冲突的 Mod ID 列表。",
-        ["set_id"] = "【.erc】设置实体唯一数值 ID。",
-        ["set_name"] = "【.erc】设置实体或配置项显示名称。",
-        ["set_call_name"] = "【.erc chara】设置角色日常称呼。",
-        ["set_color"] = "【.erc chara】设置角色主题色（Hex，如 `\"#60a5fa\"`）。",
-        ["set_kojo_style"] = "【.erc chara】设置角色口上语气风格标签。",
-        ["set_bio"] = "【.erc chara】设置角色简介。",
-        ["add_talents"] = "【.erc chara】追加一个或多个布尔素質键（支持静态白名单校验）。",
-        ["set_talents"] = "【.erc chara】覆写角色的布尔素質集合（替换通过 `includes` 继承的默认素質）。",
-        ["remove_talents"] = "【.erc chara】从通过 `includes` 继承的默认素質中移除指定素質。",
-        ["set_talent"] = "【.erc chara】设置分级（`graded`）或枚举（`enum`）素質的初始值。",
-        ["set_expressions"] = "【.erc chara】覆写该角色允许使用的立绘表情白名单。",
-        ["add_expressions"] = "【.erc chara】追加该角色可用的立绘表情。",
-        ["set_min"] = "【.erc talent】设置 `graded` 素質最小值下限。",
-        ["set_max"] = "【.erc talent】设置 `graded` 素質最大值上限。",
-        ["set_hidden"] = "【.erc talent】是否对玩家界面隐藏该素質。",
-        ["set_connections"] = "【.erc location】覆写与当前地点直连的相邻地点键列表。",
-        ["add_connections"] = "【.erc location】追加相邻地点键。",
-        ["set_tags"] = "【.erc】覆写实体标签列表（如 `indoor`、`public`、`shop`）。",
-        ["add_tags"] = "【.erc】追加实体标签。",
-        ["set_skills"] = "【.erc chara】设置角色初始技能等级表。",
-        ["set_skill"] = "【.erc chara】设置单个技能的初始等级（如 `set_skill(barista, 3)`）。",
-        ["set_relations"] = "【.erc chara】设置角色间相性关系表。",
-        ["set_relation"] = "【.erc chara】设置与单个角色的关系相性值（如 `set_relation(leo, 45)`）。",
-        ["set_favor"] = "【.erc chara】设置角色初始好感度。",
-        ["set_stamina"] = "【.erc chara】设置角色初始体力上限。",
-        ["set_energy"] = "【.erc chara】设置角色初始精力上限。",
-        ["set_schedule"] = "【.erc chara】设置角色不同时段（morning/afternoon/evening）的所在地点。",
-        ["set_schedule_slot"] = "【.erc chara】设置单个时段（morning/afternoon/evening/night）的所在地点。",
-        ["set_kind"] = "【.erc talent】设置素質形态：`\"bool\"`（布尔）/ `\"graded\"`（分级）/ `\"enum\"`（枚举）。",
-        ["set_range"] = "【.erc talent】设置 `graded` 素質的 `(min, max)` 合法取值区间。",
-        ["set_values"] = "【.erc talent】设置 `enum` 素質允许的离散字符串值白名单。",
-        ["set_labels"] = "【.erc talent】设置分级/枚举取值对应的界面显示文案。",
         ["set_default"] = "【.erc / build.ers】设置素質、标志或构建选项的默认值。",
-        ["set_category"] = "【.erc】设置素質或道具的分类标签。",
-        ["set_desc"] = "【.erc】设置描述说明文案。",
-        ["set_order"] = "【.erc】设置界面展示排序权重。",
-        ["set_scope"] = "【.erc flag】设置标志作用域（`global` / `chara` / `session`）。",
-        ["set_type"] = "【.erc flag】设置标志数据类型（`bool` / `int` / `string`）。",
-        ["set_price"] = "【.erc item】设置道具价格。",
-        ["set_consumable"] = "【.erc item】设置道具是否为消耗品。",
-        ["set_max_stack"] = "【.erc item】设置道具最大堆叠数量。",
-        ["set_starting_coins"] = "【.erc game】设置新游戏初始资金。",
-        ["set_min_save_version"] = "【.erc game】设置兼容的最低存档版本号。",
 
         // .erk 口上指令文档
         ["KOJO"] = "【.erk】声明一个口上演出段落入口：`@KOJO section_name`。",
@@ -171,82 +107,83 @@ public sealed partial class EraLspFeatures(EraLspWorkspace workspace)
         ["REASON"] = "【.erk @CHOICE】选项被 `LOCK` 锁定时显示给玩家的提示文案。",
     };
 
-    private static readonly Dictionary<string, FunctionType> ErcVerbSignatures = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, FunctionType> ErcStructuralSignatures = new(StringComparer.Ordinal)
     {
-        ["game"] = new FunctionType([("key", EraType.String, true)], EraType.Void),
-        ["game_end"] = new FunctionType([], EraType.Void),
-        ["chara"] = new FunctionType([("key", EraType.String, false)], EraType.Void),
-        ["chara_end"] = new FunctionType([], EraType.Void),
-        ["talent"] = new FunctionType([("key", EraType.String, false)], EraType.Void),
-        ["talent_end"] = new FunctionType([], EraType.Void),
-        ["flag"] = new FunctionType([("key", EraType.String, false)], EraType.Void),
-        ["flag_end"] = new FunctionType([], EraType.Void),
-        ["item"] = new FunctionType([("key", EraType.String, false)], EraType.Void),
-        ["item_end"] = new FunctionType([], EraType.Void),
-        ["location"] = new FunctionType([("key", EraType.String, false)], EraType.Void),
-        ["location_end"] = new FunctionType([], EraType.Void),
-        ["mod"] = new FunctionType([("mod_id", EraType.String, false)], EraType.Void),
-        ["mod_end"] = new FunctionType([], EraType.Void),
         ["defaults"] = new FunctionType([("target_kind", EraType.String, true)], EraType.Void),
         ["defaults_end"] = new FunctionType([], EraType.Void),
         ["no_auto_defaults"] = new FunctionType([], EraType.Void),
         ["includes"] = new FunctionType([("path", EraType.String, false)], EraType.Void),
         ["extends"] = new FunctionType([("base_key", EraType.String, false)], EraType.Void),
         ["inherit"] = new FunctionType([("base_key", EraType.String, false)], EraType.Void),
-        ["set_id"] = new FunctionType([("id", EraType.Int, false)], EraType.Void),
-        ["set_name"] = new FunctionType([("name", EraType.String, false)], EraType.Void),
-        ["set_call_name"] = new FunctionType([("call_name", EraType.String, false)], EraType.Void),
-        ["set_color"] = new FunctionType([("hex_color", EraType.String, false)], EraType.Void),
-        ["set_kojo_style"] = new FunctionType([("style", EraType.String, false)], EraType.Void),
-        ["set_bio"] = new FunctionType([("bio", EraType.String, false)], EraType.Void),
-        ["add_talents"] = new FunctionType([("talents", EraType.String, false)], EraType.Void),
-        ["set_talents"] = new FunctionType([("talents", EraType.String, false)], EraType.Void),
-        ["remove_talents"] = new FunctionType([("talents", EraType.String, false)], EraType.Void),
-        ["set_talent"] = new FunctionType([("key", EraType.String, false), ("value", EraType.Any, false)], EraType.Void),
-        ["set_expressions"] = new FunctionType([("expressions", EraType.String, false)], EraType.Void),
-        ["add_expressions"] = new FunctionType([("expressions", EraType.String, false)], EraType.Void),
-        ["set_skills"] = new FunctionType([("skills", EraType.Any, false)], EraType.Void),
-        ["set_skill"] = new FunctionType([("skill_key", EraType.String, false), ("level", EraType.Int, false)], EraType.Void),
-        ["set_relations"] = new FunctionType([("relations", EraType.Any, false)], EraType.Void),
-        ["set_relation"] = new FunctionType([("chara_key", EraType.String, false), ("affinity", EraType.Int, false)], EraType.Void),
-        ["set_favor"] = new FunctionType([("favor", EraType.Int, false)], EraType.Void),
-        ["set_stamina"] = new FunctionType([("stamina", EraType.Int, false)], EraType.Void),
-        ["set_energy"] = new FunctionType([("energy", EraType.Int, false)], EraType.Void),
-        ["set_schedule"] = new FunctionType([("schedule", EraType.Any, false)], EraType.Void),
-        ["set_schedule_slot"] = new FunctionType([("slot", EraType.String, false), ("location_key", EraType.String, false)], EraType.Void),
-        ["set_kind"] = new FunctionType([("kind", EraType.String, false)], EraType.Void),
-        ["set_range"] = new FunctionType([("min", EraType.Int, false), ("max", EraType.Int, false)], EraType.Void),
-        ["set_min"] = new FunctionType([("min", EraType.Int, false)], EraType.Void),
-        ["set_max"] = new FunctionType([("max", EraType.Int, false)], EraType.Void),
-        ["set_hidden"] = new FunctionType([("hidden", EraType.Bool, false)], EraType.Void),
-        ["set_values"] = new FunctionType([("values", EraType.String, false)], EraType.Void),
-        ["set_labels"] = new FunctionType([("labels", EraType.Any, false)], EraType.Void),
-        ["set_default"] = new FunctionType([("value", EraType.Any, false)], EraType.Void),
-        ["set_category"] = new FunctionType([("category", EraType.String, false)], EraType.Void),
-        ["set_desc"] = new FunctionType([("description", EraType.String, false)], EraType.Void),
-        ["set_order"] = new FunctionType([("order", EraType.Int, false)], EraType.Void),
-        ["set_scope"] = new FunctionType([("scope", EraType.String, false)], EraType.Void),
-        ["set_type"] = new FunctionType([("type", EraType.String, false)], EraType.Void),
-        ["set_price"] = new FunctionType([("price", EraType.Int, false)], EraType.Void),
-        ["set_consumable"] = new FunctionType([("consumable", EraType.Bool, false)], EraType.Void),
-        ["set_max_stack"] = new FunctionType([("max_stack", EraType.Int, false)], EraType.Void),
-        ["set_connections"] = new FunctionType([("locations", EraType.String, false)], EraType.Void),
-        ["add_connections"] = new FunctionType([("locations", EraType.String, false)], EraType.Void),
-        ["set_tags"] = new FunctionType([("tags", EraType.String, false)], EraType.Void),
-        ["add_tags"] = new FunctionType([("tags", EraType.String, false)], EraType.Void),
-        ["set_version"] = new FunctionType([("version", EraType.String, false)], EraType.Void),
-        ["set_min_save_version"] = new FunctionType([("min_version", EraType.String, false)], EraType.Void),
-        ["set_starting_coins"] = new FunctionType([("coins", EraType.Int, false)], EraType.Void),
-        ["set_author"] = new FunctionType([("author", EraType.String, false)], EraType.Void),
-        ["set_min_game_version"] = new FunctionType([("min_game_version", EraType.String, false)], EraType.Void),
-        ["set_workshop_id"] = new FunctionType([("workshop_id", EraType.String, false)], EraType.Void),
-        ["set_load_order"] = new FunctionType([("load_order", EraType.Int, false)], EraType.Void),
-        ["set_allow_override_base"] = new FunctionType([("allow", EraType.Bool, false)], EraType.Void),
-        ["add_dependencies"] = new FunctionType([("mod_ids", EraType.String, false)], EraType.Void),
-        ["add_load_after"] = new FunctionType([("mod_ids", EraType.String, false)], EraType.Void),
-        ["add_load_before"] = new FunctionType([("mod_ids", EraType.String, false)], EraType.Void),
-        ["add_incompatible_with"] = new FunctionType([("mod_ids", EraType.String, false)], EraType.Void),
     };
+
+    private static readonly EraConfigVerbDescriptor[] DefaultErcScopeVerbs =
+    [
+        new("set_stamina", new FunctionType([("stamina", EraType.Int, false)], EraType.Void), "默认体力", "【.erc defaults】设置默认初始体力上限。", "set_stamina(${1:1000})"),
+        new("set_energy", new FunctionType([("energy", EraType.Int, false)], EraType.Void), "默认精力", "【.erc defaults】设置默认初始精力上限。", "set_energy(${1:1000})"),
+        new("add_talents", new FunctionType([("talents", EraType.String, false)], EraType.Void), "追加默认素質", "【.erc defaults】追加默认布尔素質。", "add_talents(${1:cheerful})"),
+        new("set_talent", new FunctionType([("key", EraType.String, false), ("value", EraType.Any, false)], EraType.Void), "设置默认分级或枚举素質", "【.erc defaults】设置默认分级或枚举素質初始值。", "set_talent(${1:bravery}, ${2:1})"),
+        new("set_schedule", new FunctionType([("schedule", EraType.Any, false)], EraType.Void), "默认日程安排", "【.erc defaults】设置默认日程地点安排。", "set_schedule({ morning: ${1:counter} })"),
+        new("defaults_end", new FunctionType([], EraType.Void), "显式结束当前 defaults 作用域", "【.erc】显式闭合当前 `defaults(...)` 作用域块。", "defaults_end()"),
+    ];
+
+    private static bool TryResolveErcVerbInfo(
+        AnalyzedDocument doc,
+        int lineIdx,
+        string verbName,
+        out FunctionType signature,
+        out string? documentation)
+    {
+        if (ErcStructuralSignatures.TryGetValue(verbName, out var structSig))
+        {
+            signature = structSig;
+            documentation = BuiltInDocs.GetValueOrDefault(verbName);
+            return true;
+        }
+
+        string canonicalName = doc.Catalog.CustomConfigKindAliases.TryGetValue(verbName, out var mappedKind)
+            ? mappedKind
+            : verbName;
+
+        if (doc.Catalog.ConfigDesugarCatalog.TryGetDescriptor(canonicalName, out var kindDesc))
+        {
+            signature = new FunctionType([("key", EraType.String, kindDesc.KeyOptional)], EraType.Void);
+            string tag = kindDesc.Kind == "mod" ? "mod.erc" : ".erc";
+            documentation = $"【{tag}】{kindDesc.Description}";
+            return true;
+        }
+
+        if (doc.Catalog.CustomConfigKinds.Contains(canonicalName))
+        {
+            signature = new FunctionType([("key", EraType.String, false)], EraType.Void);
+            documentation = $"【.erc】宿主扩展配置块 `{canonicalName}`。";
+            return true;
+        }
+
+        if (verbName.EndsWith("_end", StringComparison.Ordinal) && verbName.Length > 4)
+        {
+            string kindPrefix = verbName[..^4];
+            if (doc.Catalog.ConfigDesugarCatalog.IsConfigKind(kindPrefix) ||
+                doc.Catalog.CustomConfigKinds.Contains(kindPrefix))
+            {
+                signature = new FunctionType([], EraType.Void);
+                documentation = $"【.erc】显式闭合当前 `{kindPrefix}(...)` 作用域块。";
+                return true;
+            }
+        }
+
+        string? activeKind = DetectActiveConfigBlockKind(doc.Lines, lineIdx, doc.Catalog);
+        if (doc.Catalog.ConfigDesugarCatalog.TryGetVerbDescriptor(activeKind, verbName, out var verbDesc))
+        {
+            signature = verbDesc.Signature;
+            documentation = verbDesc.Documentation;
+            return true;
+        }
+
+        signature = null!;
+        documentation = null;
+        return false;
+    }
 
     private static readonly (string Name, string Detail, string? Snippet)[] ErsKeywords =
     [
@@ -331,14 +268,8 @@ public sealed partial class EraLspFeatures(EraLspWorkspace workspace)
         ("@RETURN", "结束当前口上段落并返回值", "RETURN ${1:true}"),
     ];
 
-    private static readonly (string Label, string Detail, string Snippet)[] ErcTopLevelBlocks =
+    private static readonly (string Label, string Detail, string Snippet)[] ErcStructuralBlocks =
     [
-        ("game", "声明游戏全局配置块", "game(\"${1:game_id}\")\n    set_name(\"${2:游戏名}\")\n    set_version(\"${3:0.1.0}\")"),
-        ("chara", "声明角色实体配置块", "chara(\"${1:chara_key}\")\n    set_id(${2:1001})\n    set_name(\"${3:角色名}\")\n    set_call_name(\"${4:称呼}\")\n    set_bio(\"${5:简介}\")"),
-        ("talent", "声明素質定义块（bool / graded / enum）", "talent(\"${1:talent_key}\")\n    set_name(\"${2:素質名}\")\n    set_category(\"${3:personality}\")\n    set_desc(\"${4:说明}\")"),
-        ("flag", "声明游戏标志定义块", "flag(\"${1:flag_key}\")\n    set_name(\"${2:标志名}\")\n    set_scope(\"${3:global}\")\n    set_type(\"${4:bool}\")\n    set_default(${5:false})"),
-        ("item", "声明道具配置块", "item(\"${1:item_key}\")\n    set_name(\"${2:道具名}\")\n    set_category(\"${3:consumable}\")\n    set_price(${4:100})"),
-        ("location", "声明地点场景配置块", "location(\"${1:loc_key}\")\n    set_name(\"${2:地点名}\")\n    set_desc(\"${3:地点描述}\")"),
         ("includes", "显式引入自定义命名 .erc 模板文件（_defaults.erc 会自动继承）", "includes(\"${1:../custom_template.erc}\")"),
         ("defaults", "声明默认属性块（可按实体类型限定，如 defaults(\"chara\")）", "defaults(\"${1:chara}\")\n    $0"),
         ("no_auto_defaults", "阻断从祖先目录 _defaults.erc 自动继承默认配置", "no_auto_defaults()"),

@@ -76,6 +76,9 @@ public sealed partial class EraLspWorkspace
     public bool EnableInfoHints { get; set; } = true;
     public bool EnableInlayHints { get; set; } = true;
 
+    /// <summary>可选宿主类型目录扩展回调（例如注入下游宿主 <c>[EraConfig]</c> 源生成描述符 <c>MyConfig.RegisterToCatalog</c>）。</summary>
+    public Action<HostTypeCatalog>? ConfigureCatalog { get; set; }
+
     public IReadOnlyDictionary<string, string> ExternalModules => _externalModules;
 
     /// <summary>配置允许导入的显式外部模块挂载表（<c>@alias</c> → 外部只读目录路径）。</summary>

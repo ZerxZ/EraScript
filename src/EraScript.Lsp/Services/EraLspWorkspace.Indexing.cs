@@ -22,7 +22,14 @@ public sealed partial class EraLspWorkspace
         string? src = GetDocumentText(ercPath);
         if (string.IsNullOrWhiteSpace(src)) return;
 
-        var (ast, _) = EraParser.Parse(src, ercPath);
+        HostTypeCatalog? indexCatalog = null;
+        if (ConfigureCatalog is not null)
+        {
+            indexCatalog = HostTypeCatalog.CreateDefault();
+            ConfigureCatalog(indexCatalog);
+        }
+
+        var (ast, _) = EraParser.Parse(src, ercPath, indexCatalog);
         if (ast is null) return;
 
         _astCache[ercPath] = ast;

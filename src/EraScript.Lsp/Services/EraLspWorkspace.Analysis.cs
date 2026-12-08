@@ -388,11 +388,14 @@ public sealed partial class EraLspWorkspace
             RegisterBuildAndGeneratorDsl(catalog);
         }
 
-        // 6.5 若为 mod.erc，自动注册内置 mod 清单配置块类型，消除编辑器内 ERA217 误报
+        // 6.5 若为 mod.erc，自动注册由 [EraConfig("mod")] 源生成器产出的完整 mod 清单描述符，消除 ERA217 并启用完整动词补全与悬停
         if (Path.GetFileName(filePath).Equals("mod.erc", StringComparison.OrdinalIgnoreCase))
         {
-            catalog.RegisterConfigKind("mod");
+            EraModManifest.RegisterToCatalog(catalog);
         }
+
+        // 6.6 应用嵌入式宿主注入的自定义配置块/模块（如 [EraConfig] 生成的 RegisterToCatalog）
+        ConfigureCatalog?.Invoke(catalog);
 
         // 7. 常用舞台演出全局函数补充
         RegisterCommonStageGlobals(catalog);

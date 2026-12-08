@@ -83,11 +83,8 @@ public static class EraLexer
     /// <summary>词法分析器内置编译期指令（不含 <c>#</c> 前缀，如 <c>assert</c> / <c>run</c> / <c>complete</c> / <c>through</c>）。</summary>
     public static IReadOnlyDictionary<string, EraTokenKind> DirectiveKinds => Directives;
 
-    /// <summary>内置 <c>.erc</c> Xmake DSL 实体作用域函数名集合（单点真源；词法层均为普通 <see cref="EraTokenKind.Identifier"/>，零专属关键字）。</summary>
-    public static IReadOnlyList<string> BuiltInConfigKinds { get; } =
-    [
-        "game", "chara", "talent", "flag", "item", "location",
-    ];
+    /// <summary>内置 <c>.erc</c> Xmake DSL 实体作用域函数名集合（由 <c>[EraConfig]</c> 源生成器单点真源聚合；词法层均为普通 <see cref="EraTokenKind.Identifier"/>，零专属关键字）。</summary>
+    public static IReadOnlyList<string> BuiltInConfigKinds => Config.EraBuiltInConfigs.AllKinds;
 
     public static (IReadOnlyList<EraToken> Tokens, IReadOnlyList<EraDiagnostic> Diagnostics) Tokenize(
         string source,
