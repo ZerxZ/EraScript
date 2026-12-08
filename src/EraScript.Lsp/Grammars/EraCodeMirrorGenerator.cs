@@ -339,9 +339,12 @@ public static class EraCodeMirrorGenerator
             }
 
             """);
+        string pacingAlt = string.Join("|", spec.KojoPacingTagPatterns);
         sb.AppendLine($"const HOOK_DIRECTIVES = {JsSet(spec.KojoHookDirectives)};");
         sb.AppendLine($"const CONTROL_DIRECTIVES = {JsSet(spec.KojoControlDirectives)};");
+        sb.AppendLine($"const ACTION_DIRECTIVES = {JsSet(spec.KojoActionDirectives)};");
         sb.AppendLine($"const CHOICE_META_KEYS = {JsSet(spec.KojoChoiceMetaKeys)};");
+        sb.AppendLine($"const PACING_TAG_RE = /^\\[(?:{pacingAlt})\\]/;");
         sb.Append("""
 
             export const eraKojoStreamParser: EraStreamParser<EraKojoState> = {
@@ -401,6 +404,10 @@ public static class EraCodeMirrorGenerator
                       state.lineMode = name === "CHOICE" ? "dialogue" : "script";
                       return "controlKeyword";
                     }
+                    if (ACTION_DIRECTIVES.has(name)) {
+                      state.lineMode = "script";
+                      return "standard(variableName)";
+                    }
                     if (HOOK_DIRECTIVES.has(name)) {
                       state.lineMode = "script";
                       return "meta";
@@ -430,7 +437,7 @@ public static class EraCodeMirrorGenerator
                 }
 
                 // dialogue / narration / @CHOICE line
-                if (stream.match(/^\[(?:-|>|wait|clear|br|shake|flash|color=[^\]]+)\]/)) {
+                if (stream.match(PACING_TAG_RE)) {
                   return "meta";
                 }
                 if (stream.match(/^\{[A-Za-z_][A-Za-z0-9_.]*\}/)) {

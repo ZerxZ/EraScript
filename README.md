@@ -62,9 +62,9 @@
 
 ### 4. Roslyn 零反射源生成器（`EraScript.Generators`）
 
-只需在 C# `partial class` / `partial record` 上贴一个 `[EraModule]` / `[EraGlobal]` / `[EraHostType]` / `[EraSerializable]` / `[EraConfig]`：
+只需在 C# `partial class` / `partial record` 上贴一个 `[EraModule]` / `[EraGlobal]` / `[EraHostType]` / `[EraSerializable]` / `[EraConfig]` / `[EraKojoHook]` / `[EraKojoLibrary]`：
 - **宿主 API 与对象绑定（`[EraModule]` / `[EraGlobal]` / `[EraHostType]`）**：自动扫描全部 `public` 成员并将 C# PascalCase（含 `Async` 后缀）直接转为 `.ers` 的 `snake_case`，同时生成零反射跨后端 `InstallToBackend(IEraLuaBackend)` / `ToBackendTable(IEraLuaBackend)`、`LuaCSharp` 专用 `InstallToLua` / `ToLuaTable`（含属性双向实时写回元表代理）与 `RegisterToCatalog`（需要排除或改名时用 `[EraIgnore]` / `[EraName]`）；
-- **`.erc` Xmake DSL 配置与存档单点真源（`[EraConfig]` / `[EraSerializable]`）**：`[EraConfig]` 自动生成 `.erc` 表驱动去糖规则（符号字段、数组/映射动词、复合动词与多语种别名）、强类型全局 Schema 导出、零反射 `FromConfigDecl` AST 反序列化与 LSP 悬停/补全元数据；`[EraSerializable]` 生成 NativeAOT 友好的双向 `IEraFormatter<T>`：
+- **`.erc` / `.erk` 语言扩展与存档单点真源（`[EraConfig]` / `[EraKojoHook]` / `[EraKojoLibrary]` / `[EraSerializable]`）**：`[EraConfig]` 生成 `.erc` 表驱动去糖规则、强类型全局 Schema、`FromConfigDecl` 与 LSP 动词元数据；`[EraKojoHook]` 与 `[EraKojoLibrary]`（含 `[EraKojoCommand]` / `[EraKojoMetaKey]` / `[EraKojoPacingTag]`）统一驱动 `.erk` 钩子归一化、`FromAttribute`、`@BGM`/`@CUTIN` 演出指令去糖、跨后端运行时安装、可视化编解码、格式化器、三端高亮与 LSP；`[EraSerializable]` 生成 NativeAOT 友好的双向 `IEraFormatter<T>`：
 
 ```csharp
 [EraModule] // 自动推导模块名 "DuelMath"，所有 public 方法自动转为 snake_case！

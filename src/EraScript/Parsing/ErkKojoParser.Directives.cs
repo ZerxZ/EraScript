@@ -1,6 +1,8 @@
 using System.Text;
 using EraScript.Ast;
+using EraScript.Attributes;
 using EraScript.Diagnostics;
+using EraScript.Kojo;
 using EraScript.Lexing;
 using EraScript.Semantics;
 
@@ -10,11 +12,12 @@ public static partial class ErkKojoParser
 {
     private static IfStmt? ParseIfBlock(ParserState state, int baseIndent)
     {
+        var rules = state.KojoRules;
         var ifLine = state.Current;
         var span = state.LineSpan(ifLine);
         state.Index++;
 
-        TryStripIf(ifLine.Trimmed, out string condText);
+        TryStripIf(rules, ifLine.Trimmed, out string condText);
         if (condText.EndsWith(':'))
         {
             condText = condText[..^1].Trim();
@@ -34,13 +37,13 @@ public static partial class ErkKojoParser
         SkipBlankAndComments(state);
         if (!state.Eof && state.Current.Indent == baseIndent)
         {
-            if (TryStripElseIf(state.Current.Trimmed, out string elseIfCond))
+            if (TryStripElseIf(rules, state.Current.Trimmed, out string elseIfCond))
             {
                 var next = state.Current;
                 state.Lines[state.Index] = next with { Trimmed = "@IF " + elseIfCond };
                 elseBranch = ParseIfBlock(state, baseIndent);
             }
-            else if (IsElseLine(state.Current.Trimmed))
+            else if (IsElseLine(rules, state.Current.Trimmed))
             {
                 var elseLine = state.Current;
                 var elseSpan = state.LineSpan(elseLine);
@@ -55,11 +58,12 @@ public static partial class ErkKojoParser
 
     private static SwitchStmt? ParseMatchBlock(ParserState state, int baseIndent)
     {
+        var rules = state.KojoRules;
         var matchLine = state.Current;
         var span = state.LineSpan(matchLine);
         state.Index++;
 
-        TryStripMatchLine(matchLine.Trimmed, out string rest);
+        TryStripMatchLine(rules, matchLine.Trimmed, out string rest);
         bool isComplete = false;
         if (rest.StartsWith("#complete", StringComparison.Ordinal))
         {
@@ -89,7 +93,7 @@ public static partial class ErkKojoParser
             if (state.Eof || state.Current.Indent < caseIndent) break;
 
             var cl = state.Current;
-            if (cl.Indent != caseIndent || !TryStripCaseLine(cl.Trimmed, out string caseRest)) break;
+            if (cl.Indent != caseIndent || !TryStripCaseLine(rules, cl.Trimmed, out string caseRest)) break;
 
             var caseSpan = state.LineSpan(cl);
             state.Index++;
@@ -103,9 +107,12 @@ public static partial class ErkKojoParser
                 if (ob > 0 && char.IsWhiteSpace(cleanCase[ob - 1]))
                 {
                     string inside = cleanCase[(ob + 1)..^1].Trim();
-                    if (inside.StartsWith("WHEN:", StringComparison.Ordinal))
+                    int colonIdx = inside.IndexOf(':');
+                    if (colonIdx > 0 &&
+                        rules.TryGetMetaKey(inside[..colonIdx].Trim(), EraKojoMetaTarget.MatchCase, out var metaDesc) &&
+                        metaDesc.CanonicalKey == "when")
                     {
-                        guardStr = inside[5..].Trim();
+                        guardStr = inside[(colonIdx + 1)..].Trim();
                         cleanCase = cleanCase[..ob].Trim();
                     }
                 }
@@ -142,6 +149,7 @@ public static partial class ErkKojoParser
 
     private static List<EraStmt> ParseRandomBlock(ParserState state, int baseIndent)
     {
+        var rules = state.KojoRules;
         var randLine = state.Current;
         var span = state.LineSpan(randLine);
         state.Index++;
@@ -161,7 +169,7 @@ public static partial class ErkKojoParser
             if (state.Eof || state.Current.Indent < caseIndent) break;
 
             var cl = state.Current;
-            if (cl.Indent != caseIndent || !TryStripCaseLine(cl.Trimmed, out string caseRest)) break;
+            if (cl.Indent != caseIndent || !TryStripCaseLine(rules, cl.Trimmed, out string caseRest)) break;
 
             var caseSpan = state.LineSpan(cl);
             state.Index++;
@@ -181,8 +189,12 @@ public static partial class ErkKojoParser
                 {
                     foreach (var e in obj.Entries)
                     {
-                        if (e.Key is "WEIGHT") weightExpr = e.Value;
-                        else if (e.Key is "WHEN" or "IF") whenExpr = e.Value;
+                        if (e.Key is not null &&
+                            rules.TryGetMetaKey(e.Key, EraKojoMetaTarget.RandomCase, out var metaDesc))
+                        {
+                            if (metaDesc.CanonicalKey == "weight") weightExpr = e.Value;
+                            else if (metaDesc.CanonicalKey == "when") whenExpr = e.Value;
+                        }
                     }
                 }
             }
@@ -303,7 +315,7 @@ public static partial class ErkKojoParser
         var span = state.LineSpan(whileLine);
         state.Index++;
 
-        TryStripWhileLine(whileLine.Trimmed, out string condText);
+        TryStripWhileLine(state.KojoRules, whileLine.Trimmed, out string condText);
         if (condText.EndsWith(':')) condText = condText[..^1].Trim();
 
         var (condExpr, condDiags) = EraParser.ParseExpressionSnippet(
@@ -342,6 +354,7 @@ public static partial class ErkKojoParser
 
     private static List<EraStmt> ParseChoiceGroup(ParserState state, int baseIndent)
     {
+        var rules = state.KojoRules;
         var groupStartSpan = state.LineSpan(state.Current);
         int groupId = ++state.ChoiceGroupCounter;
         string pickVarName = $"__erk_choice_{groupId}";
@@ -357,7 +370,7 @@ public static partial class ErkKojoParser
             if (state.Eof) break;
 
             var line = state.Current;
-            if (line.Indent != baseIndent || !TryStripChoiceLine(line.Trimmed, out string rest)) break;
+            if (line.Indent != baseIndent || !TryStripChoiceLine(rules, line.Trimmed, out string rest)) break;
 
             optionSeq++;
             var span = state.LineSpan(line);
@@ -379,17 +392,7 @@ public static partial class ErkKojoParser
                 new(false, "id", new StringLiteralExpr(choiceId, span), span),
                 new(false, "label", BuildErkTextExpr(labelText, span, state), span),
             };
-            foreach (var me in metaEntries)
-            {
-                if (me.Key == "reason" && me.Value is StringLiteralExpr reasonLit && reasonLit.Value.Contains("${", StringComparison.Ordinal))
-                {
-                    entries.Add(me with { Value = BuildErkTextExpr(reasonLit.Value, reasonLit.Span, state) });
-                }
-                else
-                {
-                    entries.Add(me);
-                }
-            }
+            entries.AddRange(metaEntries);
 
             optionObjects.Add(new ArrayElement(false, new ObjectLiteralExpr(entries, span)));
 
@@ -429,6 +432,7 @@ public static partial class ErkKojoParser
         SourceSpan span,
         ParserState state)
     {
+        var rules = state.KojoRules;
         string? customId = null;
         var metaEntries = new List<ObjectEntry>();
 
@@ -443,14 +447,14 @@ public static partial class ErkKojoParser
             }
         }
 
-        // 2. 可选尾随条件/锁定元数据：[LOCK: ..., REASON: "...", WHEN: ...]
+        // 2. 可选尾随条件/锁定/宿主扩展元数据：[LOCK: ..., REASON: "...", WHEN: ..., COST: ...]
         if (rest.EndsWith(']'))
         {
             int openBracket = FindMatchingOpeningBracketFromEnd(rest);
             if (openBracket > 0 && char.IsWhiteSpace(rest[openBracket - 1]))
             {
                 string inside = rest[(openBracket + 1)..^1].Trim();
-                if (LooksLikeChoiceMeta(inside))
+                if (rules.LooksLikeChoiceMetaBlock(inside))
                 {
                     rest = rest[..openBracket].Trim();
                     var (objExpr, diags) = EraParser.ParseExpressionSnippet(
@@ -462,18 +466,28 @@ public static partial class ErkKojoParser
                     {
                         foreach (var e in obj.Entries)
                         {
-                            string normKey = e.Key switch
+                            bool interpolate = false;
+                            string normKey;
+                            if (e.Key is not null &&
+                                rules.TryGetMetaKey(e.Key, EraKojoMetaTarget.Choice, out var metaDesc))
                             {
-                                "ID" => "id",
-                                "IF" or "WHEN" => "when",
-                                "LOCK" => "lock",
-                                "REASON" => "reason",
-                                _ => e.Key ?? "",
-                            };
+                                normKey = metaDesc.CanonicalKey;
+                                interpolate = metaDesc.InterpolateStringValue;
+                            }
+                            else
+                            {
+                                normKey = e.Key ?? "";
+                            }
 
                             if (normKey == "id" && e.Value is StringLiteralExpr idStr)
                             {
                                 customId = idStr.Value;
+                            }
+                            else if (interpolate &&
+                                     e.Value is StringLiteralExpr strLit &&
+                                     strLit.Value.Contains("${", StringComparison.Ordinal))
+                            {
+                                metaEntries.Add(e with { Key = normKey, Value = BuildErkTextExpr(strLit.Value, strLit.Span, state) });
                             }
                             else
                             {
@@ -487,6 +501,29 @@ public static partial class ErkKojoParser
 
         string label = UnquoteIfWrapped(rest.Trim());
         return (customId, label, metaEntries);
+    }
+
+    private static EraStmt? ParseActionCommand(
+        ParserState state,
+        EraKojoActionCommandDescriptor cmd,
+        string argsRest,
+        bool parenthesized)
+    {
+        var line = state.Current;
+        state.Index++;
+
+        string callSnippet = string.IsNullOrWhiteSpace(argsRest)
+            ? $"{cmd.FunctionName}()"
+            : parenthesized
+                ? $"{cmd.FunctionName}{argsRest}"
+                : $"{cmd.FunctionName}({argsRest})";
+
+        var (stmt, diags) = EraParser.ParseStatementSnippet(
+            callSnippet,
+            state.FilePath,
+            line.LineNumber);
+        state.Diagnostics.AddRange(diags);
+        return stmt;
     }
 
     private static List<EraStmt> ParseDoAction(ParserState state, string afterDo)
@@ -570,7 +607,7 @@ public static partial class ErkKojoParser
             return [];
         }
 
-        string normalizedStmt = NormalizeReturnPrefix(afterDo);
+        string normalizedStmt = NormalizeReturnPrefix(state.KojoRules, afterDo);
         var (stmt, stmtDiags) = EraParser.ParseStatementSnippet(
             normalizedStmt,
             state.FilePath,
@@ -740,6 +777,7 @@ public static partial class ErkKojoParser
         string raw,
         string filePath,
         int lineNumber,
+        EraKojoCatalog rules,
         HostTypeCatalog? catalog)
     {
         var (attrs, diags) = EraParser.ParseAttributesSnippet(raw, filePath, lineNumber);
@@ -748,33 +786,14 @@ public static partial class ErkKojoParser
         var mapped = new List<EraAttribute>(attrs.Count);
         foreach (var a in attrs)
         {
-            string mappedName = a.Name;
-            if (BuiltInHookCanonicalNames.TryGetValue(a.Name, out var builtIn))
-            {
-                mappedName = builtIn;
-            }
-            else if (catalog is not null)
-            {
-                if (catalog.HookAttributeAliases.TryGetValue(a.Name, out var hostAlias))
-                {
-                    mappedName = hostAlias;
-                }
-                else
-                {
-                    foreach (string registeredHook in catalog.KojoHookAttributes)
-                    {
-                        if (registeredHook.Equals(a.Name, StringComparison.OrdinalIgnoreCase))
-                        {
-                            mappedName = registeredHook;
-                            break;
-                        }
-                    }
-                }
-            }
+            string mappedName = rules.NormalizeHookName(
+                a.Name,
+                catalog?.KojoHookAttributes,
+                catalog?.HookAttributeAliases);
 
             var mappedArgs = a.Arguments.Select(arg =>
-                arg.Name is not null && AttributeArgCanonicalNames.TryGetValue(arg.Name, out var argCanonical)
-                    ? arg with { Name = argCanonical }
+                arg.Name is not null
+                    ? arg with { Name = rules.NormalizeHookArgumentName(mappedName, arg.Name) }
                     : arg).ToArray();
             mapped.Add(a with { Name = mappedName, Arguments = mappedArgs });
         }

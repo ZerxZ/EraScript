@@ -1,6 +1,8 @@
 using System.Text;
 using EraScript.Ast;
+using EraScript.Kojo;
 using EraScript.Lexing;
+using EraScript.Semantics;
 
 namespace EraScript.Formatting;
 
@@ -21,17 +23,17 @@ public static class EraFormatter
         "target_end", "option_end", "rule_end", "generator_end",
     };
 
-    public static string Format(string source, string filePath, int indentSize = 4) =>
-        Format(source, EraFileKindExtensions.FromFilePath(filePath), indentSize);
+    public static string Format(string source, string filePath, int indentSize = 4, HostTypeCatalog? catalog = null) =>
+        Format(source, EraFileKindExtensions.FromFilePath(filePath), indentSize, catalog);
 
-    public static string Format(string source, EraFileKind fileKind, int indentSize = 4)
+    public static string Format(string source, EraFileKind fileKind, int indentSize = 4, HostTypeCatalog? catalog = null)
     {
         if (string.IsNullOrWhiteSpace(source)) return "";
         int tab = Math.Clamp(indentSize, 1, 8);
         return fileKind switch
         {
-            EraFileKind.Config => FormatConfig(source, tab),
-            EraFileKind.Kojo => FormatKojo(source, tab),
+            EraFileKind.Config => FormatConfig(source, tab, catalog),
+            EraFileKind.Kojo => FormatKojo(source, tab, catalog),
             _ => FormatScript(source, tab),
         };
     }
@@ -95,9 +97,15 @@ public static class EraFormatter
         return FinalizeOutput(sb);
     }
 
-    private static string FormatConfig(string source, int indentSize)
+    private static string FormatConfig(string source, int indentSize, HostTypeCatalog? catalog)
     {
         var configKinds = new HashSet<string>(EraLexer.BuiltInConfigKinds, StringComparer.Ordinal) { "defaults" };
+        if (catalog is not null)
+        {
+            foreach (string k in catalog.ConfigDesugarCatalog.Descriptors.Keys) configKinds.Add(k);
+            foreach (string k in catalog.CustomConfigKinds) configKinds.Add(k);
+        }
+
         string[] rawLines = NormalizeLines(source);
         var sb = new StringBuilder(source.Length + 64);
         int braceDepth = 0;
@@ -181,8 +189,9 @@ public static class EraFormatter
         return FinalizeOutput(sb);
     }
 
-    private static string FormatKojo(string source, int indentSize)
+    private static string FormatKojo(string source, int indentSize, HostTypeCatalog? catalog)
     {
+        var kojoRules = catalog?.KojoCatalog ?? EraBuiltInKojo.DefaultCatalog;
         string[] rawLines = NormalizeLines(source);
         var sb = new StringBuilder(source.Length + 64);
         bool inBlockComment = false;
@@ -234,8 +243,8 @@ public static class EraFormatter
 
             int origIndent = MeasureLeadingColumns(raw);
 
-            // 顶层特性或 @KOJO / @IMPORT 始终置于列 0 并重置段落缩进栈
-            if (IsTopLevelKojoDirective(trimmed))
+            // 顶层特性或 @KOJO / @IMPORT 始终置于列 0 并重置段落缩进栈（由 EraKojoCatalog 单点真源判断）
+            if (kojoRules.IsTopLevelDirectiveOrHookLine(trimmed, catalog?.KojoHookAttributes, catalog?.HookAttributeAliases))
             {
                 indentMap.Clear();
                 indentMap.Add((0, 0));
@@ -269,7 +278,9 @@ public static class EraFormatter
 
             AppendIndented(sb, normLevel * indentSize, trimmed);
 
-            if (trimmed.StartsWith("@DO", StringComparison.OrdinalIgnoreCase) && trimmed.EndsWith("{", StringComparison.Ordinal))
+            if (kojoRules.TryStripDirective(trimmed, Attributes.EraKojoDirectiveKind.DoAction, out string afterDo, allowEmptyTail: true, extraDelimiter: '{') &&
+                afterDo.StartsWith('{') &&
+                trimmed.EndsWith("{", StringComparison.Ordinal))
             {
                 inDoBlock = true;
                 doBraceDepth = 1;
@@ -282,18 +293,6 @@ public static class EraFormatter
         }
 
         return FinalizeOutput(sb);
-    }
-
-    private static bool IsTopLevelKojoDirective(string trimmed)
-    {
-        if (!trimmed.StartsWith('@')) return false;
-        string upper = trimmed.ToUpperInvariant();
-        return upper.StartsWith("@KOJO", StringComparison.Ordinal) ||
-               upper.StartsWith("@TALK", StringComparison.Ordinal) ||
-               upper.StartsWith("@EVENT", StringComparison.Ordinal) ||
-               upper.StartsWith("@COMMAND", StringComparison.Ordinal) ||
-               upper.StartsWith("@DAILY", StringComparison.Ordinal) ||
-               upper.StartsWith("@IMPORT", StringComparison.Ordinal);
     }
 
     private static int MeasureLeadingColumns(string raw)

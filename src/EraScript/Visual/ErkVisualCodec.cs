@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using EraScript.Ast;
+using EraScript.Attributes;
 using EraScript.Diagnostics;
+using EraScript.Kojo;
 using EraScript.Semantics;
 
 namespace EraScript.Visual;
@@ -17,6 +19,7 @@ public static partial class ErkVisualCodec
 
     public static ErkVisualDocument FromSource(string source, string filePath, HostTypeCatalog? catalog = null)
     {
+        var kojoRules = catalog?.KojoCatalog ?? EraBuiltInKojo.DefaultCatalog;
         var doc = new ErkVisualDocument
         {
             FilePath = filePath.Replace('\\', '/'),
@@ -49,21 +52,21 @@ public static partial class ErkVisualCodec
                 continue;
             }
 
-            if (cur.Indent == 0 && cur.Trimmed.StartsWith("@IMPORT ", StringComparison.Ordinal))
+            if (cur.Indent == 0 && kojoRules.TryStripDirective(cur.Trimmed, EraKojoDirectiveKind.TopLevelImport, out _))
             {
                 doc.Imports.Add(cur.Trimmed);
                 idx++;
                 continue;
             }
 
-            if (cur.Indent == 0 && IsVisualAttributeLine(cur.Trimmed))
+            if (cur.Indent == 0 && IsVisualAttributeLine(cur.Trimmed, kojoRules, catalog))
             {
                 pendingAttrs.AddRange(ParseAttributeLine(cur.Trimmed));
                 idx++;
                 continue;
             }
 
-            if (TryParseKojoHeader(cur.Trimmed, out var secName, out var secParams, out var inlineAttrs))
+            if (TryParseKojoHeader(cur.Trimmed, kojoRules, out var secName, out var secParams, out var inlineAttrs))
             {
                 var section = new ErkVisualSection
                 {
@@ -76,7 +79,7 @@ public static partial class ErkVisualCodec
                 pendingAttrs.Clear();
                 idx++;
 
-                section.Blocks = ParseBlockList(lines, ref idx, minIndent: 1, NextId);
+                section.Blocks = ParseBlockList(lines, ref idx, minIndent: 1, kojoRules, NextId);
                 doc.Sections.Add(section);
                 continue;
             }
@@ -154,7 +157,12 @@ public static partial class ErkVisualCodec
     }
 
 
-    private static List<ErkVisualBlock> ParseBlockList(List<SrcLine> lines, ref int idx, int minIndent, Func<string, string> nextId)
+    private static List<ErkVisualBlock> ParseBlockList(
+        List<SrcLine> lines,
+        ref int idx,
+        int minIndent,
+        EraKojoCatalog kojoRules,
+        Func<string, string> nextId)
     {
         var blocks = new List<ErkVisualBlock>();
 
@@ -183,15 +191,14 @@ public static partial class ErkVisualCodec
             }
 
             // @ELSE / @ELSEIF 属于外层 @IF，不在此消费
-            if (cur.Trimmed == "@ELSE" ||
-                cur.Trimmed.StartsWith("@ELSEIF ", StringComparison.Ordinal) ||
-                cur.Trimmed.StartsWith("@ELSE IF ", StringComparison.Ordinal))
+            if (kojoRules.IsBareDirective(cur.Trimmed, EraKojoDirectiveKind.ConditionElse, allowTrailingColon: true) ||
+                kojoRules.TryStripDirective(cur.Trimmed, EraKojoDirectiveKind.ConditionElseIf, out _, extraDelimiter: '('))
             {
                 break;
             }
 
             // @IF / @ELSEIF / @ELSE 条件块
-            if (cur.Trimmed.StartsWith("@IF ", StringComparison.Ordinal))
+            if (kojoRules.TryStripDirective(cur.Trimmed, EraKojoDirectiveKind.ConditionIf, out string firstIfCond, extraDelimiter: '('))
             {
                 int condIndent = cur.Indent;
                 var condBlock = new ErkVisualBlock
@@ -202,27 +209,22 @@ public static partial class ErkVisualCodec
                     Branches = [],
                 };
 
-                condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, cur.Trimmed[4..].Trim(), cur.LineNumber, nextId));
+                condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, firstIfCond, cur.LineNumber, kojoRules, nextId));
 
                 while (idx < lines.Count)
                 {
                     int peek = SkipBlanks(lines, idx);
                     if (peek >= lines.Count || lines[peek].Indent != condIndent) break;
                     string t = lines[peek].Trimmed;
-                    if (t.StartsWith("@ELSEIF ", StringComparison.Ordinal))
+                    if (kojoRules.TryStripDirective(t, EraKojoDirectiveKind.ConditionElseIf, out string elseIfCond, extraDelimiter: '('))
                     {
                         idx = peek;
-                        condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, t[8..].Trim(), lines[peek].LineNumber, nextId));
+                        condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, elseIfCond, lines[peek].LineNumber, kojoRules, nextId));
                     }
-                    else if (t.StartsWith("@ELSE IF ", StringComparison.Ordinal))
+                    else if (kojoRules.IsBareDirective(t, EraKojoDirectiveKind.ConditionElse, allowTrailingColon: true))
                     {
                         idx = peek;
-                        condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, t[9..].Trim(), lines[peek].LineNumber, nextId));
-                    }
-                    else if (t == "@ELSE")
-                    {
-                        idx = peek;
-                        condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, null, lines[peek].LineNumber, nextId));
+                        condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, null, lines[peek].LineNumber, kojoRules, nextId));
                         break;
                     }
                     else
@@ -236,7 +238,7 @@ public static partial class ErkVisualCodec
             }
 
             // @CHOICE 连续选项组
-            if (IsChoiceLine(cur.Trimmed))
+            if (kojoRules.TryStripDirective(cur.Trimmed, EraKojoDirectiveKind.ChoiceItem, out _))
             {
                 int choiceIndent = cur.Indent;
                 var group = new ErkVisualBlock
@@ -250,13 +252,18 @@ public static partial class ErkVisualCodec
                 while (idx < lines.Count)
                 {
                     int peek = SkipBlanks(lines, idx);
-                    if (peek >= lines.Count || lines[peek].Indent != choiceIndent || !IsChoiceLine(lines[peek].Trimmed)) break;
+                    if (peek >= lines.Count ||
+                        lines[peek].Indent != choiceIndent ||
+                        !kojoRules.TryStripDirective(lines[peek].Trimmed, EraKojoDirectiveKind.ChoiceItem, out string choiceRest))
+                    {
+                        break;
+                    }
 
                     idx = peek;
                     var cLine = lines[idx];
-                    var item = ParseChoiceHeader(cLine.Trimmed, cLine.LineNumber, nextId("ch"));
+                    var item = ParseChoiceHeader(choiceRest, cLine.LineNumber, nextId("ch"), kojoRules);
                     idx++;
-                    item.Blocks = ParseBlockList(lines, ref idx, choiceIndent + 1, nextId);
+                    item.Blocks = ParseBlockList(lines, ref idx, choiceIndent + 1, kojoRules, nextId);
                     group.Choices.Add(item);
                 }
 
@@ -264,63 +271,81 @@ public static partial class ErkVisualCodec
                 continue;
             }
 
-            // @DO { ... } 多行代码块
-            if (cur.Trimmed == "@DO {" || (cur.Trimmed.StartsWith("@DO {", StringComparison.Ordinal) && !cur.Trimmed.EndsWith('}')))
+            // @DO { ... } 多行代码块 或 @DO 单行动作
+            if (kojoRules.TryStripDirective(cur.Trimmed, EraKojoDirectiveKind.DoAction, out string afterDo, allowEmptyTail: true, extraDelimiter: '{'))
             {
-                int startLine = cur.LineNumber;
-                var sb = new StringBuilder();
-                int depth = CountBraceDelta(cur.Trimmed);
-                string firstRest = cur.Trimmed[5..].Trim();
-                if (!string.IsNullOrEmpty(firstRest)) sb.AppendLine(firstRest);
-                idx++;
-
-                while (idx < lines.Count && depth > 0)
+                if (afterDo.StartsWith('{') && !cur.Trimmed.EndsWith('}'))
                 {
-                    string raw = lines[idx].Trimmed;
-                    depth += CountBraceDelta(raw);
-                    if (depth <= 0 && raw == "}")
+                    int startLine = cur.LineNumber;
+                    var sb = new StringBuilder();
+                    int depth = CountBraceDelta(cur.Trimmed);
+                    string firstRest = afterDo[1..].Trim();
+                    if (!string.IsNullOrEmpty(firstRest)) sb.AppendLine(firstRest);
+                    idx++;
+
+                    while (idx < lines.Count && depth > 0)
                     {
+                        string raw = lines[idx].Trimmed;
+                        depth += CountBraceDelta(raw);
+                        if (depth <= 0 && raw == "}")
+                        {
+                            idx++;
+                            break;
+                        }
+
+                        sb.AppendLine(raw);
                         idx++;
-                        break;
                     }
 
-                    sb.AppendLine(raw);
-                    idx++;
+                    blocks.Add(new ErkVisualBlock
+                    {
+                        Id = nextId("actblk"),
+                        Kind = "action_block",
+                        Line = startLine,
+                        Code = sb.ToString().Trim(),
+                    });
+                    continue;
                 }
 
-                blocks.Add(new ErkVisualBlock
-                {
-                    Id = nextId("actblk"),
-                    Kind = "action_block",
-                    Line = startLine,
-                    Code = sb.ToString().Trim(),
-                });
-                continue;
-            }
-
-            // @DO 单行动作
-            if (cur.Trimmed.StartsWith("@DO ", StringComparison.Ordinal))
-            {
                 blocks.Add(new ErkVisualBlock
                 {
                     Id = nextId("act"),
                     Kind = "action",
                     Line = cur.LineNumber,
-                    Code = cur.Trimmed[4..].Trim(),
+                    Code = afterDo,
                 });
                 idx++;
                 continue;
             }
 
             // @RETURN
-            if (cur.Trimmed == "@RETURN" || cur.Trimmed.StartsWith("@RETURN ", StringComparison.Ordinal))
+            if (kojoRules.TryStripDirective(cur.Trimmed, EraKojoDirectiveKind.ReturnAction, out string retExpr, allowEmptyTail: true))
             {
                 blocks.Add(new ErkVisualBlock
                 {
                     Id = nextId("ret"),
                     Kind = "return",
                     Line = cur.LineNumber,
-                    Code = cur.Trimmed.Length > 7 ? cur.Trimmed[7..].Trim() : "",
+                    Code = retExpr,
+                });
+                idx++;
+                continue;
+            }
+
+            // 由 [EraKojoCommand] 源生成的口上动作指令（如 @BGM "morning_bossa" / @TRANS "fade", {...} / @CUTIN "ace"）
+            if (kojoRules.TryMatchActionDirective(cur.Trimmed, out var actionCmd, out string actionRest, out bool parenthesized))
+            {
+                string normCode = string.IsNullOrWhiteSpace(actionRest)
+                    ? $"{actionCmd.FunctionName}()"
+                    : parenthesized
+                        ? $"{actionCmd.FunctionName}{actionRest}"
+                        : $"{actionCmd.FunctionName}({actionRest})";
+                blocks.Add(new ErkVisualBlock
+                {
+                    Id = nextId("act"),
+                    Kind = "action",
+                    Line = cur.LineNumber,
+                    Code = normCode,
                 });
                 idx++;
                 continue;
@@ -362,10 +387,11 @@ public static partial class ErkVisualCodec
         int branchIndent,
         string? condition,
         int lineNumber,
+        EraKojoCatalog kojoRules,
         Func<string, string> nextId)
     {
         idx++;
-        var body = ParseBlockList(lines, ref idx, branchIndent + 1, nextId);
+        var body = ParseBlockList(lines, ref idx, branchIndent + 1, kojoRules, nextId);
         return new ErkConditionBranch
         {
             Id = nextId("br"),
@@ -504,12 +530,12 @@ public static partial class ErkVisualCodec
         return idx;
     }
 
-    private static bool IsChoiceLine(string trimmed) =>
-        trimmed.StartsWith("@CHOICE ", StringComparison.Ordinal);
-
-    private static ErkChoiceItem ParseChoiceHeader(string trimmed, int lineNumber, string id)
+    private static ErkChoiceItem ParseChoiceHeader(
+        string rest,
+        int lineNumber,
+        string id,
+        EraKojoCatalog kojoRules)
     {
-        string rest = trimmed[8..].Trim();
         string choiceId = "";
         if (rest.StartsWith('"'))
         {
@@ -525,10 +551,8 @@ public static partial class ErkVisualCodec
         int metaOpen = rest.LastIndexOf('[');
         if (metaOpen >= 0 && rest.EndsWith(']'))
         {
-            string inside = rest[(metaOpen + 1)..^1];
-            if (inside.Contains("WHEN:", StringComparison.Ordinal) ||
-                inside.Contains("LOCK:", StringComparison.Ordinal) ||
-                inside.Contains("REASON:", StringComparison.Ordinal))
+            string inside = rest[(metaOpen + 1)..^1].Trim();
+            if (kojoRules.LooksLikeChoiceMetaBlock(inside))
             {
                 rest = rest[..metaOpen].Trim();
                 foreach (string part in SplitTopLevel(inside, ','))
@@ -537,11 +561,15 @@ public static partial class ErkVisualCodec
                     if (colon <= 0) continue;
                     string k = part[..colon].Trim();
                     string v = part[(colon + 1)..].Trim();
-                    switch (k)
+                    string canonical = kojoRules.TryGetMetaKey(k, EraKojoMetaTarget.Choice, out var metaDesc)
+                        ? metaDesc.CanonicalKey
+                        : k;
+                    switch (canonical)
                     {
-                        case "WHEN": whenExpr = v; break;
-                        case "LOCK": lockExpr = v; break;
-                        case "REASON": reason = v.Trim('"'); break;
+                        case "id": choiceId = v.Trim('"'); break;
+                        case "when": whenExpr = v; break;
+                        case "lock": lockExpr = v; break;
+                        case "reason": reason = v.Trim('"'); break;
                     }
                 }
             }
@@ -559,15 +587,32 @@ public static partial class ErkVisualCodec
         };
     }
 
-    private static bool IsVisualAttributeLine(string trimmed)
+    private static bool IsVisualAttributeLine(string trimmed, EraKojoCatalog kojoRules, HostTypeCatalog? catalog)
     {
-        if (trimmed.Length < 2 || trimmed[0] != '@' || !char.IsAsciiLetterUpper(trimmed[1])) return false;
+        if (trimmed.Length < 2 || trimmed[0] != '@' || !(trimmed[1] == '_' || char.IsLetter(trimmed[1])))
+        {
+            return false;
+        }
+
         int end = 2;
         while (end < trimmed.Length && (trimmed[end] == '_' || char.IsLetterOrDigit(trimmed[end]))) end++;
         string head = trimmed[1..end];
-        if (head is "KOJO" or "IMPORT" or "IF" or "ELSEIF" or "ELSE" or "CHOICE" or "DO" or "RETURN")
+
+        if (kojoRules.IsNonHookDirectiveName(head))
         {
-            return head == "KOJO" && end < trimmed.Length && trimmed[end] == '(';
+            return false;
+        }
+
+        if (head == "KOJO")
+        {
+            return end < trimmed.Length && trimmed[end] == '(';
+        }
+
+        if (!char.IsAsciiLetterUpper(head[0]) &&
+            !kojoRules.HooksByDirectiveOrAlias.ContainsKey(head) &&
+            !(catalog?.HookAttributeAliases.ContainsKey(head) ?? false))
+        {
+            return false;
         }
 
         return true;
@@ -575,6 +620,7 @@ public static partial class ErkVisualCodec
 
     private static bool TryParseKojoHeader(
         string trimmed,
+        EraKojoCatalog kojoRules,
         out string name,
         out List<string> parameters,
         out List<ErkVisualAttribute> inlineAttrs)
@@ -582,9 +628,10 @@ public static partial class ErkVisualCodec
         name = "";
         parameters = [];
         inlineAttrs = [];
-        if (!trimmed.StartsWith("@KOJO ", StringComparison.Ordinal)) return false;
-
-        string rest = trimmed[6..].Trim();
+        if (!kojoRules.TryStripDirective(trimmed, EraKojoDirectiveKind.SectionHeader, out string rest))
+        {
+            return false;
+        }
         int attrStart = rest.IndexOf('@');
         if (attrStart >= 0)
         {
@@ -743,6 +790,9 @@ public static partial class ErkVisualCodec
 
     [GeneratedRegex(@"\bbg\s*:\s*""(?<val>[^""]+)""")]
     private static partial Regex BgArgRegex();
+
+    [GeneratedRegex(@"\bbg\s*\(\s*""(?<val>[^""]+)""")]
+    private static partial Regex BgCallRegex();
 
     [GeneratedRegex(@"\btrans\s*\(\s*""(?<val>[^""]+)""")]
     private static partial Regex TransCallRegex();

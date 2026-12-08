@@ -1,6 +1,7 @@
 using EraScript.Ast;
 using EraScript.CodeGen;
 using EraScript.Config;
+using EraScript.Kojo;
 using EraScript.LuaInterop;
 
 namespace EraScript.Semantics;
@@ -19,6 +20,7 @@ public sealed partial class HostTypeCatalog
     private readonly HashSet<string> _customConfigKinds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _customConfigKindAliases = new(StringComparer.Ordinal);
     private readonly EraConfigDesugarCatalog _configDesugarCatalog = EraBuiltInConfigs.CreateDefaultDesugarCatalog();
+    private readonly EraKojoCatalog _kojoCatalog = EraBuiltInKojo.CreateDefaultCatalog();
     private readonly HashSet<string> _kojoHookAttributes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _hookDefaultContextTypes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _hookAttributeAliases = new(StringComparer.Ordinal);
@@ -39,6 +41,8 @@ public sealed partial class HostTypeCatalog
     public IReadOnlyDictionary<string, string> CustomConfigKindAliases => _customConfigKindAliases;
     /// <summary>由 <c>[EraConfig]</c> 源生成器与外部宿主注册驱动的 <c>.erc</c> Xmake 去糖规则与动词元数据目录。</summary>
     public EraConfigDesugarCatalog ConfigDesugarCatalog => _configDesugarCatalog;
+    /// <summary>由 <c>[EraKojoHook]</c> / <c>[EraKojoLibrary]</c> 源生成器与外部宿主注册驱动的 <c>.erk</c> 口上指令与元数据目录。</summary>
+    public EraKojoCatalog KojoCatalog => _kojoCatalog;
     /// <summary>被识别为口上/演出钩子的特性名集合（用于严格分层校验 <c>ERA219</c>）。</summary>
     public IReadOnlySet<string> KojoHookAttributes => _kojoHookAttributes;
     /// <summary>钩子特性名到默认上下文类型名的映射（未标注参数类型时自动推导，且 <c>.erk</c> 可省略显式 <c>(ctx)</c>）。</summary>
@@ -183,6 +187,45 @@ public sealed partial class HostTypeCatalog
                 {
                     _hookAttributeAliases[alias] = attributeName;
                 }
+            }
+        }
+
+        Interlocked.Increment(ref _version);
+        return this;
+    }
+
+    /// <summary>
+    /// 注册由 <c>[EraKojoHook]</c> 源生成器生成的口上钩子描述符（单点真源：同时注入 <see cref="KojoCatalog"/>、规范钩子特性、默认上下文类型与别名）。
+    /// </summary>
+    public HostTypeCatalog RegisterKojoHook(EraKojoHookDescriptor descriptor)
+    {
+        if (descriptor is null || string.IsNullOrWhiteSpace(descriptor.CanonicalName)) return this;
+        _kojoCatalog.RegisterHook(descriptor);
+        return RegisterHookAttribute(
+            descriptor.CanonicalName,
+            descriptor.DefaultContextTypeName,
+            isKojoHook: true,
+            descriptor.Aliases);
+    }
+
+    /// <summary>
+    /// 注册由 <c>[EraKojoLibrary]</c> 源生成器生成的口上指令与演出命令库（单点真源：同时注入 <c>.erk</c> <c>@DIRECTIVE</c> 去糖规则、全局函数签名、本地化提取函数与 LSP 元数据）。
+    /// </summary>
+    public HostTypeCatalog RegisterKojoLibrary(EraKojoLibraryDescriptor descriptor, bool overwriteExistingGlobals = true)
+    {
+        if (descriptor is null) return this;
+        _kojoCatalog.RegisterLibrary(descriptor);
+
+        foreach (var cmd in descriptor.Commands)
+        {
+            if (cmd.RegisterGlobal && (overwriteExistingGlobals || !_globals.ContainsKey(cmd.FunctionName)))
+            {
+                _globals[cmd.FunctionName] = cmd.Signature;
+            }
+
+            if (cmd.IsLocalized)
+            {
+                _localizationFunctions.Add(cmd.FunctionName);
             }
         }
 
@@ -372,20 +415,9 @@ public sealed partial class HostTypeCatalog
             .RegisterGlobal("world", worldType)
             .RegisterGlobal("player", charaType)
             .RegisterGlobal("target", charaType)
-            .RegisterGlobal("self", charaType)
-            .RegisterGlobal("nar", new FunctionType([("text", EraType.String, false), ("opts", EraType.Any, true)], EraType.Void))
-            .RegisterGlobal("say", new FunctionType([("speaker", EraType.Any, false), ("text", EraType.String, true), ("opts", EraType.Any, true)], EraType.Void))
-            .RegisterGlobal("ask", new FunctionType([("choices", EraType.Any, false)], EraType.String))
-            .RegisterGlobal("trans", new FunctionType([("kind", EraType.String, false), ("opts", EraType.Any, true)], EraType.Void))
-            .RegisterGlobal("toast", new FunctionType([("text", EraType.String, false), ("opts", EraType.Any, true)], EraType.Void))
-            .RegisterGlobal("debug_log", new FunctionType([("msg", EraType.Any, false)], EraType.Void))
-            .RegisterHookAttribute("Talk")
-            .RegisterHookAttribute("Kojo")
-            .RegisterHookAttribute("Event")
-            .RegisterHookAttribute("Daily")
-            .RegisterHookAttribute("Command")
-            .RegisterLocalizationFunction("nar", "toast");
+            .RegisterGlobal("self", charaType);
 
+        EraBuiltInKojo.RegisterDefaultsToCatalog(catalog);
         return catalog;
     }
 }

@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using EraScript.Ast;
 using EraScript.Config;
 using EraScript.Diagnostics;
+using EraScript.Kojo;
 using EraScript.Lexing;
 using EraScript.Lsp.Protocol;
 using EraScript.Semantics;
@@ -40,20 +41,9 @@ public sealed partial class EraLspFeatures(EraLspWorkspace workspace)
         ["StringBuilder.clear"] = "清空缓冲区并重置缩进层级为 0，返回 `this`。",
         ["StringBuilder.to_string"] = "归并输出最终字符串（带内部缓存）。",
 
-        // 领域核心类型与演出函数
+        // 领域核心对象（舞台演出函数与 .erk 口上指令文档全部由 [EraKojoLibrary] / [EraKojoHook] 源生成器单点真源提供）
         ["Chara"] = "角色实体对象，包含属性（`name`/`call_name`/`favor`/`stamina`/`energy`）、素質袋 `talents`、标志袋 `flags` 与表情对话方法（如 `smile(...)`）。",
         ["World"] = "全局世界状态对象，包含 `day`、`dp`、`slot`、`location` 与全局标志袋 `flags`。",
-        ["nar"] = "输出旁白文本（自动纳入本地化词条提取）。",
-        ["say"] = "以指定角色与表情输出台词。",
-        ["ask"] = "弹出交互选项列表并返回玩家选中的选项 ID。",
-        ["trans"] = "执行舞台转场（如 `trans(\"fade\", { time: 1.2, bg: \"...\" })`）。",
-        ["toast"] = "弹出轻量提示条（自动纳入本地化提取）。",
-        ["debug_log"] = "向宿主输出调试日志。",
-        ["bgm"] = "切换或播放背景音乐（BGM）。",
-        ["sfx"] = "播放音效（SFX）。",
-        ["se"] = "播放音效（SE）。",
-        ["bg"] = "切换背景立绘/场景图。",
-        ["camera_zoom"] = "调整舞台镜头缩放倍率。",
 
         // build.ers Xmake DSL
         ["set_project"] = "【build.ers】设置当前工作台项目名，并重置作用域至根描述域。",
@@ -86,26 +76,45 @@ public sealed partial class EraLspFeatures(EraLspWorkspace workspace)
         ["extends"] = "【.erc】继承同类型基类实体的全部字段与集合（如 `extends(\"base_staff\")`），当前块可通过 `set_*` / `add_*` / `remove_*` 增量覆写。",
         ["inherit"] = "【.erc】`extends(...)` 的等价别名，继承同类型基类实体。",
         ["set_default"] = "【.erc / build.ers】设置素質、标志或构建选项的默认值。",
-
-        // .erk 口上指令文档
-        ["KOJO"] = "【.erk】声明一个口上演出段落入口：`@KOJO section_name`。",
-        ["TALK"] = "【.erk】日常对话口上钩子特性：`@TALK(PRIORITY: 250, ONCE: true)`。",
-        ["EVENT"] = "【.erk】剧情事件口上钩子特性：`@EVENT(PRIORITY: 200)`。",
-        ["COMMAND"] = "【.erk】指令交互口上钩子特性：`@COMMAND(\"cmd\")`。",
-        ["DAILY"] = "【.erk】每日定时触发口上钩子特性：`@DAILY(PRIORITY: 100)`。",
-        ["IMPORT"] = "【.erk】导入外部 `.ers` 模块符号：`@IMPORT { sym } FROM \"../../scripts/models.ers\"`。",
-        ["IF"] = "【.erk】口上条件分支：`@IF aria.talents.barista_ace`。",
-        ["ELSEIF"] = "【.erk】口上否则如果分支：`@ELSEIF aria.favor >= 30`。",
-        ["ELSE"] = "【.erk】口上否则分支：`@ELSE`。",
-        ["CHOICE"] = "【.erk】交互选项分支：`@CHOICE \"id\" 选项文案 [WHEN: ..., LOCK: ..., REASON: \"...\"]`。",
-        ["DO"] = "【.erk】在口上中执行单行 EraScript 语句（`@DO aria.favor += 8`）或多行代码块（`@DO { ... }`）。",
-        ["RETURN"] = "【.erk】结束当前口上段落并返回结果（`@RETURN true`）。",
-        ["PRIORITY"] = "【.erk 特性参数】口上触发优先级（数值越大越优先匹配）。",
-        ["ONCE"] = "【.erk 特性参数】是否仅触发一次（`true` / `false`）。",
-        ["WHEN"] = "【.erk @CHOICE】仅当条件表达式为真时才显示该选项。",
-        ["LOCK"] = "【.erk @CHOICE】当条件表达式为真时灰显锁定该选项（可配合 `REASON` 显示锁定提示）。",
-        ["REASON"] = "【.erk @CHOICE】选项被 `LOCK` 锁定时显示给玩家的提示文案。",
     };
+
+    private static string? ResolveSymbolDocumentation(HostTypeCatalog catalog, string symbolName)
+    {
+        if (BuiltInDocs.TryGetValue(symbolName, out var doc)) return doc;
+        if (catalog.KojoCatalog.CommandsByFunction.TryGetValue(symbolName, out var cmd)) return cmd.Documentation;
+        if (catalog.KojoCatalog.ControlsByName.TryGetValue(symbolName, out var ctrl)) return ctrl.Documentation;
+        if (catalog.KojoCatalog.HooksByDirectiveOrAlias.TryGetValue(symbolName, out var hook)) return hook.Documentation;
+        if (catalog.KojoCatalog.HooksByCanonical.TryGetValue(symbolName, out var canHook)) return canHook.Documentation;
+        if (catalog.KojoCatalog.MetaKeysByName.TryGetValue(symbolName, out var meta)) return meta.Documentation;
+        if (catalog.KojoCatalog.GlobalHookParams.TryGetValue(symbolName, out var hp)) return hp.Documentation;
+        return null;
+    }
+
+    private static bool TryResolveKojoDirectiveHover(AnalyzedDocument doc, string wordWithoutAt, out string markdown)
+    {
+        var kojo = doc.Catalog.KojoCatalog;
+        if (kojo.ControlsByName.TryGetValue(wordWithoutAt, out var ctrl))
+        {
+            markdown = $"```erakojo\n@{ctrl.Name}\n```\n\n{ctrl.Documentation}";
+            return true;
+        }
+
+        if (kojo.HooksByDirectiveOrAlias.TryGetValue(wordWithoutAt, out var hook) ||
+            kojo.HooksByCanonical.TryGetValue(wordWithoutAt, out hook))
+        {
+            markdown = $"```erakojo\n@{wordWithoutAt}{hook.Signature}\n```\n\n{hook.Documentation}";
+            return true;
+        }
+
+        if (kojo.ActionsByDirectiveOrAlias.TryGetValue(wordWithoutAt, out var act))
+        {
+            markdown = $"```erakojo\n@{wordWithoutAt}{act.Signature}\n```\n\n{act.Documentation}\n\n*去糖目标函数：`{act.FunctionName}`*";
+            return true;
+        }
+
+        markdown = "";
+        return false;
+    }
 
     private static readonly Dictionary<string, FunctionType> ErcStructuralSignatures = new(StringComparer.Ordinal)
     {
@@ -234,39 +243,42 @@ public sealed partial class EraLspFeatures(EraLspWorkspace workspace)
         ("#through", "显式级联穿透到下一个 switch case（Jai）", "#through"),
     ];
 
-    private static readonly (string Name, string Detail, string Snippet)[] BuiltInDecorators =
+    private static readonly (string Name, string Detail, string Snippet)[] GeneratorDecorators =
     [
         ("@AutoSummary", "内置源代码生成器：为 partial class 自动生成 `public describe(): string`", "@AutoSummary"),
         ("@AutoSnapshot", "自定义源代码生成器：为 partial class 自动生成 `to_snapshot()` 与 `snapshot_fields()`", "@AutoSnapshot"),
-        ("@Talk", "角色日常对话口上钩子", "@Talk(priority: ${1:100}, once: ${2:false})"),
-        ("@Event", "剧情事件钩子", "@Event(priority: ${1:100})"),
-        ("@Command", "指令交互钩子", "@Command(\"${1:cmd}\")"),
-        ("@Daily", "每日定时触发钩子", "@Daily(priority: ${1:100})"),
     ];
 
-    private static readonly (string Label, string Detail, string SnippetWithoutAt)[] KojoDirectives =
-    [
-        ("@KOJO", "声明口上段落入口", "KOJO ${1:section_name}\n    $0"),
-        ("@TALK", "日常对话口上钩子特性", "TALK(PRIORITY: ${1:200}, ONCE: ${2:false})"),
-        ("@EVENT", "剧情事件口上钩子特性", "EVENT(PRIORITY: ${1:200})"),
-        ("@COMMAND", "指令交互口上钩子特性", "COMMAND(\"${1:cmd}\")"),
-        ("@DAILY", "每日事件口上钩子特性", "DAILY(PRIORITY: ${1:100})"),
-        ("@IMPORT", "导入外部 .ers 模块符号", "IMPORT { ${1:Symbol} } FROM \"${2:../../scripts/models.ers}\""),
-        ("@IF", "口上条件分支", "IF ${1:aria.favor >= 30}\n    $0"),
-        ("@ELSEIF", "口上否则如果分支", "ELSEIF ${1:cond}\n    $0"),
-        ("@ELSE", "口上否则分支", "ELSE\n    $0"),
-        ("@MATCH", "口上模式匹配多分支分发（支持 #complete）", "MATCH ${1:world.slot}\n    @CASE ${2:\"morning\"}\n        $0"),
-        ("@CASE", "@MATCH 或 @RANDOM 分支条目", "CASE ${1:_}\n    $0"),
-        ("@RANDOM", "随机 / 加权 / 带条件口上台词池", "RANDOM\n    @CASE [WEIGHT: ${1:1}]\n        $0"),
-        ("@WHILE", "口上循环块（如反复交互菜单）", "WHILE ${1:cond}\n    $0"),
-        ("@BREAK", "跳出当前 @WHILE 循环", "BREAK"),
-        ("@CONTINUE", "继续下一次 @WHILE 循环迭代", "CONTINUE"),
-        ("@CALL", "调用同文件或导入的口上段落", "CALL ${1:section_name}"),
-        ("@JUMP", "跳转到目标口上段落并返回", "JUMP ${1:section_name}"),
-        ("@CHOICE", "玩家交互选项（支持 [WHEN/LOCK/REASON] 与 ${expr}）", "CHOICE \"${1:id}\" ${2:选项文本}\n    $0"),
-        ("@DO", "执行单行或多行 EraScript 动作语句", "DO ${1:aria.favor += 5}"),
-        ("@RETURN", "结束当前口上段落并返回值", "RETURN ${1:true}"),
-    ];
+    private static IReadOnlyList<(string Label, string Detail, string Documentation, string SnippetWithoutAt)> BuildKojoDirectiveItems(EraKojoCatalog kojo)
+    {
+        var list = new List<(string Label, string Detail, string Documentation, string SnippetWithoutAt)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        // 1. 段头 @KOJO 置顶，随后是全部口上钩子特性，再随后是控制流与动作语法糖指令
+        foreach (var c in kojo.ControlDirectives.Where(x => x.Kind == Attributes.EraKojoDirectiveKind.SectionHeader))
+        {
+            if (seen.Add(c.Name)) list.Add(("@" + c.Name, c.Detail, c.Documentation, c.SnippetWithoutAt));
+        }
+
+        foreach (var h in kojo.Hooks)
+        {
+            if (!h.IncludeInKojoCompletions || !seen.Add(h.DirectiveName)) continue;
+            list.Add(("@" + h.DirectiveName, h.Detail, h.Documentation, h.SnippetWithoutAt));
+        }
+
+        foreach (var c in kojo.ControlDirectives.Where(x => x.Kind != Attributes.EraKojoDirectiveKind.SectionHeader))
+        {
+            if (seen.Add(c.Name)) list.Add(("@" + c.Name, c.Detail, c.Documentation, c.SnippetWithoutAt));
+        }
+
+        foreach (var act in kojo.Commands)
+        {
+            if (!act.ExposeDirective || string.IsNullOrWhiteSpace(act.DirectiveName) || !seen.Add(act.DirectiveName)) continue;
+            list.Add(("@" + act.DirectiveName, act.Detail, act.Documentation, act.SnippetWithoutAt));
+        }
+
+        return list;
+    }
 
     private static readonly (string Label, string Detail, string Snippet)[] ErcStructuralBlocks =
     [

@@ -1,6 +1,9 @@
 using System.Text;
 using EraScript.Ast;
+using EraScript.Attributes;
+using EraScript.Config;
 using EraScript.Diagnostics;
+using EraScript.Kojo;
 using EraScript.Lexing;
 using EraScript.Semantics;
 
@@ -115,193 +118,59 @@ public static partial class ErkKojoParser
         }
     }
 
-    private static bool TryStripLeadingKeyword(string trimmed, string[] keywords, out string rest)
-    {
-        foreach (string kw in keywords)
-        {
-            if (trimmed.StartsWith(kw, StringComparison.Ordinal) &&
-                trimmed.Length > kw.Length &&
-                char.IsWhiteSpace(trimmed[kw.Length]))
-            {
-                rest = trimmed[kw.Length..].Trim();
-                return true;
-            }
-        }
+    private static bool TryStripImportLine(EraKojoCatalog rules, string trimmed, out string rest) =>
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.TopLevelImport, out rest);
 
-        rest = "";
-        return false;
-    }
+    private static bool TryStripKojoHeader(EraKojoCatalog rules, string trimmed, out string rest) =>
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.SectionHeader, out rest);
 
-    private static bool TryStripKojoHeader(string trimmed, out string rest) =>
-        TryStripLeadingKeyword(trimmed, KojoHeaderKeywords, out rest);
+    private static bool TryStripIf(EraKojoCatalog rules, string trimmed, out string cond) =>
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.ConditionIf, out cond, extraDelimiter: '(');
 
-    private static bool TryStripIf(string trimmed, out string cond)
-    {
-        foreach (string kw in IfKeywords)
-        {
-            if (trimmed.StartsWith(kw, StringComparison.Ordinal) &&
-                trimmed.Length > kw.Length &&
-                (char.IsWhiteSpace(trimmed[kw.Length]) || trimmed[kw.Length] == '('))
-            {
-                cond = trimmed[kw.Length..].Trim();
-                return true;
-            }
-        }
+    private static bool TryStripElseIf(EraKojoCatalog rules, string trimmed, out string cond) =>
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.ConditionElseIf, out cond, extraDelimiter: '(');
 
-        cond = "";
-        return false;
-    }
+    private static bool IsElseLine(EraKojoCatalog rules, string trimmed) =>
+        rules.IsBareDirective(trimmed, EraKojoDirectiveKind.ConditionElse, allowTrailingColon: true);
 
-    private static bool TryStripElseIf(string trimmed, out string cond)
-    {
-        foreach (string kw in ElseIfPrefixes)
-        {
-            if (trimmed.StartsWith(kw, StringComparison.Ordinal) &&
-                trimmed.Length > kw.Length &&
-                (char.IsWhiteSpace(trimmed[kw.Length]) || trimmed[kw.Length] == '('))
-            {
-                cond = trimmed[kw.Length..].Trim();
-                return true;
-            }
-        }
+    private static bool TryStripChoiceLine(EraKojoCatalog rules, string trimmed, out string rest) =>
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.ChoiceItem, out rest);
 
-        cond = "";
-        return false;
-    }
+    private static bool TryStripMatchLine(EraKojoCatalog rules, string trimmed, out string rest) =>
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.MatchBlock, out rest);
 
-    private static bool IsElseLine(string trimmed)
-    {
-        string clean = trimmed.TrimEnd(':').Trim();
-        foreach (string kw in ElseKeywords)
-        {
-            if (clean == kw) return true;
-        }
+    private static bool TryStripCaseLine(EraKojoCatalog rules, string trimmed, out string rest) =>
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.CaseBranch, out rest, allowEmptyTail: true, extraDelimiter: '[') ||
+        rules.IsBareDirective(trimmed, EraKojoDirectiveKind.CaseBranch, allowTrailingColon: true);
 
-        return false;
-    }
+    private static bool IsRandomLine(EraKojoCatalog rules, string trimmed) =>
+        rules.IsBareDirective(trimmed, EraKojoDirectiveKind.RandomBlock, allowTrailingColon: true);
 
-    private static bool TryStripChoiceLine(string trimmed, out string rest) =>
-        TryStripLeadingKeyword(trimmed, ChoiceKeywords, out rest);
+    private static bool TryStripWhileLine(EraKojoCatalog rules, string trimmed, out string rest) =>
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.WhileLoop, out rest, extraDelimiter: '(');
 
-    private static bool TryStripMatchLine(string trimmed, out string rest) =>
-        TryStripLeadingKeyword(trimmed, MatchKeywords, out rest);
+    private static bool IsBreakLine(EraKojoCatalog rules, string trimmed) =>
+        rules.IsBareDirective(trimmed, EraKojoDirectiveKind.BreakLoop);
 
-    private static bool TryStripCaseLine(string trimmed, out string rest)
-    {
-        foreach (string kw in CaseKeywords)
-        {
-            if (trimmed == kw || trimmed == kw + ":")
-            {
-                rest = "";
-                return true;
-            }
+    private static bool IsContinueLine(EraKojoCatalog rules, string trimmed) =>
+        rules.IsBareDirective(trimmed, EraKojoDirectiveKind.ContinueLoop);
 
-            if (trimmed.StartsWith(kw, StringComparison.Ordinal) &&
-                trimmed.Length > kw.Length &&
-                (char.IsWhiteSpace(trimmed[kw.Length]) || trimmed[kw.Length] == '['))
-            {
-                rest = trimmed[kw.Length..].Trim();
-                return true;
-            }
-        }
+    private static bool TryStripCallLine(EraKojoCatalog rules, string trimmed, out string rest) =>
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.SectionCall, out rest);
 
-        rest = "";
-        return false;
-    }
+    private static bool TryStripJumpLine(EraKojoCatalog rules, string trimmed, out string rest) =>
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.SectionJump, out rest);
 
-    private static bool IsRandomLine(string trimmed)
-    {
-        string clean = trimmed.TrimEnd(':').Trim();
-        return RandomKeywords.Contains(clean);
-    }
+    private static bool TryStripDoLine(EraKojoCatalog rules, string trimmed, out string rest) =>
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.DoAction, out rest, allowEmptyTail: true, extraDelimiter: '{');
 
-    private static bool TryStripWhileLine(string trimmed, out string rest)
-    {
-        foreach (string kw in WhileKeywords)
-        {
-            if (trimmed.StartsWith(kw, StringComparison.Ordinal) &&
-                trimmed.Length > kw.Length &&
-                (char.IsWhiteSpace(trimmed[kw.Length]) || trimmed[kw.Length] == '('))
-            {
-                rest = trimmed[kw.Length..].Trim();
-                return true;
-            }
-        }
+    private static bool TryStripReturnLine(EraKojoCatalog rules, string trimmed, out string expr) =>
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.ReturnAction, out expr, allowEmptyTail: true);
 
-        rest = "";
-        return false;
-    }
-
-    private static bool IsBreakLine(string trimmed) => BreakKeywords.Contains(trimmed);
-    private static bool IsContinueLine(string trimmed) => ContinueKeywords.Contains(trimmed);
-
-    private static bool TryStripCallLine(string trimmed, out string rest) =>
-        TryStripLeadingKeyword(trimmed, CallKeywords, out rest);
-
-    private static bool TryStripJumpLine(string trimmed, out string rest) =>
-        TryStripLeadingKeyword(trimmed, JumpKeywords, out rest);
-
-    private static bool TryStripDoLine(string trimmed, out string rest)
-    {
-        foreach (string kw in DoKeywords)
-        {
-            if (trimmed == kw)
-            {
-                rest = "";
-                return true;
-            }
-
-            if (trimmed.StartsWith(kw, StringComparison.Ordinal) &&
-                trimmed.Length > kw.Length &&
-                (char.IsWhiteSpace(trimmed[kw.Length]) || trimmed[kw.Length] == '{'))
-            {
-                rest = trimmed[kw.Length..].Trim();
-                return true;
-            }
-        }
-
-        rest = "";
-        return false;
-    }
-
-    private static bool TryStripReturnLine(string trimmed, out string expr)
-    {
-        foreach (string kw in ReturnKeywords)
-        {
-            if (trimmed == kw)
-            {
-                expr = "";
-                return true;
-            }
-
-            if (trimmed.StartsWith(kw, StringComparison.Ordinal) &&
-                trimmed.Length > kw.Length &&
-                char.IsWhiteSpace(trimmed[kw.Length]))
-            {
-                expr = trimmed[kw.Length..].Trim();
-                return true;
-            }
-        }
-
-        expr = "";
-        return false;
-    }
-
-    private static string NormalizeReturnPrefix(string stmt)
-    {
-        foreach (string kw in ReturnKeywords)
-        {
-            if (stmt == kw) return "return";
-            if (stmt.StartsWith(kw, StringComparison.Ordinal) &&
-                stmt.Length > kw.Length &&
-                char.IsWhiteSpace(stmt[kw.Length]))
-            {
-                return "return " + stmt[kw.Length..].Trim();
-            }
-        }
-
-        return stmt;
-    }
+    private static string NormalizeReturnPrefix(EraKojoCatalog rules, string stmt) =>
+        rules.TryStripDirective(stmt, EraKojoDirectiveKind.ReturnAction, out string expr, allowEmptyTail: true)
+            ? (string.IsNullOrEmpty(expr) ? "return" : "return " + expr)
+            : stmt;
 
     private static string NormalizeImportRest(string rest)
     {
@@ -315,10 +184,14 @@ public static partial class ErkKojoParser
         return rest;
     }
 
-    private static bool IsAttributeLine(string trimmed) =>
-        TryConsumeAttributesPrefix(trimmed, out int endPos) && endPos == trimmed.Length;
+    private static bool IsAttributeLine(string trimmed, EraKojoCatalog rules, HostTypeCatalog? catalog) =>
+        TryConsumeAttributesPrefix(trimmed, rules, catalog, out int endPos) && endPos == trimmed.Length;
 
-    private static bool TryConsumeAttributesPrefix(string trimmed, out int endPos)
+    private static bool TryConsumeAttributesPrefix(
+        string trimmed,
+        EraKojoCatalog rules,
+        HostTypeCatalog? catalog,
+        out int endPos)
     {
         endPos = 0;
         if (trimmed.Length < 2 || trimmed[0] != '@') return false;
@@ -328,7 +201,7 @@ public static partial class ErkKojoParser
         while (pos < trimmed.Length && trimmed[pos] == '@')
         {
             int nameStart = pos + 1;
-            if (nameStart >= trimmed.Length || !char.IsAsciiLetterUpper(trimmed[nameStart]))
+            if (nameStart >= trimmed.Length || !IsIdentStart(trimmed[nameStart]))
             {
                 return false;
             }
@@ -337,7 +210,15 @@ public static partial class ErkKojoParser
             while (nameEnd < trimmed.Length && IsIdentChar(trimmed[nameEnd])) nameEnd++;
             string name = trimmed[nameStart..nameEnd];
 
-            if (ReservedDirectiveNames.Contains(name))
+            if (rules.IsNonHookDirectiveName(name))
+            {
+                return false;
+            }
+
+            // 非大写 ASCII 开头的标识符（如中/日文别名）仅在显式注册为钩子别名时才识别为特性
+            if (!char.IsAsciiLetterUpper(name[0]) &&
+                !rules.HooksByDirectiveOrAlias.ContainsKey(name) &&
+                !(catalog?.HookAttributeAliases.ContainsKey(name) ?? false))
             {
                 return false;
             }
@@ -370,7 +251,9 @@ public static partial class ErkKojoParser
         while (pos < trimmed.Length && IsIdentChar(trimmed[pos])) pos++;
         if (pos == 0) return false;
         string head = trimmed[..pos];
-        bool isForbiddenHead = ForbiddenConfigHeads.Contains(head) ||
+        var configRules = catalog?.ConfigDesugarCatalog ?? EraBuiltInConfigs.DefaultDesugarCatalog;
+        bool isForbiddenHead = ForbiddenStructuralConfigHeads.Contains(head) ||
+                               configRules.IsConfigKind(head) ||
                                (catalog is not null &&
                                 (catalog.CustomConfigKinds.Contains(head) ||
                                  catalog.CustomConfigKindAliases.ContainsKey(head)));
@@ -383,10 +266,10 @@ public static partial class ErkKojoParser
         return rest.StartsWith('(') || rest.Contains('{');
     }
 
-    private static bool LooksLikeCodeDecl(string trimmed)
+    private static bool LooksLikeCodeDecl(string trimmed, EraKojoCatalog rules, HostTypeCatalog? catalog)
     {
         string check = trimmed;
-        if (TryConsumeAttributesPrefix(trimmed, out int endPos) && endPos < trimmed.Length)
+        if (TryConsumeAttributesPrefix(trimmed, rules, catalog, out int endPos) && endPos < trimmed.Length)
         {
             check = trimmed[endPos..];
         }
@@ -397,14 +280,6 @@ public static partial class ErkKojoParser
                check.StartsWith("record ", StringComparison.Ordinal) ||
                check.StartsWith("class ", StringComparison.Ordinal) ||
                check.StartsWith("interface ", StringComparison.Ordinal);
-    }
-
-    private static bool LooksLikeChoiceMeta(string inside)
-    {
-        int colon = inside.IndexOf(':');
-        if (colon <= 0) return false;
-        string firstKey = inside[..colon].Trim();
-        return firstKey is "WHEN" or "IF" or "LOCK" or "REASON" or "ID";
     }
 
     private static int FindClosingQuote(string text, int startQuote)

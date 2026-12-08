@@ -187,6 +187,9 @@ public static partial class ErkVisualCodec
             var bgMatch = BgArgRegex().Match(code);
             if (bgMatch.Success) snap.Background = bgMatch.Groups["val"].Value;
 
+            var bgCallMatch = BgCallRegex().Match(code);
+            if (bgCallMatch.Success) snap.Background = bgCallMatch.Groups["val"].Value;
+
             var transMatch = TransCallRegex().Match(code);
             if (transMatch.Success) snap.Transition = transMatch.Groups["val"].Value;
 

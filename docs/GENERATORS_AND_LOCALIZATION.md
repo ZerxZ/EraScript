@@ -85,6 +85,40 @@ public sealed partial class RecipeConfig
 - `RecipeConfig.ConfigDescriptor`（`EraConfigKindDescriptor`）与 `RecipeConfig.RegisterToCatalog(catalog)`：一次性将配置块名称、多语种别名、`Symbolic` 免引号符号字段、数组/映射集合动词、`[EraConfigCompositeVerb]` 复合动词、`[EraConfigMapVerb]` 单项键值动词、`RegistryName` 强类型全局注册表（如 `.ers` 中的 `Recipes.latte.price`）以及 LSP 悬停文档/参数签名/代码片段同步给 `ErcXmakeDesugarer`、`HostTypeCatalog`、`ErcVisualCodec` 与 `EraLspFeatures`；
 - `RecipeConfig.FromConfigDecl(ConfigDecl, IEnumerable<ConfigEntry>? inheritedDefaults)` 与 `ApplyConfigEntries(...)`：零反射将去糖后的 `.erc` AST（含 `defaults(...)` 与 `set_*`/`add_*`/`remove_*` 增量集合操作）直接反序列化为强类型 C# 对象。
 
+### 1.4 `[EraKojoHook]` & `[EraKojoLibrary]` — `.erk` 口上单点真源去糖、跨后端演出绑定与 LSP 元数据
+
+内置 `.erk` 语言全部 16 项结构/控制指令、5 大口上钩子（`EraTalkHook` / `EraEventHook` / `EraCommandHook` / `EraDailyHook` / `EraKojoAttrHook`）、6 项 `@CHOICE` / `@CASE` 元数据键、8 项行内节奏标签、通用舞台命令（`@TRANS` / `@TOAST` / `@BGM` / `@BG` / `@SFX` / `@SE` / `@CAMERA_ZOOM`）以及下游宿主扩展的口上钩子与演出指令，统一由 `EraKojoGenerator` 编译期生成单点真源描述符与运行时绑定：
+
+```csharp
+using EraScript.Attributes;
+
+[EraKojoHook("DUEL_TURN", CanonicalName = "DuelTurn", Aliases = ["决斗回合"], DefaultContextTypeName = "DuelTurnContext")]
+public sealed partial class DuelTurnHook
+{
+    [EraKojoHookParam("PHASE", PositionalIndex = 0, Detail = "回合阶段标识")]
+    public string Phase { get; set; } = "";
+
+    public int Priority { get; set; }
+    public bool Critical { get; set; }
+}
+
+[EraKojoLibrary]
+[EraKojoMetaKey("COST", "cost", Targets = EraKojoMetaTarget.Choice, Detail = "选项消耗的行动点数")]
+[EraKojoPacingTag("[dramatic]", "dramatic", Detail = "戏剧高潮停顿标签")]
+public sealed partial class DuelStageCommands
+{
+    [EraKojoCommand("CUTIN", Localized = true, Aliases = ["特写"], Detail = "召唤特写横幅")]
+    public void Cutin(string bannerText, string portrait = "default") { ... }
+
+    [EraKojoCommand("WAIT_BEAT", Detail = "异步等待演出节拍")]
+    public async ValueTask<int> WaitBeatAsync(int beats = 1, CancellationToken ct = default) { ... }
+}
+```
+
+源生成器会自动生成：
+- `[EraKojoHook]` → `HookDescriptor`、`RegisterToCatalog(catalog)` 与零反射 `FromAttribute(EraAttribute)`：在 `.erk` 中直接编写 `@DUEL_TURN("battle", PRIORITY: 350, CRITICAL: true)` 或 `@决斗回合(...)`，自动注入 `ctx: DuelTurnContext`，同步 `EraFormatter` 顶层对齐、`ErkVisualCodec` 段落特性与 LSP 补全/悬停/参数签名；
+- `[EraKojoLibrary]` → `KojoDescriptor`、`RegisterToCatalog(catalog)`、`InstallToLua(LuaState)` 与跨后端 `InstallToBackend(IEraLuaBackend)`：在 `.erk` 中直接编写 `@CUTIN "黑魔导女孩，登场！", "dmg_cutin"` / `@特写 "..."` / `@WAIT_BEAT 2`、`@CHOICE "atk" 发动攻击 [COST: 50]` 与 `[dramatic]`，自动去糖为强类型函数调用、纳入 `ParaTranzExtractor` 本地化词条提取并实时共享给三端语法高亮器与 `EraLspFeatures`。
+
 ---
 
 ## 2. Jai 风格编译工作台（`EraWorkspace` & `build.ers`）

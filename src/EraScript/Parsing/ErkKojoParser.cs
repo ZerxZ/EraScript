@@ -1,84 +1,49 @@
 using System.Text;
 using EraScript.Ast;
+using EraScript.Attributes;
+using EraScript.Config;
 using EraScript.Diagnostics;
+using EraScript.Kojo;
 using EraScript.Semantics;
 
 namespace EraScript.Parsing;
 
 /// <summary>
-/// 现代 EraBasic 文本优先口上（<c>.erk</c>）前端解析器：
-/// 统一采用 <b><c>@</c> 前缀 + 全大写英文口上指令</b> 清晰分隔指令/特性与任意语言台词，
-/// 编译为标准 EraScript AST 与规范钩子（<c>Talk</c> / <c>Event</c> / <c>Command</c> / 宿主自定义钩子）：
-/// <list type="bullet">
-///   <item><description>特性与段头：<c>@TALK(PRIORITY: 250, ONCE: true)</c> / <c>@EVENT(...)</c> / <c>@COMMAND(...)</c> + <c>@KOJO name</c></description></item>
-///   <item><description>导入：<c>@IMPORT { a } FROM "./mod.ers"</c></description></item>
-///   <item><description>对话：纯文本旁白、<c>角色.表情: 台词</c>、<c>.表情: 台词</c>、<c>角色: 台词</c>（兼容全角冒号 <c>：</c>）</description></item>
-///   <item><description>条件：<c>@IF</c> / <c>@ELSEIF</c>（或 <c>@ELSE IF</c>） / <c>@ELSE</c></description></item>
-///   <item><description>选项：<c>@CHOICE</c>（元数据使用大写键 <c>[WHEN: ..., LOCK: ..., REASON: "..."]</c>）</description></item>
-///   <item><description>动作：<c>@RETURN ...</c>、<c>@DO stmt</c> 单行语句与 <c>@DO { ... }</c> 多行 EraScript 代码块</description></item>
-/// </list>
+/// 现代 EraBasic 文本优先口上（<c>.erk</c>）表驱动前端解析器：
+/// 所有结构/控制流指令、钩子特性归一化、特性参数映射、<c>@CHOICE</c>/<c>@CASE</c> 元数据键与 <c>@BGM</c>/<c>@CUTIN</c> 等动作语法糖指令
+/// 均由 <c>[EraKojoLibrary]</c> / <c>[EraKojoHook]</c> Roslyn 增量源生成器产出的 <see cref="EraKojoCatalog"/> 单点真源驱动。
 /// </summary>
 public static partial class ErkKojoParser
 {
     private readonly record struct SourceLine(int LineNumber, int Indent, string Raw, string Trimmed);
 
-    private static readonly HashSet<string> ForbiddenConfigHeads = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> ForbiddenStructuralConfigHeads = new(StringComparer.Ordinal)
     {
-        "chara", "talent", "flag", "item", "location", "game", "defaults", "include", "includes", "no_auto_defaults",
+        "defaults", "include", "includes", "no_auto_defaults",
     };
 
-    private static readonly string[] KojoHeaderKeywords = ["@KOJO"];
-    private static readonly string[] ImportKeywords = ["@IMPORT"];
-    private static readonly string[] IfKeywords = ["@IF"];
-    private static readonly string[] ElseIfPrefixes = ["@ELSEIF", "@ELSE IF"];
-    private static readonly string[] ElseKeywords = ["@ELSE"];
-    private static readonly string[] MatchKeywords = ["@MATCH"];
-    private static readonly string[] CaseKeywords = ["@CASE"];
-    private static readonly string[] RandomKeywords = ["@RANDOM"];
-    private static readonly string[] WhileKeywords = ["@WHILE"];
-    private static readonly string[] BreakKeywords = ["@BREAK"];
-    private static readonly string[] ContinueKeywords = ["@CONTINUE"];
-    private static readonly string[] CallKeywords = ["@CALL"];
-    private static readonly string[] JumpKeywords = ["@JUMP"];
-    private static readonly string[] ChoiceKeywords = ["@CHOICE"];
-    private static readonly string[] DoKeywords = ["@DO"];
-    private static readonly string[] ReturnKeywords = ["@RETURN"];
+    /// <summary>内置 <c>.erk</c> 钩子特性名集合（全大写，由 <c>EraKojoGenerator</c> 单源聚合）。</summary>
+    public static IReadOnlyCollection<string> BuiltInHookDirectiveNames { get; } =
+        EraBuiltInKojo.AllHooks.Select(h => h.DirectiveName).Distinct(StringComparer.Ordinal).ToArray();
 
-    private static readonly HashSet<string> ReservedDirectiveNames = new(StringComparer.Ordinal)
-    {
-        "IMPORT", "IF", "ELSEIF", "ELSE", "MATCH", "CASE", "RANDOM",
-        "WHILE", "BREAK", "CONTINUE", "CALL", "JUMP", "CHOICE", "DO", "RETURN",
-    };
+    /// <summary>内置 <c>.erk</c> 控制/语句指令名集合（不含 <c>@</c> 前缀，由 <c>EraKojoGenerator</c> 单源聚合）。</summary>
+    public static IReadOnlyCollection<string> ReservedKojoDirectiveNames { get; } =
+        EraBuiltInKojo.DefaultCatalog.ControlDirectives
+            .Where(c => c.Kind != EraKojoDirectiveKind.SectionHeader)
+            .Select(c => c.Name)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
 
-    private static readonly Dictionary<string, string> BuiltInHookCanonicalNames = new(StringComparer.Ordinal)
-    {
-        ["TALK"] = "Talk",
-        ["KOJO"] = "Kojo",
-        ["EVENT"] = "Event",
-        ["DAILY"] = "Daily",
-        ["COMMAND"] = "Command",
-    };
-
-    private static readonly Dictionary<string, string> AttributeArgCanonicalNames = new(StringComparer.Ordinal)
-    {
-        ["PRIORITY"] = "priority",
-        ["ONCE"] = "once",
-    };
-
-    /// <summary>内置 <c>.erk</c> 钩子特性名集合（全大写，供 TextMate / LSP 单源消费）。</summary>
-    public static IReadOnlyCollection<string> BuiltInHookDirectiveNames => BuiltInHookCanonicalNames.Keys;
-
-    /// <summary>内置 <c>.erk</c> 控制/语句指令名集合（不含 <c>@</c> 前缀）。</summary>
-    public static IReadOnlyCollection<string> ReservedKojoDirectiveNames => ReservedDirectiveNames;
-
-    /// <summary>内置 <c>.erk</c> <c>@CHOICE</c> / <c>@CASE</c> 元数据键集合。</summary>
-    public static IReadOnlyList<string> ChoiceMetadataKeys { get; } = ["WHEN", "LOCK", "REASON", "IF", "ID", "WEIGHT"];
+    /// <summary>内置 <c>.erk</c> <c>@CHOICE</c> / <c>@CASE</c> 元数据键集合（由 <c>EraKojoGenerator</c> 单源聚合）。</summary>
+    public static IReadOnlyList<string> ChoiceMetadataKeys { get; } =
+        EraBuiltInKojo.DefaultCatalog.MetaKeys.Select(m => m.Name).Distinct(StringComparer.Ordinal).ToArray();
 
     private sealed class ParserState(string filePath, List<SourceLine> lines, HostTypeCatalog? catalog)
     {
         public string FilePath { get; } = filePath;
         public List<SourceLine> Lines { get; } = lines;
         public HostTypeCatalog? Catalog { get; } = catalog;
+        public EraKojoCatalog KojoRules { get; } = catalog?.KojoCatalog ?? EraBuiltInKojo.DefaultCatalog;
         public IReadOnlySet<string>? CustomConfigKinds => Catalog?.CustomConfigKinds;
         public List<EraDiagnostic> Diagnostics { get; } = [];
         public int Index { get; set; }
@@ -121,7 +86,7 @@ public static partial class ErkKojoParser
             }
 
             // 2. 顶层 IMPORT（统一大写英文关键字，归一化为标准 import ... from ...）
-            if (TryStripLeadingKeyword(line.Trimmed, ImportKeywords, out string importRest))
+            if (TryStripImportLine(state.KojoRules, line.Trimmed, out string importRest))
             {
                 string normalizedImport = NormalizeImportRest(importRest);
                 var (subFile, diags) = EraParser.ParseEraCode(
@@ -137,7 +102,7 @@ public static partial class ErkKojoParser
             }
 
             // 3. 特性行 @TALK(...) / @EVENT(...) / @COMMAND(...) 或宿主注册特性
-            if (IsAttributeLine(line.Trimmed))
+            if (IsAttributeLine(line.Trimmed, state.KojoRules, state.Catalog))
             {
                 var pendingAttrs = new List<EraAttribute>();
                 int attrStartLine = line.LineNumber;
@@ -147,9 +112,9 @@ public static partial class ErkKojoParser
                     SkipBlankAndComments(state);
                     if (state.Eof) break;
                     var al = state.Current;
-                    if (al.Indent == 0 && IsAttributeLine(al.Trimmed))
+                    if (al.Indent == 0 && IsAttributeLine(al.Trimmed, state.KojoRules, state.Catalog))
                     {
-                        var (parsedAttrs, diags) = ParseNormalizedAttributes(al.Trimmed, filePath, al.LineNumber, state.Catalog);
+                        var (parsedAttrs, diags) = ParseNormalizedAttributes(al.Trimmed, filePath, al.LineNumber, state.KojoRules, state.Catalog);
                         state.Diagnostics.AddRange(diags);
                         if (parsedAttrs is not null) pendingAttrs.AddRange(parsedAttrs);
                         state.Index++;
@@ -171,14 +136,14 @@ public static partial class ErkKojoParser
                     break;
                 }
 
-                if (TryStripKojoHeader(state.Current.Trimmed, out _))
+                if (TryStripKojoHeader(state.KojoRules, state.Current.Trimmed, out _))
                 {
                     var fn = ParseKojoSection(state, pendingAttrs);
                     if (fn is not null) decls.Add(fn);
                     continue;
                 }
 
-                if (LooksLikeCodeDecl(state.Current.Trimmed))
+                if (LooksLikeCodeDecl(state.Current.Trimmed, state.KojoRules, state.Catalog))
                 {
                     ParseEmbeddedCodeDecl(state, pendingAttrs, decls);
                     continue;
@@ -194,7 +159,7 @@ public static partial class ErkKojoParser
             }
 
             // 4. @KOJO 段落
-            if (TryStripKojoHeader(line.Trimmed, out _))
+            if (TryStripKojoHeader(state.KojoRules, line.Trimmed, out _))
             {
                 var fn = ParseKojoSection(state, []);
                 if (fn is not null) decls.Add(fn);
@@ -202,7 +167,7 @@ public static partial class ErkKojoParser
             }
 
             // 5. 兼容顶层辅助声明
-            if (LooksLikeCodeDecl(line.Trimmed))
+            if (LooksLikeCodeDecl(line.Trimmed, state.KojoRules, state.Catalog))
             {
                 ParseEmbeddedCodeDecl(state, [], decls);
                 continue;
@@ -243,7 +208,7 @@ public static partial class ErkKojoParser
         int headerIndent = headerLine.Indent;
         state.Index++;
 
-        TryStripKojoHeader(headerLine.Trimmed, out string afterKw);
+        TryStripKojoHeader(state.KojoRules, headerLine.Trimmed, out string afterKw);
         if (string.IsNullOrEmpty(afterKw))
         {
             state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, "'@KOJO' 后缺少段落名。", span));
@@ -300,7 +265,7 @@ public static partial class ErkKojoParser
         {
             if (rest.StartsWith('@'))
             {
-                var (inlineAttrs, attrDiags) = ParseNormalizedAttributes(rest, state.FilePath, headerLine.LineNumber, state.Catalog);
+                var (inlineAttrs, attrDiags) = ParseNormalizedAttributes(rest, state.FilePath, headerLine.LineNumber, state.KojoRules, state.Catalog);
                 state.Diagnostics.AddRange(attrDiags);
                 if (inlineAttrs is not null) allAttrs.AddRange(inlineAttrs);
             }
@@ -310,7 +275,7 @@ public static partial class ErkKojoParser
             }
         }
 
-        // 若外部宿主通过 HostTypeCatalog.RegisterHookAttribute 为特性绑定了默认上下文类型，且段头未显式声明参数，则自动注入 ctx 参数
+        // 若外部宿主通过 [EraKojoHook] 或 HostTypeCatalog.RegisterHookAttribute 为特性绑定了默认上下文类型，且段头未显式声明参数，则自动注入 ctx 参数
         if (!hasExplicitParams &&
             state.Catalog is not null &&
             allAttrs.Any(a => state.Catalog.HookDefaultContextTypes.ContainsKey(a.Name)))
@@ -335,6 +300,7 @@ public static partial class ErkKojoParser
     private static List<EraStmt> ParseStatementsBlock(ParserState state, int minIndent, bool stopAtTopLevelSection)
     {
         var stmts = new List<EraStmt>();
+        var rules = state.KojoRules;
 
         while (!state.Eof)
         {
@@ -346,22 +312,24 @@ public static partial class ErkKojoParser
 
             if (stopAtTopLevelSection && line.Indent == 0)
             {
-                if (TryStripKojoHeader(line.Trimmed, out _) ||
-                    IsAttributeLine(line.Trimmed) ||
+                if (TryStripKojoHeader(rules, line.Trimmed, out _) ||
+                    IsAttributeLine(line.Trimmed, rules, state.Catalog) ||
                     LooksLikeForbiddenConfigBlock(line.Trimmed, state.Catalog) ||
-                    LooksLikeCodeDecl(line.Trimmed))
+                    LooksLikeCodeDecl(line.Trimmed, rules, state.Catalog))
                 {
                     break;
                 }
             }
 
-            if (IsElseLine(line.Trimmed) || TryStripElseIf(line.Trimmed, out _) || TryStripCaseLine(line.Trimmed, out _))
+            if (IsElseLine(rules, line.Trimmed) ||
+                TryStripElseIf(rules, line.Trimmed, out _) ||
+                TryStripCaseLine(rules, line.Trimmed, out _))
             {
                 break;
             }
 
             // 1. @IF 条件分支
-            if (TryStripIf(line.Trimmed, out _))
+            if (TryStripIf(rules, line.Trimmed, out _))
             {
                 var ifStmt = ParseIfBlock(state, line.Indent);
                 if (ifStmt is not null) stmts.Add(ifStmt);
@@ -369,7 +337,7 @@ public static partial class ErkKojoParser
             }
 
             // 1.5 @MATCH 模式匹配分发块
-            if (TryStripMatchLine(line.Trimmed, out _))
+            if (TryStripMatchLine(rules, line.Trimmed, out _))
             {
                 var matchStmt = ParseMatchBlock(state, line.Indent);
                 if (matchStmt is not null) stmts.Add(matchStmt);
@@ -377,28 +345,28 @@ public static partial class ErkKojoParser
             }
 
             // 1.6 @RANDOM 随机/加权/带条件台词池
-            if (IsRandomLine(line.Trimmed))
+            if (IsRandomLine(rules, line.Trimmed))
             {
                 stmts.AddRange(ParseRandomBlock(state, line.Indent));
                 continue;
             }
 
             // 1.7 @WHILE 循环与 @BREAK / @CONTINUE
-            if (TryStripWhileLine(line.Trimmed, out _))
+            if (TryStripWhileLine(rules, line.Trimmed, out _))
             {
                 var whileStmt = ParseWhileBlock(state, line.Indent);
                 if (whileStmt is not null) stmts.Add(whileStmt);
                 continue;
             }
 
-            if (IsBreakLine(line.Trimmed))
+            if (IsBreakLine(rules, line.Trimmed))
             {
                 stmts.Add(new BreakStmt(state.LineSpan(line)));
                 state.Index++;
                 continue;
             }
 
-            if (IsContinueLine(line.Trimmed))
+            if (IsContinueLine(rules, line.Trimmed))
             {
                 stmts.Add(new ContinueStmt(state.LineSpan(line)));
                 state.Index++;
@@ -406,14 +374,14 @@ public static partial class ErkKojoParser
             }
 
             // 1.8 @CALL / @JUMP 段落调用与跳转
-            if (TryStripCallLine(line.Trimmed, out string callRest))
+            if (TryStripCallLine(rules, line.Trimmed, out string callRest))
             {
                 var callStmt = ParseCallOrJump(state, callRest, isJump: false);
                 if (callStmt is not null) stmts.Add(callStmt);
                 continue;
             }
 
-            if (TryStripJumpLine(line.Trimmed, out string jumpRest))
+            if (TryStripJumpLine(rules, line.Trimmed, out string jumpRest))
             {
                 var jumpStmt = ParseCallOrJump(state, jumpRest, isJump: true);
                 if (jumpStmt is not null) stmts.Add(jumpStmt);
@@ -421,14 +389,14 @@ public static partial class ErkKojoParser
             }
 
             // 2. @CHOICE 交互选项块
-            if (TryStripChoiceLine(line.Trimmed, out _))
+            if (TryStripChoiceLine(rules, line.Trimmed, out _))
             {
                 stmts.AddRange(ParseChoiceGroup(state, line.Indent));
                 continue;
             }
 
             // 3. @RETURN 独立返回指令
-            if (TryStripReturnLine(line.Trimmed, out string returnExpr))
+            if (TryStripReturnLine(rules, line.Trimmed, out string returnExpr))
             {
                 state.Index++;
                 string snippet = string.IsNullOrEmpty(returnExpr) ? "return" : "return " + returnExpr;
@@ -442,9 +410,17 @@ public static partial class ErkKojoParser
             }
 
             // 4. @DO 动作语句与 @DO { ... } 多行 EraScript 代码块
-            if (TryStripDoLine(line.Trimmed, out string afterDo))
+            if (TryStripDoLine(rules, line.Trimmed, out string afterDo))
             {
                 stmts.AddRange(ParseDoAction(state, afterDo));
+                continue;
+            }
+
+            // 4.5 由 [EraKojoLibrary] / [EraKojoCommand] 源生成的口上动作语法糖指令（如 @BGM "night" / @TRANS "fade", {...} / @CUTIN "ace"）
+            if (rules.TryMatchActionDirective(line.Trimmed, out var actionCmd, out string actionRest, out bool parenthesized))
+            {
+                var actionStmt = ParseActionCommand(state, actionCmd, actionRest, parenthesized);
+                if (actionStmt is not null) stmts.Add(actionStmt);
                 continue;
             }
 

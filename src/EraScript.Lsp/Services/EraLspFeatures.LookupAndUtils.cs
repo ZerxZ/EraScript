@@ -333,20 +333,8 @@ public sealed partial class EraLspFeatures
         return false;
     }
 
-    private static bool TryStripKojoScriptPrefix(string trimmedPrefix, out string scriptPrefix)
-    {
-        foreach (string kw in new[] { "@ELSEIF ", "@ELSE IF ", "@DO ", "@IF ", "@RETURN " })
-        {
-            if (trimmedPrefix.StartsWith(kw, StringComparison.Ordinal))
-            {
-                scriptPrefix = trimmedPrefix[kw.Length..];
-                return true;
-            }
-        }
-
-        scriptPrefix = "";
-        return false;
-    }
+    private static bool TryStripKojoScriptPrefix(Kojo.EraKojoCatalog kojoRules, string trimmedPrefix, out string scriptPrefix) =>
+        kojoRules.TryStripScriptTailPrefix(trimmedPrefix, out scriptPrefix);
 
     private static bool IsTypeAnnotationPosition(string prefix)
     {

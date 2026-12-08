@@ -397,27 +397,10 @@ public sealed partial class EraLspWorkspace
         // 6.6 应用嵌入式宿主注入的自定义配置块/模块（如 [EraConfig] 生成的 RegisterToCatalog）
         ConfigureCatalog?.Invoke(catalog);
 
-        // 7. 常用舞台演出全局函数补充
-        RegisterCommonStageGlobals(catalog);
+        // 7. 按需补齐通用舞台全局函数签名（由 [EraKojoLibrary] EraCommonStageCommands 单点真源提供）
+        Kojo.EraBuiltInKojo.RegisterCommonStageGlobalsIfMissing(catalog);
 
         return catalog;
-    }
-
-    private static void RegisterCommonStageGlobals(HostTypeCatalog catalog)
-    {
-        void RegisterIfMissing(string name, EraType type)
-        {
-            if (!catalog.Globals.ContainsKey(name))
-            {
-                catalog.RegisterGlobal(name, type);
-            }
-        }
-
-        RegisterIfMissing("bgm", new FunctionType([("track", EraType.String, false), ("opts", EraType.Any, true)], EraType.Void));
-        RegisterIfMissing("sfx", new FunctionType([("sound", EraType.String, false)], EraType.Void));
-        RegisterIfMissing("se", new FunctionType([("clip", EraType.String, false), ("opts", EraType.Any, true)], EraType.Void));
-        RegisterIfMissing("bg", new FunctionType([("image", EraType.String, false), ("opts", EraType.Any, true)], EraType.Void));
-        RegisterIfMissing("camera_zoom", new FunctionType([("scale", EraType.Float, false), ("duration", EraType.Float, true)], EraType.Void));
     }
 
     private static void RegisterBuildAndGeneratorDsl(HostTypeCatalog catalog)

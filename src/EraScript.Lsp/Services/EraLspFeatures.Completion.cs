@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using EraScript.Ast;
 using EraScript.Config;
 using EraScript.Diagnostics;
+using EraScript.Kojo;
 using EraScript.Lexing;
 using EraScript.Lsp.Protocol;
 using EraScript.Semantics;
@@ -106,10 +107,10 @@ public sealed partial class EraLspFeatures
             return new LspCompletionList(false, items);
         }
 
-        // 4. 装饰器 @...
+        // 4. 装饰器 @...（源代码生成器装饰器 + [EraKojoHook] 源生成口上钩子装饰器）
         if (Regex.IsMatch(prefix, @"@[A-Za-z_]*$"))
         {
-            var items = BuiltInDecorators.Select(d => new LspCompletionItem(
+            var items = GeneratorDecorators.Select(d => new LspCompletionItem(
                 d.Name,
                 LspCompletionItemKind.Event,
                 d.Detail,
@@ -117,6 +118,21 @@ public sealed partial class EraLspFeatures
                 d.Snippet.TrimStart('@'),
                 LspInsertTextFormat.Snippet,
                 FilterText: d.Name)).ToList();
+
+            foreach (var h in doc.Catalog.KojoCatalog.Hooks)
+            {
+                if (!h.IncludeInScriptDecorators) continue;
+                string label = "@" + h.CanonicalName;
+                items.Add(new LspCompletionItem(
+                    label,
+                    LspCompletionItemKind.Event,
+                    h.Detail,
+                    MakeDoc(h.Documentation),
+                    h.ScriptDecoratorSnippet.TrimStart('@'),
+                    LspInsertTextFormat.Snippet,
+                    FilterText: label));
+            }
+
             return new LspCompletionList(false, items);
         }
 
@@ -247,7 +263,7 @@ public sealed partial class EraLspFeatures
         // 7d. 宿主全局符号（Math, Str, Rng, CafeApi, guest, world, aria, leo, build.ers DSL, .meta.lua 模块等）
         foreach (var (name, gType) in doc.Catalog.Globals)
         {
-            string? docText = BuiltInDocs.GetValueOrDefault(name);
+            string? docText = ResolveSymbolDocumentation(doc.Catalog, name);
             if (docText is null && _workspace.Characters.TryGetValue(name, out var charaInfo))
             {
                 docText = FormatErcEntityDoc(charaInfo);
@@ -280,15 +296,17 @@ public sealed partial class EraLspFeatures
     private LspCompletionList CompleteInKojo(AnalyzedDocument doc, LspPosition pos, string line, string prefix)
     {
         string trimmedPrefix = prefix.TrimStart();
+        var kojo = doc.Catalog.KojoCatalog;
+        var kojoDirectives = BuildKojoDirectiveItems(kojo);
 
-        // 1. 行首 @ 指令补全（例如 `@` / `@C` / `@IF`）
-        if (Regex.IsMatch(trimmedPrefix, @"^@[A-Za-z_]*$"))
+        // 1. 行首 @ 指令补全（例如 `@` / `@C` / `@IF` / `@BGM` / 宿主自定义 `@CUTIN`）
+        if (Regex.IsMatch(trimmedPrefix, @"^@[\p{L}\p{Nd}_]*$"))
         {
-            return new LspCompletionList(false, KojoDirectives.Select((d, idx) => new LspCompletionItem(
+            return new LspCompletionList(false, kojoDirectives.Select((d, idx) => new LspCompletionItem(
                 d.Label,
                 LspCompletionItemKind.Keyword,
                 d.Detail,
-                MakeDoc(BuiltInDocs.GetValueOrDefault(d.Label.TrimStart('@'))),
+                MakeDoc(d.Documentation),
                 d.SnippetWithoutAt,
                 LspInsertTextFormat.Snippet,
                 SortText: $"0_{idx:D2}_{d.Label}",
@@ -309,13 +327,16 @@ public sealed partial class EraLspFeatures
             return new LspCompletionList(false, items);
         }
 
-        // 3. @DO / @IF / @ELSEIF / @RETURN / [WHEN: ...] / [LOCK: ...] / 多行 @DO { ... } 内部：完整 EraScript 补全！
-        if (TryStripKojoScriptPrefix(trimmedPrefix, out string scriptPrefix))
+        // 3. @DO / @IF / @ELSEIF / @MATCH / @WHILE / @CALL / @JUMP / @RETURN / @BGM ... / [WHEN: ...] / 多行 @DO { ... } 内部：完整 EraScript 补全！
+        if (TryStripKojoScriptPrefix(kojo, trimmedPrefix, out string scriptPrefix))
         {
             return CompleteInScript(doc, pos, line, scriptPrefix);
         }
 
-        if (Regex.IsMatch(prefix, @"\[(WHEN|LOCK)\s*:[^\]]*$"))
+        var exprMetaMatch = Regex.Match(prefix, @"\[([A-Z_][A-Z0-9_]*)\s*:[^\],]*$");
+        if (exprMetaMatch.Success &&
+            kojo.MetaKeysByName.TryGetValue(exprMetaMatch.Groups[1].Value, out var activeMeta) &&
+            activeMeta.ValueIsExpression)
         {
             int colonIdx = prefix.LastIndexOf(':');
             string exprPrefix = colonIdx >= 0 ? prefix[(colonIdx + 1)..] : prefix;
@@ -327,25 +348,42 @@ public sealed partial class EraLspFeatures
             return CompleteInScript(doc, pos, line, prefix);
         }
 
-        // 4. @CHOICE 尾随元数据键补全：[WHEN / LOCK / REASON]
-        if (trimmedPrefix.StartsWith("@CHOICE", StringComparison.Ordinal) && prefix.Contains('['))
+        // 4. @CHOICE 尾随元数据键补全（由 [EraKojoMetaKey] 源生成表驱动，支持宿主自定义元数据键）
+        if (kojo.TryStripDirective(trimmedPrefix, Attributes.EraKojoDirectiveKind.ChoiceItem, out _) && prefix.Contains('['))
         {
-            return new LspCompletionList(false,
-            [
-                new LspCompletionItem("WHEN", LspCompletionItemKind.Property, "仅当条件为真时显示选项", MakeDoc(BuiltInDocs["WHEN"]), "WHEN: ${1:cond}", LspInsertTextFormat.Snippet),
-                new LspCompletionItem("LOCK", LspCompletionItemKind.Property, "条件为真时灰显锁定选项", MakeDoc(BuiltInDocs["LOCK"]), "LOCK: ${1:cond}, REASON: \"${2:锁定原因}\"", LspInsertTextFormat.Snippet),
-                new LspCompletionItem("REASON", LspCompletionItemKind.Property, "选项锁定提示文案", MakeDoc(BuiltInDocs["REASON"]), "REASON: \"${1:说明}\"", LspInsertTextFormat.Snippet),
-            ]);
+            return new LspCompletionList(
+                false,
+                kojo.MetaKeys
+                    .Where(m => m.IncludeInChoiceCompletions && (m.Targets & Attributes.EraKojoMetaTarget.Choice) != 0)
+                    .Select(m => new LspCompletionItem(
+                        m.Name,
+                        LspCompletionItemKind.Property,
+                        m.Detail,
+                        MakeDoc(m.Documentation),
+                        m.Snippet,
+                        LspInsertTextFormat.Snippet))
+                    .ToList());
         }
 
-        // 5. @TALK(...) / @EVENT(...) 特性参数键补全
-        if (Regex.IsMatch(trimmedPrefix, @"^@(?:TALK|EVENT|COMMAND|DAILY)\s*\([^)]*$"))
+        // 5. @TALK(...) / @EVENT(...) / 宿主自定义 [EraKojoHook] 特性参数键补全
+        var hookCallMatch = Regex.Match(trimmedPrefix, @"^@([\p{L}_][\p{L}\p{Nd}_]*)\s*\([^)]*$");
+        if (hookCallMatch.Success &&
+            kojo.HooksByDirectiveOrAlias.TryGetValue(hookCallMatch.Groups[1].Value, out var matchedHook))
         {
-            return new LspCompletionList(false,
-            [
-                new LspCompletionItem("PRIORITY", LspCompletionItemKind.Property, "口上优先级（整数）", MakeDoc(BuiltInDocs["PRIORITY"]), "PRIORITY: ${1:200}", LspInsertTextFormat.Snippet),
-                new LspCompletionItem("ONCE", LspCompletionItemKind.Property, "是否仅触发一次", MakeDoc(BuiltInDocs["ONCE"]), "ONCE: ${1|true,false|}", LspInsertTextFormat.Snippet),
-            ]);
+            var hookParams = matchedHook.Parameters
+                .Where(p => p.PositionalIndex < 0)
+                .Select(p => new LspCompletionItem(
+                    p.DirectiveKey,
+                    LspCompletionItemKind.Property,
+                    p.Detail,
+                    MakeDoc(p.Documentation),
+                    p.Snippet,
+                    LspInsertTextFormat.Snippet))
+                .ToList();
+            if (hookParams.Count > 0)
+            {
+                return new LspCompletionList(false, hookParams);
+            }
         }
 
         // 6. 对话/旁白内的 {placeholder} 插值补全
@@ -368,19 +406,22 @@ public sealed partial class EraLspFeatures
             return new LspCompletionList(false, phItems);
         }
 
-        // 7. 对话/旁白内的 [-] / [>] / [wait] 节奏标签补全
+        // 7. 对话/旁白内的节奏标签补全（由 [EraKojoPacingTag] 源生成表驱动）
         if (Regex.IsMatch(prefix, @"\[[A-Za-z0-9_=\->]*$"))
         {
-            return new LspCompletionList(false,
-            [
-                new LspCompletionItem("[-]", LspCompletionItemKind.Keyword, "句内短停顿", null, "-]", LspInsertTextFormat.PlainText, FilterText: "[-]"),
-                new LspCompletionItem("[>]", LspCompletionItemKind.Keyword, "等待点击继续", null, ">]", LspInsertTextFormat.PlainText, FilterText: "[>]"),
-                new LspCompletionItem("[wait]", LspCompletionItemKind.Keyword, "等待输入继续", null, "wait]", LspInsertTextFormat.PlainText, FilterText: "[wait]"),
-                new LspCompletionItem("[clear]", LspCompletionItemKind.Keyword, "清空对话框", null, "clear]", LspInsertTextFormat.PlainText, FilterText: "[clear]"),
-                new LspCompletionItem("[br]", LspCompletionItemKind.Keyword, "强制换行", null, "br]", LspInsertTextFormat.PlainText, FilterText: "[br]"),
-                new LspCompletionItem("[shake]", LspCompletionItemKind.Keyword, "抖动演出特效", null, "shake]", LspInsertTextFormat.PlainText, FilterText: "[shake]"),
-                new LspCompletionItem("[flash]", LspCompletionItemKind.Keyword, "闪白演出特效", null, "flash]", LspInsertTextFormat.PlainText, FilterText: "[flash]"),
-            ]);
+            return new LspCompletionList(
+                false,
+                kojo.PacingTags
+                    .Where(t => t.IncludeInCompletions)
+                    .Select(t => new LspCompletionItem(
+                        t.Label,
+                        LspCompletionItemKind.Keyword,
+                        t.Detail,
+                        MakeDoc(t.Documentation),
+                        t.InsertText,
+                        t.IsSnippet ? LspInsertTextFormat.Snippet : LspInsertTextFormat.PlainText,
+                        FilterText: t.Label))
+                    .ToList());
         }
 
         // 8. 对话行起始：补全全部角色发言模板 + 省略角色名表情模板 + 全部 @ 口上指令
@@ -406,13 +447,14 @@ public sealed partial class EraLspFeatures
             LspInsertTextFormat.Snippet,
             SortText: "0__expr"));
 
-        foreach (var (d, idx) in KojoDirectives.Select((v, i) => (v, i)))
+        for (int idx = 0; idx < kojoDirectives.Count; idx++)
         {
+            var d = kojoDirectives[idx];
             list.Add(new LspCompletionItem(
                 d.Label,
                 LspCompletionItemKind.Keyword,
                 d.Detail,
-                MakeDoc(BuiltInDocs.GetValueOrDefault(d.Label.TrimStart('@'))),
+                MakeDoc(d.Documentation),
                 "@" + d.SnippetWithoutAt,
                 LspInsertTextFormat.Snippet,
                 SortText: $"1_{idx:D2}_{d.Label}"));
@@ -1018,22 +1060,31 @@ public sealed partial class EraLspFeatures
             if (opts.Count > 0) return opts;
         }
 
-        // 7. ctx.configs("|") -> 6 大内置 .erc 配置块类型
+        // 7. ctx.configs("|") -> 全部 [EraConfig] 配置块类型
         if (Regex.IsMatch(prefix, @"\.configs\s*\(\s*""[^""]*$"))
         {
-            return EraLexer.BuiltInConfigKinds.Select(k => new LspCompletionItem(
-                k,
-                LspCompletionItemKind.EnumMember,
-                BuiltInDocs.GetValueOrDefault(k, $".erc 配置块类型 `{k}`"))).ToList();
+            return doc.Catalog.ConfigDesugarCatalog.Descriptors.Values
+                .Select(d => new LspCompletionItem(
+                    d.Kind,
+                    LspCompletionItemKind.EnumMember,
+                    d.Description))
+                .ToList();
         }
 
-        // 8. ctx.classes("|") / ctx.functions("|") -> 常用特性名
+        // 8. ctx.classes("|") / ctx.functions("|") -> 生成器特性 + 全部 [EraKojoHook] 规范钩子名
         if (Regex.IsMatch(prefix, @"\.(?:classes|functions)\s*\(\s*""[^""]*$"))
         {
-            return BuiltInDecorators.Select(d => new LspCompletionItem(
+            var attrItems = GeneratorDecorators.Select(d => new LspCompletionItem(
                 d.Name.TrimStart('@'),
                 LspCompletionItemKind.Event,
                 d.Detail)).ToList();
+            foreach (var h in doc.Catalog.KojoCatalog.Hooks)
+            {
+                if (!h.IncludeInScriptDecorators) continue;
+                attrItems.Add(new LspCompletionItem(h.CanonicalName, LspCompletionItemKind.Event, h.Detail));
+            }
+
+            return attrItems;
         }
 
         // 9. trans("|", ...) -> 常用舞台转场效果名

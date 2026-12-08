@@ -2,13 +2,14 @@
 name: erascript
 description: >
   Write EraScript (.ers / .erc / .erk) scripts, integrate EraScript with C# (.NET 10) hosts using
-  Roslyn source generators ([EraModule], [EraGlobal], [EraHostType], [EraSerializable], [EraConfig]), configure
-  EraRuntime / EraEngine across 6 Lua targets (Lua51/LuaJIT/Lua52/Lua53/Lua54/Luau) and 4 sandboxed
-  Lua VMs (LuaCSharp / NuLua / NLua / MoonSharp), orchestrate EraWorkspace / Xmake-style build.ers
-  metaprogramming, export/validate multi-format localization (ParaTranz JSON, PO, CSV, TSV, Godot CSV),
-  and fix ERA001-ERA401 diagnostics. Use whenever creating or editing .ers / .erc / .erk files,
-  binding C# APIs or custom .erc config schemas to EraScript, or running EraWorkspace builds. Not for
-  modifying the EraScript compiler internals themselves (`erascript-dev`).
+  Roslyn source generators ([EraModule], [EraGlobal], [EraHostType], [EraSerializable], [EraConfig],
+  [EraKojoHook], [EraKojoLibrary]), configure EraRuntime / EraEngine across 6 Lua targets
+  (Lua51/LuaJIT/Lua52/Lua53/Lua54/Luau) and 4 sandboxed Lua VMs (LuaCSharp / NuLua / NLua / MoonSharp),
+  orchestrate EraWorkspace / Xmake-style build.ers metaprogramming, export/validate multi-format
+  localization (ParaTranz JSON, PO, CSV, TSV, Godot CSV), and fix ERA001-ERA401 diagnostics. Use
+  whenever creating or editing .ers / .erc / .erk files, binding C# APIs, custom .erc config schemas,
+  or custom .erk kojo hooks/commands to EraScript, or running EraWorkspace builds. Not for modifying
+  the EraScript compiler internals themselves (`erascript-dev`).
 ---
 
 # EraScript (`.ers` / `.erc` / `.erk`) — Modern EraBasic Language

@@ -1,4 +1,6 @@
 using System.Text;
+using EraScript.Attributes;
+using EraScript.Kojo;
 using EraScript.Lexing;
 using EraScript.Parsing;
 using EraScript.Runtime.CoreStd;
@@ -9,7 +11,7 @@ namespace EraScript.Lsp.Grammars;
 
 /// <summary>
 /// 跨编辑器/网页高亮器共享的编译器单点真源词法规格快照：
-/// 统一从 <see cref="EraLexer"/>、<see cref="ErkKojoParser"/>、<see cref="HostTypeCatalog"/>、
+/// 统一从 <see cref="EraLexer"/>、<see cref="EraBuiltInKojo"/>、<see cref="HostTypeCatalog"/>、
 /// <see cref="EraMathModule"/>/<see cref="EraStrModule"/>/<see cref="EraRngModule"/> 与 <see cref="EraBuildDslGlobals"/> 采集，
 /// 供 TextMate（VS Code / Rider / Shiki）、CodeMirror 6 与 highlight.js 同步生成。
 /// </summary>
@@ -27,7 +29,11 @@ public sealed record EraGrammarSpec(
     IReadOnlyList<string> ConfigBlockKinds,
     IReadOnlyList<string> KojoHookDirectives,
     IReadOnlyList<string> KojoControlDirectives,
-    IReadOnlyList<string> KojoChoiceMetaKeys)
+    IReadOnlyList<string> KojoActionDirectives,
+    IReadOnlyList<string> KojoScriptTailDirectives,
+    IReadOnlyList<string> KojoBareDirectives,
+    IReadOnlyList<string> KojoChoiceMetaKeys,
+    IReadOnlyList<string> KojoPacingTagPatterns)
 {
     public static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
@@ -89,6 +95,28 @@ public sealed record EraGrammarSpec(
         EraBuildDslGlobals.RegisterToCatalog(buildCat);
         var buildDsl = Sorted(buildCat.Globals.Keys);
 
+        var kojoCat = EraBuiltInKojo.DefaultCatalog;
+        var kojoHooks = Sorted(kojoCat.Hooks.Select(h => h.DirectiveName));
+        var kojoControls = Sorted(kojoCat.ControlDirectives
+            .Where(c => c.Kind != EraKojoDirectiveKind.SectionHeader)
+            .Select(c => c.Name));
+        var kojoActions = Sorted(kojoCat.Commands
+            .Where(c => c.ExposeDirective && !string.IsNullOrWhiteSpace(c.DirectiveName))
+            .Select(c => c.DirectiveName!));
+        var kojoScriptTail = Sorted(kojoCat.ControlDirectives
+            .Where(c => c.HasScriptTail &&
+                        c.Kind is not (EraKojoDirectiveKind.CaseBranch or EraKojoDirectiveKind.DoAction or EraKojoDirectiveKind.ReturnAction))
+            .SelectMany(c => new[] { c.Name }.Concat(c.Aliases)));
+        var kojoBare = Sorted(kojoCat.ControlDirectives
+            .Where(c => !c.HasScriptTail && !c.IsTopLevel && c.Kind != EraKojoDirectiveKind.ChoiceItem)
+            .Select(c => c.Name));
+        var kojoMeta = Sorted(kojoCat.MetaKeys.Select(m => m.Name));
+        var kojoPacing = kojoCat.PacingTags
+            .Select(t => t.RegexPattern)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
         return new EraGrammarSpec(
             controlFlow,
             wordOps,
@@ -101,8 +129,12 @@ public sealed record EraGrammarSpec(
             builtInClasses,
             buildDsl,
             Sorted(EraLexer.BuiltInConfigKinds),
-            Sorted(ErkKojoParser.BuiltInHookDirectiveNames),
-            Sorted(ErkKojoParser.ReservedKojoDirectiveNames),
-            Sorted(ErkKojoParser.ChoiceMetadataKeys));
+            kojoHooks,
+            kojoControls,
+            kojoActions,
+            kojoScriptTail,
+            kojoBare,
+            kojoMeta,
+            kojoPacing);
     }
 }

@@ -1,11 +1,18 @@
 using EraScript.Ast;
+using EraScript.Attributes;
 using EraScript.CodeGen;
 using EraScript.Diagnostics;
+using EraScript.Formatting;
+using EraScript.Kojo;
+using EraScript.Lsp.Protocol;
+using EraScript.Lsp.Services;
+using EraScript.Parsing;
 using EraScript.Runtime;
 using EraScript.Runtime.Abstractions;
 using EraScript.Runtime.MoonSharp;
 using EraScript.Runtime.NLua;
 using EraScript.Semantics;
+using EraScript.Visual;
 using Lua;
 using Xunit;
 
@@ -275,5 +282,277 @@ public sealed class ErkKojoTests
 
         var (_, diags) = EraScript.Parsing.ErkKojoParser.Parse(brokenErk, "broken.erk");
         Assert.NotEmpty(diags);
+    }
+
+    [Fact]
+    public async Task EraKojoGenerator_CustomHook_ActionCommands_MetaKeys_Runtime_Visual_Formatter_And_Lsp()
+    {
+        var duelCtxType = new HostObjectType(
+            "DuelTurnContext",
+            new Dictionary<string, EraType>(StringComparer.Ordinal)
+            {
+                ["lp"] = EraType.Int,
+                ["turn"] = EraType.Int,
+            });
+
+        void SetupCatalog(HostTypeCatalog cat)
+        {
+            cat.RegisterType("DuelTurnContext", duelCtxType);
+            EraCommonStageCommands.RegisterToCatalog(cat);
+            DuelTurnTestHook.RegisterToCatalog(cat);
+            DuelKojoTestCommands.RegisterToCatalog(cat);
+        }
+
+        const string erkSrc = """
+            @DUEL_TURN("battle", PRIORITY: 350, CRITICAL: true)
+            @KOJO ace_summon
+                @BG "duel_arena"
+                @BGM "ace_theme"
+                @CUTIN "黑魔导女孩，登场！", "dmg_cutin"
+                @特写 "魔术礼帽，发动！"
+                @WAIT_BEAT 2
+                .excited: 决斗进入白热化了，{player}！[dramatic]
+                @CHOICE "attack" 发动黑魔导爆裂破 [COST: 50, WHEN: ctx.lp >= 1000]
+                    @TOAST "给予直接伤害！"
+                @CHOICE "defend" 覆盖守备卡片 [COST: 10]
+                    @RETURN false
+                @RETURN true
+
+            @决斗回合("end", PRIORITY: 120)
+            @KOJO turn_end_quote
+                .smile: 回合结束啦。
+            """;
+
+        // 1. 解析 + 零反射 FromAttribute 反序列化
+        var catalog = HostTypeCatalog.CreateDefault();
+        SetupCatalog(catalog);
+
+        var (ast, parseDiags) = ErkKojoParser.Parse(erkSrc, "kojo/dmg/duel.erk", catalog);
+        Assert.Empty(parseDiags);
+        Assert.NotNull(ast);
+
+        var fns = ast!.Declarations.OfType<FunctionDecl>().ToArray();
+        Assert.Equal(2, fns.Length);
+        Assert.Equal("DuelTurn", fns[0].Attributes[0].Name);
+        Assert.Equal("DuelTurn", fns[1].Attributes[0].Name);
+
+        var hydratedHook = DuelTurnTestHook.FromAttribute(fns[0].Attributes[0]);
+        Assert.Equal("battle", hydratedHook.Phase);
+        Assert.Equal(350, hydratedHook.Priority);
+        Assert.True(hydratedHook.Critical);
+
+        var hydratedAliasHook = DuelTurnTestHook.FromAttribute(fns[1].Attributes[0]);
+        Assert.Equal("end", hydratedAliasHook.Phase);
+        Assert.Equal(120, hydratedAliasHook.Priority);
+        Assert.False(hydratedAliasHook.Critical);
+
+        // 2. EraRuntime (InstallToLua) 执行 + ParaTranz 本地化自动提取 @CUTIN / @特写 / @TOAST
+        var stageCmds = new DuelKojoTestCommands();
+        var lastChoiceMeta = new Dictionary<string, object?>();
+        using (var rt = new EraRuntime().UseCoreStd())
+        {
+            SetupCatalog(rt.Compiler.Catalog);
+            stageCmds.InstallToLua(rt.State);
+            rt.SetCharacter("dmg", new LuaTable { ["name"] = "黑魔导女孩", ["favor"] = 100 });
+            rt.RegisterFunction("bg", (_, _) => ValueTask.FromResult(0));
+            rt.RegisterFunction("bgm", (_, _) => ValueTask.FromResult(0));
+            rt.RegisterFunction("toast", (ctx, _) =>
+            {
+                stageCmds.Events.Add($"toast:{ctx.GetArgument<string>(0)}");
+                return ValueTask.FromResult(0);
+            });
+            rt.RegisterFunction("ask", (ctx, _) =>
+            {
+                var arr = ctx.GetArgument<LuaTable>(0);
+                var first = arr[1].Read<LuaTable>();
+                lastChoiceMeta["cost"] = first["cost"].Read<double>();
+                ctx.Return("attack");
+                return ValueTask.FromResult(1);
+            });
+
+            var (compiled, _) = await rt.ExecuteAsync(erkSrc, "kojo/dmg/duel.erk");
+            Assert.True(compiled.Success, string.Join("; ", compiled.Diagnostics));
+
+            // @CUTIN / @特写 / @TOAST 均因 Localized = true 被 ParaTranzExtractor 自动提取
+            Assert.Contains(compiled.ParaTranzEntries, e => e.Original == "黑魔导女孩，登场！");
+            Assert.Contains(compiled.ParaTranzEntries, e => e.Original == "魔术礼帽，发动！");
+            Assert.Contains(compiled.ParaTranzEntries, e => e.Original == "给予直接伤害！");
+
+            var duelCtx = new LuaTable { ["lp"] = 4000, ["turn"] = 3 };
+            int fired = await rt.Hooks.InvokeAsync(rt.State, "DuelTurn", [duelCtx], stopOnHandled: true);
+            Assert.Equal(1, fired);
+            Assert.Equal(50.0, lastChoiceMeta["cost"]);
+            Assert.Contains("cutin:黑魔导女孩，登场！@dmg_cutin", stageCmds.Events);
+            Assert.Contains("cutin:魔术礼帽，发动！@default", stageCmds.Events);
+            Assert.Contains("wait_beat:2", stageCmds.Events);
+            Assert.Contains("toast:给予直接伤害！", stageCmds.Events);
+        }
+
+        // 3. EraEngine 跨后端 (InstallToBackend on NLua Lua 5.4) 执行验证
+        var nluaCmds = new DuelKojoTestCommands();
+        using (var engine = new EraEngine(new NLuaBackend(LuaTarget.Lua54)).UseCoreStd())
+        {
+            SetupCatalog(engine.Compiler.Catalog);
+            nluaCmds.InstallToBackend(engine.Backend);
+            var selfTbl = engine.Backend.CreateTable();
+            engine.Backend.SetTableField(selfTbl, "name", "黑魔导女孩");
+            engine.SetCharacter("dmg", selfTbl);
+            engine.Backend.RegisterFunction("bg", (_, _) => ValueTask.FromResult<object?>(null));
+            engine.Backend.RegisterFunction("bgm", (_, _) => ValueTask.FromResult<object?>(null));
+            engine.Backend.RegisterFunction("toast", (_, _) => ValueTask.FromResult<object?>(null));
+            engine.Backend.RegisterFunction("ask", (_, _) => ValueTask.FromResult<object?>("attack"));
+
+            var (compiled, _) = await engine.ExecuteAsync(erkSrc, "kojo/dmg/duel.erk");
+            Assert.True(compiled.Success, string.Join("; ", compiled.Diagnostics));
+
+            var ctxTbl = engine.Backend.CreateTable();
+            engine.Backend.SetTableField(ctxTbl, "lp", 4000);
+            engine.Backend.SetTableField(ctxTbl, "turn", 3);
+            int fired = await engine.InvokeHooksAsync("DuelTurn", [ctxTbl], stopOnHandled: true);
+            Assert.Equal(1, fired);
+            Assert.Contains("cutin:黑魔导女孩，登场！@dmg_cutin", nluaCmds.Events);
+        }
+
+        // 4. ErkVisualCodec + BuildStageSnapshot + EraFormatter 联动验证
+        var visualDoc = ErkVisualCodec.FromSource(erkSrc, "kojo/dmg/duel.erk", catalog);
+        Assert.Empty(visualDoc.Diagnostics);
+        Assert.Equal(2, visualDoc.Sections.Count);
+        var snap = ErkVisualCodec.BuildStageSnapshot(visualDoc, targetBlockId: null);
+        Assert.Equal("duel_arena", snap.Background);
+        Assert.Equal("ace_theme", snap.Bgm);
+
+        string unformatted = "    @DUEL_TURN(\"battle\", PRIORITY: 350)\n  @KOJO ace_summon\n        @BGM \"ace_theme\"\n";
+        string formatted = EraFormatter.Format(unformatted, EraFileKind.Kojo, 4, catalog);
+        Assert.StartsWith("@DUEL_TURN(\"battle\", PRIORITY: 350)\n@KOJO ace_summon\n    @BGM \"ace_theme\"\n", formatted);
+
+        // 5. EraLspFeatures 单源共享验证（@补全、钩子参数补全、CHOICE 元数据键补全、节奏标签补全、悬停、免括号签名提示）
+        var lspWs = new EraLspWorkspace { ConfigureCatalog = SetupCatalog };
+        var lsp = new EraLspFeatures(lspWs);
+        string uri = EraLspWorkspace.FilePathToUri(Path.Combine(Path.GetTempPath(), "duel_lsp.erk"));
+        const string lspSrc = """
+            @DUEL_TURN("battle", 
+            @KOJO ace_summon
+                @
+                @CUTIN "王牌登场", 
+                @CHOICE "atk" 攻击 [
+                .smile: 决胜时刻 [
+            """;
+        lspWs.OpenDocument(uri, lspSrc);
+        var doc = lspWs.AnalyzeDocument(uri)!;
+
+        // 5a. @DUEL_TURN("battle", |) 补全自定义钩子参数 CRITICAL 与 PRIORITY
+        var hookParamComp = lsp.GetCompletions(doc, new LspPosition(0, 21));
+        Assert.Contains(hookParamComp.Items, i => i.Label == "CRITICAL");
+        Assert.Contains(hookParamComp.Items, i => i.Label == "PRIORITY");
+
+        // 5b. 行首 `@` 补全包含 @DUEL_TURN、@BGM、@CUTIN 等源生成指令
+        var atComp = lsp.GetCompletions(doc, new LspPosition(2, 5));
+        Assert.Contains(atComp.Items, i => i.Label == "@DUEL_TURN");
+        Assert.Contains(atComp.Items, i => i.Label == "@CUTIN");
+        Assert.Contains(atComp.Items, i => i.Label == "@BGM");
+
+        // 5c. 免括号 `@CUTIN "王牌登场", |` 参数签名提示定位到第 2 个参数 portrait
+        var sigHelp = lsp.GetSignatureHelp(doc, new LspPosition(3, 21));
+        Assert.NotNull(sigHelp);
+        Assert.Equal(1, sigHelp!.ActiveParameter);
+        Assert.Contains("portrait?: string", sigHelp.Signatures[0].Label);
+
+        // 5d. `@CUTIN` 悬停文档
+        var hover = lsp.GetHover(doc, new LspPosition(3, 7));
+        Assert.NotNull(hover);
+        Assert.Contains("@CUTIN", hover!.Contents.Value);
+        Assert.Contains("召唤特写横幅", hover.Contents.Value);
+
+        // 5e. `@CHOICE ... [` 包含宿主自定义元数据键 COST
+        var metaComp = lsp.GetCompletions(doc, new LspPosition(4, 22));
+        Assert.Contains(metaComp.Items, i => i.Label == "COST");
+        Assert.Contains(metaComp.Items, i => i.Label == "WHEN");
+
+        // 5f. 台词行 `[` 包含宿主自定义节奏标签 [dramatic]
+        var tagComp = lsp.GetCompletions(doc, new LspPosition(5, 18));
+        Assert.Contains(tagComp.Items, i => i.Label == "[dramatic]");
+        Assert.Contains(tagComp.Items, i => i.Label == "[-]");
+    }
+
+    [Fact]
+    public void EraKojoGenerator_BuiltInHooks_Hydrate_FromAttribute_ZeroReflection()
+    {
+        const string erkSrc = """
+            @TALK(PRIORITY: 260, ONCE: true)
+            @KOJO chat_once
+                .smile: 你好呀！
+
+            @COMMAND("brew_coffee", PRIORITY: 180)
+            @KOJO on_brew
+                .happy: 马上冲泡！
+            """;
+
+        var (ast, diags) = ErkKojoParser.Parse(erkSrc, "kojo/aria/hooks.erk");
+        Assert.Empty(diags);
+        var fns = ast!.Declarations.OfType<FunctionDecl>().ToArray();
+
+        var talk = EraTalkHook.FromAttribute(fns[0].Attributes[0]);
+        Assert.Equal(260, talk.Priority);
+        Assert.True(talk.Once);
+
+        var cmd = EraCommandHook.FromAttribute(fns[1].Attributes[0]);
+        Assert.Equal("brew_coffee", cmd.CommandId);
+        Assert.Equal(180, cmd.Priority);
+        Assert.False(cmd.Once);
+    }
+}
+
+[EraKojoHook(
+    "DUEL_TURN",
+    CanonicalName = "DuelTurn",
+    Aliases = ["决斗回合"],
+    DefaultContextTypeName = "DuelTurnContext",
+    Detail = "决斗回合口上钩子")]
+public sealed partial class DuelTurnTestHook
+{
+    [EraKojoHookParam("PHASE", PositionalIndex = 0, Detail = "回合阶段标识")]
+    public string Phase { get; set; } = "";
+
+    [EraKojoHookParam("PRIORITY", Detail = "触发优先级")]
+    public int Priority { get; set; }
+
+    [EraKojoHookParam("CRITICAL", Detail = "是否仅在决胜危急局面触发")]
+    public bool Critical { get; set; }
+}
+
+[EraKojoLibrary]
+[EraKojoMetaKey(
+    "COST",
+    "cost",
+    Targets = EraKojoMetaTarget.Choice,
+    ValueIsExpression = true,
+    IncludeInChoiceCompletions = true,
+    Detail = "选项消耗的行动点数",
+    Snippet = "COST: ${1:10}")]
+[EraKojoPacingTag("[dramatic]", "dramatic", Detail = "戏剧高潮停顿演出标签")]
+public sealed partial class DuelKojoTestCommands
+{
+    [EraIgnore]
+    public List<string> Events { get; } = [];
+
+    [EraKojoCommand(
+        "CUTIN",
+        Localized = true,
+        Aliases = ["特写"],
+        Detail = "召唤特写横幅")]
+    public void Cutin(string bannerText, string portrait = "default")
+    {
+        Events.Add($"cutin:{bannerText}@{portrait}");
+    }
+
+    [EraKojoCommand(
+        "WAIT_BEAT",
+        Detail = "异步等待演出节拍")]
+    public async ValueTask<int> WaitBeatAsync(int beats = 1, CancellationToken ct = default)
+    {
+        await Task.Yield();
+        ct.ThrowIfCancellationRequested();
+        Events.Add($"wait_beat:{beats}");
+        return beats;
     }
 }
