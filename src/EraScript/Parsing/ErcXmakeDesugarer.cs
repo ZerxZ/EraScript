@@ -290,6 +290,8 @@ internal static class ErcXmakeDesugarer
                             $"{name}(...) 最多接受一个键名参数。", call.Span));
                     }
 
+                    if (rules.TryGetDescriptor(name, out var schema) && !schema.KeyOptional && string.IsNullOrWhiteSpace(key))
+                        diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, $"{name} 需要非空的实体键。", call.Span));
                     openKind = name;
                     openKey = key;
                     openStartSpan = call.Span;
@@ -301,6 +303,12 @@ internal static class ErcXmakeDesugarer
                 // 6. extends("base_key") / inherit("base_key") -> 实体继承
                 if (name is "extends" or "inherit")
                 {
+                    if (rules.TryGetDescriptor(EffectiveFieldScope(), out var schema) && !schema.AllowExtends)
+                    {
+                        diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
+                            $"配置块 '{schema.Kind}' 不允许继承。", call.Span));
+                        continue;
+                    }
                     string? baseKey = call.Arguments.Count == 1 && call.Arguments[0].Name is null
                         ? call.Arguments[0].Value switch
                         {
@@ -397,7 +405,7 @@ internal static class ErcXmakeDesugarer
                 // 9. 通用正交动词代数：set_<key>(v, ...) / add_<key>(a, ...) / remove_<key>(a, ...)
                 if (name.StartsWith("set_", StringComparison.Ordinal) && name.Length > 4)
                 {
-                    string fieldKey = name[4..];
+                    string fieldKey = rules.ResolveFieldName(activeScope, name[4..]);
                     if (call.Arguments.Count == 0)
                     {
                         diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
@@ -436,7 +444,7 @@ internal static class ErcXmakeDesugarer
                         continue;
                     }
 
-                    string fieldKey = name[4..];
+                    string fieldKey = rules.ResolveFieldName(activeScope, name[4..]);
                     bool isSymbolic = rules.IsSymbolicField(activeScope, fieldKey, out bool recurseObj);
                     EraExpr Wrap(EraExpr e) => isSymbolic ? NormalizeSymbolicConfigExpr(e, declaredConsts, recurseObj) : e;
 
@@ -445,7 +453,7 @@ internal static class ErcXmakeDesugarer
                         : new ArrayLiteralExpr(
                             call.Arguments.Select(a => new ArrayElement(false, Wrap(a.Value))).ToArray(),
                             call.Span);
-                    AppendEntry(new ConfigEntry(name, valExpr, call.Span));
+                    AppendEntry(new ConfigEntry("add_" + fieldKey, valExpr, call.Span));
                     continue;
                 }
 
@@ -458,7 +466,7 @@ internal static class ErcXmakeDesugarer
                         continue;
                     }
 
-                    string fieldKey = name[7..];
+                    string fieldKey = rules.ResolveFieldName(activeScope, name[7..]);
                     bool isSymbolic = rules.IsSymbolicField(activeScope, fieldKey, out _);
                     EraExpr Wrap(EraExpr e) => isSymbolic ? NormalizeSymbolicConfigExpr(e, declaredConsts) : e;
 
@@ -467,7 +475,7 @@ internal static class ErcXmakeDesugarer
                         : new ArrayLiteralExpr(
                             call.Arguments.Select(a => new ArrayElement(false, Wrap(a.Value))).ToArray(),
                             call.Span);
-                    AppendEntry(new ConfigEntry(name, valExpr, call.Span));
+                    AppendEntry(new ConfigEntry("remove_" + fieldKey, valExpr, call.Span));
                     continue;
                 }
             }

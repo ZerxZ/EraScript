@@ -1,5 +1,6 @@
 using EraScript.Ast;
 using EraScript.CodeGen;
+using EraScript.Config;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
 using EraScript.Localization;
@@ -575,7 +576,7 @@ public sealed partial class EraWorkspace
 
             // 2.5 .erc 批次预登记：先收集全部文件级 defaults、const 类型与实体定义（支持 extends 继承展开），
             //     再统一注册到目录并执行跨文件重复键/重复 ID/断链引用校验（ERA228 / ERA229）
-            var resolvedEntityBaseEntries = new Dictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>();
+            IReadOnlyDictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>? resolvedEntityBaseEntries = null;
             var configCrossRefDiagsByPath = new Dictionary<string, List<EraDiagnostic>>(StringComparer.OrdinalIgnoreCase);
             if (batchKind == EraFileKind.Config)
             {
@@ -583,7 +584,8 @@ public sealed partial class EraWorkspace
                 var preResolvedDefaults = new Dictionary<string, List<ConfigEntry>>(resolvedConfigDefaults, StringComparer.OrdinalIgnoreCase);
                 var preOwnDefaults = new Dictionary<string, List<ConfigEntry>>(ownConfigDefaults, StringComparer.OrdinalIgnoreCase);
                 var preResetPaths = new HashSet<string>(resetConfigDefaultsPaths, StringComparer.OrdinalIgnoreCase);
-                var rawEntityEntries = new Dictionary<(string Kind, string Key), (ConfigDecl Decl, string Path, List<ConfigEntry> Defaults)>();
+                var inheritance = new EraConfigInheritance();
+                var derivedEntities = new Dictionary<(string Kind, string Key), (ConfigDecl Decl, List<ConfigEntry> Defaults)>();
 
                 foreach (int idx in orderedIndices)
                 {
@@ -609,19 +611,16 @@ public sealed partial class EraWorkspace
                     {
                         if (d is DefaultsDecl def)
                         {
-                            AppendDefaultsEntries(runningDefaults, def);
-                            AppendDefaultsEntries(ownAndExplicit, def);
+                            EraConfigValues.AppendDefaults(runningDefaults, def);
+                            EraConfigValues.AppendDefaults(ownAndExplicit, def);
                         }
                         else if (d is ConfigDecl cfg)
                         {
-                            var snapshotDefaults = new List<ConfigEntry>(runningDefaults);
-                            if (!string.IsNullOrWhiteSpace(cfg.Key))
-                            {
-                                var ek = (cfg.Kind.ToLowerInvariant(), cfg.Key);
-                                rawEntityEntries.TryAdd(ek, (cfg, preInput.VirtualPath, snapshotDefaults));
-                            }
+                            inheritance.Add(cfg);
+                            if (!string.IsNullOrWhiteSpace(cfg.Key) && cfg.Entries.Any(e => e.Key == "extends"))
+                                derivedEntities.TryAdd((cfg.Kind.ToLowerInvariant(), cfg.Key), (cfg, [.. runningDefaults]));
 
-                            Compiler.Catalog.RegisterConfigSchema(cfg, snapshotDefaults, constTypes);
+                            Compiler.Catalog.RegisterConfigSchema(cfg, runningDefaults, constTypes);
                         }
                     }
 
@@ -630,16 +629,13 @@ public sealed partial class EraWorkspace
                 }
 
                 // 展开实体级 extends("base_key") 继承链，并复写强类型 Schema
-                foreach (var (ek, info) in rawEntityEntries)
+                resolvedEntityBaseEntries = inheritance.Resolve(
+                    d => AddWorkspaceDiag(configCrossRefDiagsByPath, d.Span.FilePath, d), requireKnownBase: true);
+                foreach (var (key, chain) in resolvedEntityBaseEntries)
                 {
-                    var chain = ResolveEntityExtendsEntries(ek, rawEntityEntries, configCrossRefDiagsByPath);
-                    if (chain.Count > 0)
-                    {
-                        resolvedEntityBaseEntries[ek] = chain;
-                        var combinedBase = new List<ConfigEntry>(info.Defaults);
-                        combinedBase.AddRange(chain);
-                        Compiler.Catalog.RegisterConfigSchema(info.Decl, combinedBase);
-                    }
+                    var (declaration, defaults) = derivedEntities[key];
+                    defaults.AddRange(chain);
+                    Compiler.Catalog.RegisterConfigSchema(declaration, defaults);
                 }
 
                 // 工作区级 .erc 唯一性与跨实体断链校验（重复键/重复 id 报 ERA228，悬空引用报 ERA229）
@@ -700,6 +696,22 @@ public sealed partial class EraWorkspace
                     fileDiags.AddRange(crossDiags);
                 }
 
+                // 静态合并 .erc 祖先自动默认（_defaults.erc / defaults.erc）、显式 include 与多级 defaults
+                if (HasResetInheritedDefaults(ast))
+                {
+                    resetConfigDefaultsPaths.Add(input.VirtualPath);
+                }
+
+                var (inheritedDefaults, explicitInheritedDefaults) = CollectInheritedDefaults(
+                    input.VirtualPath,
+                    ast,
+                    resolvedConfigDefaults,
+                    ownConfigDefaults,
+                    resetConfigDefaultsPaths,
+                    batchKind == EraFileKind.Config && Options.AutoIncludeConfigDefaults);
+                if (batchKind == EraFileKind.Config)
+                    EraConfigValidation.ValidateFile(ast, Compiler.Catalog.ConfigDesugarCatalog, inheritedDefaults,
+                        resolvedEntityBaseEntries, fileDiags.Add);
                 fileDiags.AddRange(typeResult.Diagnostics);
                 fileDiags.AddRange(ptDiags);
                 fileDiags = Options.Diagnostics.Filter(fileDiags);
@@ -721,27 +733,14 @@ public sealed partial class EraWorkspace
                 // 即使后续发射因告警失败，也先登记已解析出的导出符号与默认配置，供下游文件产出准确语义诊断
                 compiledExports[input.VirtualPath] = typeResult.Exports;
 
-                // 静态合并 .erc 祖先自动默认（_defaults.erc / defaults.erc）、显式 include 与多级 defaults
-                if (HasResetInheritedDefaults(ast))
-                {
-                    resetConfigDefaultsPaths.Add(input.VirtualPath);
-                }
-
-                var (inheritedDefaults, explicitInheritedDefaults) = CollectInheritedDefaults(
-                    input.VirtualPath,
-                    ast,
-                    resolvedConfigDefaults,
-                    ownConfigDefaults,
-                    resetConfigDefaultsPaths,
-                    batchKind == EraFileKind.Config && Options.AutoIncludeConfigDefaults);
                 var combinedDefaults = new List<ConfigEntry>(inheritedDefaults);
                 var ownDefaults = new List<ConfigEntry>(explicitInheritedDefaults);
                 foreach (var decl in ast.Declarations)
                 {
                     if (decl is DefaultsDecl def)
                     {
-                        AppendDefaultsEntries(combinedDefaults, def);
-                        AppendDefaultsEntries(ownDefaults, def);
+                        EraConfigValues.AppendDefaults(combinedDefaults, def);
+                        EraConfigValues.AppendDefaults(ownDefaults, def);
                     }
                 }
 
@@ -770,7 +769,7 @@ public sealed partial class EraWorkspace
                     typeResult,
                     EraEmitOptions.ForTarget(Options.TargetLua, Options.EmitLuaAnnotations),
                     inheritedDefaults.Count > 0 ? inheritedDefaults : null,
-                    resolvedEntityBaseEntries.Count > 0 ? resolvedEntityBaseEntries : null);
+                    resolvedEntityBaseEntries);
                 var okResult = new EraCompileResult(true, ast, luaCode, sourceMap, fileDiags, ptEntries, typeResult);
 
                 string? emittedPath = null;

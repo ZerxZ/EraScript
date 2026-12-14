@@ -12,14 +12,14 @@
 
 ### 1.1 五大核心目标
 1. **零妥协的现代 C#/JS/TS + Jai 手感**：花括号 `{ }`、`.` 点号调用、`let`/`const`/`function`、`@Attribute` 装饰器特性、`enum`/`#complete`/`#through`、`defer`/`using`、增强 `for`、`+=`、`?.`、`??`，彻底消灭缩进报错与样板噪音。
-2. **实用类型推导与静态校验**：95% 场景无需手写类型标注，编译器自动推导类型；结合 Roslyn 源生成的 `HostTypeCatalog`，编译期直接抓出拼错的属性名、角色表情名、素質名、枚举遗漏与空引用风险。
+2. **实用类型推导与静态校验**：编译器可推导局部变量、返回值和对象字段的类型；结合 Roslyn 源生成的 `HostTypeCatalog`，编译期直接抓出拼错的属性名、角色表情名、素質名、枚举遗漏与空引用风险。
 3. **零 `await` 线性演出 + 可插拔多 Lua VM**：默认搭载纯 C# `LuaCSharp` 裸机（原生 `async ValueTask` 挂起），同时通过 `IEraLuaBackend` 原生兼容 `NLua (C Lua 5.4)`、`MoonSharp` 等多种运行时，且全部强制零 Lua 内置标准库沙箱。
 4. **AST 原生驱动多格式本地化**：直接从 AST 精准提取台词、选项与配置文本为 ParaTranz JSON / GNU Gettext `.po` / `.csv` / `.tsv` / Godot CSV，并自动校验 `{placeholder}` 与 `[tag]` 完整性。
 5. **纯 C# 14 实现，单点真源**：借助 `Pidgin` 解析组合子与 `EraScript.Generators` Roslyn 增量源生成器，零外部 Node.js / C++ 编译器依赖，毫秒级增量编译与热重载。
 
 ### 1.2 编译器边界红线（防演变成造半年通用语言的坑）
-- **纳入语言核心**：基础标量/集合/可空/`Result<T, E>` 类型、双向局部类型推导、`function` 与短箭头、装饰器风格 `@Attribute` 声明特性、**轻量无深继承 `class`（主构造函数、`partial class`、`public`/`private`/`readonly`、`static`、`get`/`set`）+ 不可变 `record` + 纯编译期 `interface`**、控制流、纯 Xmake 声明式 `.erc` 数据块（`game`/`chara`/`talent`/`flag`/`item`/`location`）、演出直呼与句内标签。
-- **严禁塞入语言核心**：多层 `extends` 类继承链（`virtual`/`override`/`abstract`/`protected`/`super`）、复杂用户泛型体操、宏与元编程、运算符重载、底层 IO/线程原语；**不向脚本暴露 Lua 内置标准库**（`os`/`io`/`string`/`table`/`math`/`debug`/`package` 等），所有标准库与重度算法统一由 C# (.NET 10) 按 Opt-In 导出，保持零 Lua 怪癖与绝对沙箱安全。
+- **纳入语言核心**：基础标量/集合/可空/`Result<T, E>` 类型、双向局部类型推导、`function` 与短箭头、装饰器风格 `@Attribute` 声明特性、**轻量无深继承 `class`（主构造函数、`partial class`、`public`/`private`/`readonly`、`static`、`get` 计算属性）+ 不可变 `record` + 纯编译期 `interface`**、控制流、纯 Xmake 声明式 `.erc` 数据块（`game`/`chara`/`talent`/`flag`/`item`/`location`）、演出直呼与句内标签。
+- **严禁塞入语言核心**：多层 `extends` 类继承链（`virtual`/`override`/`abstract`/`protected`/`super`）、复杂用户泛型体操、宏与元编程、运算符重载、底层 IO/线程原语；**不向脚本暴露 Lua 内置标准库**（`os`/`io`/`string`/`table`/`math`/`debug`/`package` 等），所有标准库与重度算法统一由 C# (.NET 10) 按 Opt-In 导出，沙箱边界和配额见 [Mod 指南](MODDING_AND_SECURITY.md)。
 
 ---
 
@@ -31,7 +31,7 @@ EraScript 原生按职责将源码拆分为三种独立文件，并由编译器�
 
 | 文件后缀 | `EraFileKind` | 适用内容 | 编译期边界与自动能力 |
 | :--- | :--- | :--- | :--- |
-| **`.erc`** | `Config` | 6 种核心配置块 `game` / `chara` / `talent` / `flag` / `item` / `location` + `mod.erc` + `defaults(...)` / `no_auto_defaults()` / `includes(...)` / `extends(...)` / `enum` / `const` / `#assert` | **纯 Xmake 函数调用式 DSL**（已彻底废除旧关键字+花括号配置块，词法层零 `.erc` 专属关键字）；宿主可通过 `HostTypeCatalog.RegisterConfigKind` 与 `RegisterConfigKindAliases` 注册自定义配置块及多语种别名；禁止顶层脚本函数/口上运行语句（**`ERA217`**）；`EraWorkspace` 最先编译 `.erc` 并自动将 `talent`/`chara`/`flag` 同步到类型检查器白名单 |
+| **`.erc`** | `Config` | 6 种核心配置块 `game` / `chara` / `talent` / `flag` / `item` / `location` + `mod.erc` + `defaults(...)` / `no_auto_defaults()` / `includes(...)` / `extends(...)` / `enum` / `const` / `#assert` | **纯 Xmake 函数调用式 DSL**（已彻底废除旧关键字+花括号配置块，词法层零 `.erc` 专属关键字）；宿主用 `[EraConfig]` 声明自定义配置块、别名与字段，再调用生成的 `RegisterToCatalog`；禁止顶层脚本函数/口上运行语句（**`ERA217`**）；`EraWorkspace` 最先编译 `.erc` 并自动将 `talent`/`chara`/`flag` 同步到类型检查器白名单 |
 | **`.erk`** | `Kojo` | `@TALK` / `@EVENT` / `@COMMAND` / `@DAILY` + `@KOJO` 角色口上与演出钩子、对话分支、点号表情直呼与选项 | 统一采用 **`@` 前缀 + 全大写英文口上指令**（`@KOJO`、`@IF`/`@ELSEIF`/`@ELSE`、`@MATCH`/`@CASE`、`@RANDOM`、`@WHILE`、`@CALL`/`@JUMP`、`@CHOICE` + `[WHEN:/LOCK:/REASON:]`、`@DO`、`@RETURN`、`@IMPORT`），台词与旁白支持任意语言，编译后统一归一化为标准钩子（`Talk`/`Event`/`Command` 等）；禁止声明静态配置块（**`ERA218`**）；位于 `kojo/<chara_key>/*.erk` 时自动绑定 `self`/`<chara_key>` 为 `Chara`，ParaTranz 自动生成 `kojo.<chara_key>.*` 词条键 |
 | **`.ers`** | `Script` | 通用脚本逻辑、`export function`、`record`/`partial class`/`interface`/`enum`、`build.ers` 元编程构建与源码生成器 | 兼容标准 Lua 语法（合法可运行但**不推荐**，产出非阻塞 `ERA401` Info 提示）；位于 `.erc` 与 `.erk` 之间编译；禁止自定义 `<T>` 泛型与底层元表操作（**`ERA223`**）；启用 `StrictFileSeparation` 时禁止混入配置作用域与口上钩子（**`ERA219`**） |
 
@@ -70,7 +70,7 @@ chara("aria")
     set_relation("leo", 130)
 ```
 
-6 种内置核心块（`game` / `chara` / `talent` / `flag` / `item` / `location`，另可通过 `HostTypeCatalog.RegisterConfigKind(...)` 按需注册宿主自定义块）推荐**按领域拆分独立文件或子目录**（如 `data/game.erc`、`data/talents.erc`、`data/flags.erc`、`data/items.erc`、`data/locations.erc`、`data/chara/*.erc`，大型项目亦可拆为 `data/items/*.erc` + `data/items/_defaults.erc`），`EraWorkspace` 自动递归聚合全工作区 `.erc`：
+6 种内置核心块（`game` / `chara` / `talent` / `flag` / `item` / `location`，宿主可通过 `[EraConfig]` 扩展）推荐**按领域拆分独立文件或子目录**（如 `data/game.erc`、`data/talents.erc`、`data/flags.erc`、`data/items.erc`、`data/locations.erc`、`data/chara/*.erc`，大型项目亦可拆为 `data/items/*.erc` + `data/items/_defaults.erc`），用 `ws.AddDataDirectory("data")` 递归纳入这些文件：
 
 ```erc
 // content/data/game.erc
@@ -79,12 +79,36 @@ game("starlight_cafe")
     set_version("0.2.0")
 
 // content/data/talents.erc
+talent("cheerful")
+    set_name("开朗")
+talent("barista_ace")
+    set_name("首席咖啡师")
+talent("element")
+    set_name("属性")
+    set_kind("enum")
+    set_values("light", "dark")
+    set_labels({ light: "光", dark: "暗" })
 talent("bravery")
     set_name("胆量")
     set_kind("graded")
     set_range(-1, 1)
     set_default(0)
     set_labels({ "-1": "怯懦", "0": "普通", "1": "坚毅" })
+
+// content/data/chara/leo.erc
+chara("leo")
+    set_id(1002)
+    set_name("雷欧")
+
+// content/data/locations.erc
+location("counter")
+    set_name("吧台")
+location("terrace")
+    set_name("露台")
+
+// content/data/items.erc
+item("latte")
+    set_name("拿铁")
 
 // content/data/flags.erc
 flag("vip_guest")
@@ -94,15 +118,37 @@ flag("vip_guest")
     set_default(false)
 ```
 
+将以上三段按注释中的路径分成文件后，运行 `ers check content/data --strict` 可验证默认值和跨文件引用。只检查 `aria.erc` 会遗漏被引用的角色和素質。
+
+#### 配置作用域和字段
+
+`[EraConfig]` 将配置类型映射为 `ConfigDescriptor`。`ErcXmakeDesugarer` 通过 `HostTypeCatalog.ConfigDesugarCatalog` 查找作用域和字段。相邻实体、显式 `chara_end()` 等结束调用或文件末尾结束当前块。花括号仍可用于 `set_schedule({ morning: counter })` 这样的对象实参。
+
+| 写法 | 含义 |
+| --- | --- |
+| `set_kind(graded)` | 字段标有 `Symbolic`，允许免引号符号值。普通文本仍写成字符串 |
+| `set_tags(indoor, public)` / `add_tags(shop)` / `remove_tags(shop)` | 替换、追加或移除集合元素。以字段描述符支持的动词为准 |
+| `set_range(-1, 1)` | `[EraConfigCompositeVerb]` 将两个位置参数分别写入 `min`、`max` |
+| `set_schedule_slot(morning, counter)` | `[EraConfigMapVerb]` 更新 `schedule` 的单项 |
+| `mod("festival_event")` | 由 `EraModManifest` 单独注册，清单交给 [Mod 加载器](MODDING_AND_SECURITY.md) 读取 |
+
+`KeyOptional = false` 要求非空键。`AllowExtends = false` 禁止 `extends` 和 `inherit`。字段别名在去糖时映射到主键，`[EraRequired]`、`[EraRange]`、`[EraLength]` 和 `[EraElementRange]` 检查合并后的静态值。
+
+强类型列表字段支持单值、多个位置实参和数组字面量。`set_` 替换，`add_` 保留原顺序和重复项，`remove_` 删除所有匹配的字面量。注册的数值字段、列表元素和映射值在编译时按 C# 类型检查字面量，越界报告 `ERA222`。只注册块名时，单值 `set_` 保持标量，后续追加会把原有字面量作为首项。具体类型见[生成器指南](GENERATORS_AND_LOCALIZATION.md)。
+
+单文件编译和 `LoadConfigAsync` 允许 `extends` 引用同文件中稍后声明的同类实体。默认值只应用一次，随后依次合并各级父实体与当前实体。循环继承报告 `ERA229`。单文件中找不到的父实体会留给 `EraWorkspace` 解析，多文件项目应在工作台中检查缺失引用。
+
+[内置声明](../src/EraScript/Config/EraBuiltInConfigs.cs) 定义六种配置，`RegisterConfigKind` 和 `RegisterConfigKindAliases` 仍可用于仅需注册名称的场景。静态注册表描述可访问字段，宿主仍需装载配置、提供角色实例和游戏状态。
+
 ### 2.3 现代 EraBasic 文本优先口上（`.erk` — 统一 `@` 全大写指令 + `aria.smile:` 点号表情）
 
-`.erk` 由独立前端 **`ErkKojoParser`** 解析为标准 EraScript AST，所有指令与钩子统一采用 **`@` 前缀 + 全大写英文**，清晰隔离控制流与任意语种台词，支持 `//` 单行注释与 `/* ... */` 块注释：
+`.erk` 由独立前端 **`ErkKojoParser`** 解析为标准 EraScript AST，内置指令与钩子的推荐拼写采用 **`@` 前缀 + 全大写英文**，清晰隔离控制流与任意语种台词，支持 `//` 单行注释与 `/* ... */` 块注释：
 - **口上段落头与目录自动绑定**：`@TALK(PRIORITY: 250, ONCE: true)` + `@KOJO first_meet`；位于 `kojo/<chara_key>/*.erk` 时自动将 `self` 与 `<chara_key>` 绑定为该角色的强类型对象（含专属 `expressions` 白名单），并自动派生 `kojo.<chara_key>.*` 本地化键；
-- **零引号台词、点号表情与 `${expr}` 插值**：纯文本行直接作为旁白输出（`> 文本` 可显式转义以 `@` 或含冒号开头的纯旁白）；`alice.surprised: 台词` / `rival.smirk：台词`（兼容中英文冒号）、`.smile: 省略角色直呼`、`alice: 默认表情`；支持 `${expr}` 实时表达式插值与 `{placeholder}` 模板占位符（ParaTranz 自动归一化提取）；
+- **零引号台词、点号表情与 `${expr}` 插值**：纯文本行直接作为旁白输出（`> 文本` 可显式转义以 `@` 或含冒号开头的纯旁白）；`alice.surprised: 台词` / `rival.smirk：台词`（兼容中英文冒号）、`.smile: 省略角色直呼`、`alice: 默认表情`；可翻译台词推荐 `{placeholder}` 命名占位符。`${expr}` 实时插值可能触发 `ERA301`，使 `ers check --strict` 失败。
 - **完整控制流与演出指令**：
   - `@IF` / `@ELSEIF` / `@ELSE` 条件分支；
   - `@MATCH expr` / `@CASE pat` 多路分支；
-  - `@RANDOM`（支持 `[WEIGHT: n]` 加权随机台词/分支块）；
+  - `@RANDOM` 下用 `@CASE [WEIGHT: n]` 定义带权重的分支；
   - `@WHILE cond` / `@BREAK` / `@CONTINUE` 循环控制；
   - `@CALL section(args)`（调用子口上段）与 `@JUMP section(args)`（尾跳转并直接返回）；
   - `@CHOICE ["id"] 选项文本 [WHEN: ..., LOCK: ..., REASON: "..."]`（静态校验重复选项 ID `ERA228` 与元数据布尔/字符串类型 `ERA204`）；
@@ -113,38 +159,46 @@ flag("vip_guest")
 // content/kojo/alice/daily_talk.erk
 @TALK(PRIORITY: 250, ONCE: true)
 @KOJO first_meet
-    @DO trans("fade", { time: 1.5, clear_chars: true, bg: "night_street", fx: "rain" })
-    @DO bgm("night_theme")
+    @TRANS "fade", { time: 1.5, clear_chars: true, bg: "night_street", fx: "rain" }
+    @BGM "night_theme"
 
     夜色降临，街道外下起了细雨。
     > 时间: 晚上九点，街灯刚刚亮起。
     alice.surprised: 咦？[-]你这么晚还在这里吗？
-    rival.smirk：哼，[shake][se boom]别浪费时间了。
+    rival.smirk：哼，[shake]别浪费时间了。
 
     @MATCH world.slot
         @CASE "morning"
             .smile: 早安，{player}！
         @CASE "evening"
-            .blush: 晚安！现在好感 ${alice.favor}。
+            .blush: 晚安，{player}！
 
     @RANDOM
-        [WEIGHT: 3]
+        @CASE [WEIGHT: 3]
             .happy: 今天天气真不错！
-        [WEIGHT: 1]
+        @CASE [WEIGHT: 1]
             .excited: 难得的稀有台词！
 
     @CHOICE "solo" 独自迎战
         @DO world.dp += 100
     @CHOICE "coop" 和搭档配合 [LOCK: alice.favor < 50, REASON: "需要好感 >= 50"]
         alice.happy: 让我们并肩作战吧！
-        @CALL reward_bonus(15)
+        @DO alice.favor += 15
 
     @RETURN true
 ```
 
-### 2.3 现代 C# + 现代 JavaScript/TS 核心特性融合
+#### 钩子、演出命令与控制流
 
-`EraScript` 刻意吸收 **现代 C#（12–14）的安全性与表达力** 以及 **现代 JavaScript/TypeScript（ES2023–2025）的简洁数据操控**，全部无痛降级到标准 Lua 5.4：
+`[EraKojoHook]` 描述段落特性，`@TALK` 在 AST 中对应 `Talk`，`@KOJO` 声明段落函数。`[EraKojoHookParam]` 可指定位置或命名参数。`@RETURN true` 只有在调用方启用 `stopOnHandled` 时才会截断本轮后续钩子。
+
+`[EraKojoLibrary]` 汇集命令与元数据。`@BGM "night_theme"` 和 `@DO bgm("night_theme")` 调用同一个宿主函数。`@TRANS`、`@TOAST`、`@BG`、`@BGM`、`@SE`、`@SFX`、`@CAMERA_ZOOM` 的内置声明提供语法与签名信息，具体演出由宿主实现。逻辑分支和循环使用 `[EraKojoControlDirective]` 对应的解析规则。上例还依赖 `alice`、`rival`、`world`、台词与选项处理器。
+
+[内置口上声明](../src/EraScript/Kojo/EraBuiltInKojo.cs) 也定义选项元数据和节奏标签。宿主可为钩子和命令添加多语言别名，通过 `[EraKojoMetaKey]` 扩展选项数据，通过 `[EraKojoPacingTag]` 声明行内标记。参见[自定义配方与演出示例](GENERATORS_AND_LOCALIZATION.md)。
+
+### 2.4 现代 C# + 现代 JavaScript/TS 核心特性融合
+
+下表展示 C# 与 JavaScript 风格的写法。编译器根据 `LuaTarget` 选择对应的 Lua 语法。
 
 | 来源 | 语言特性 | `EraScript` 写法示例 | 编译与工程价值 |
 | :--- | :--- | :--- | :--- |
@@ -161,7 +215,7 @@ flag("vip_guest")
 | **YueScript 精华** | **管道运算符 `\|>`** | `hand \|> filter(c => c.level == 4) \|> take(3)` | 拉直多层嵌套调用，编译期零开销直接静态展开 |
 | **YueScript 精华** | **链式比较（Chained Comparisons）** | `if (50 <= dmg.favor < 200) { ... }` | Era 数值区间判定极高频，自动暂存中间值防重复求值 |
 | **YueScript 精华** | **`in` / `not in` 成员测试** | `if (ctx.cause_card_code in [4031928, 45986603])` | 右侧为常量字面量列表时静态展开为 `== or ==`，**零临时表分配** |
-| **YueScript 精华** | **C 风格 `with (obj) { ... }` 聚焦块** | `with (dmg) { .smile("早安！"); .favor += 5 }` | 多人对话/批量改属性零重复前缀，编译期直接展开零闭包开销 |
+| **Jai** | **`using` 引入成员** | `using dmg; smile("早安！"); favor += 5` | 在当前作用域内直接访问已知成员，名称冲突报 `ERA209` |
 | **YueScript 精华** | **零闭包列表推导 `[expr for x of xs if cond]`** | `let names = [c.call_name for c of party if c.stamina >= 200]` | 编译为单趟原生 Lua `for` 循环，零闭包与中间表分配 |
 | **YueScript 精华** | **`if` / `switch` 皆表达式** | `let dp = if (res.player_won) { 300 } else { 100 }` | 分支直接产出值，减少先声明空变量再赋值的样板 |
 
@@ -171,13 +225,15 @@ flag("vip_guest")
 
 #### 综合语法示例
 
-```ts
+下例使用游戏目录中的 `Chara` 类型。宿主负责提供角色数据，并安装用于显示调试信息的 `debug_log`。
+
+```ers
 // content/scripts/lib/duel_eval.ers
-import { is_night } from "./time_utils.ers"
+export record DuelResult(player_won: bool, turns: int, surrendered: bool)
 
 export record DuelBonus(dp: int, favor: int, rank: string)
 
-export function evaluate_duel(res: DuelResult, partner: Chara?): DuelBonus {
+export function evaluate_duel(res: DuelResult, partner: Chara?, is_night: bool): DuelBonus {
     // C# 属性模式匹配 + 关系模式
     let base_dp = res switch {
         { player_won: true, turns: <= 3 } => 500,
@@ -202,13 +258,13 @@ export function evaluate_duel(res: DuelResult, partner: Chara?): DuelBonus {
     }
 
     let result = DuelBonus(base_dp, favor, rank)
-    return is_night() ? result with { dp: result.dp + 50 } : result
+    return is_night ? result with { dp: result.dp + 50 } : result
 }
 
-// JS 解构 + 集合链式操作 + C# 倒数索引
+// 集合链式操作 + 倒数索引
 export function pick_ready_partners(all: Chara[]): Chara[] {
     let ready = all
-        .filter(c => c.stamina >= 200 && c.talents.female)
+        .filter(c => c.stamina >= 200)
         .sort_by(c => -c.favor)
 
     let top = ready[0..3]
@@ -218,11 +274,12 @@ export function pick_ready_partners(all: Chara[]): Chara[] {
 }
 ```
 
-### 2.4 类、记录与接口声明（现代 C# 主构造函数风格，零深继承负担）
+### 2.5 类、记录与接口声明（现代 C# 主构造函数风格，零深继承负担）
 
 统一采用 **组合优于继承** 的三件套分工：`record` 管不可变数据、`class` 管可变状态与行为、`interface` 管纯编译期契约（零运行时产物）：
 
-```ts
+```ers
+// content/scripts/lib/tracker.ers
 // 纯编译期接口（编译至 Lua 后完全擦除）
 export interface ISessionSummary {
     summary(): string
@@ -232,13 +289,13 @@ export interface ISessionSummary {
 export class DuelTracker(
     public readonly opponent: Chara,
     public turns: int = 0,
-) implements ISessionSummary {
+) : ISessionSummary {
     private stolen_cards: int[] = []
 
-    // 计算属性（get / set）
-    public get is_quick_win(): bool => this.turns <= 3
+    // 计算属性，不带参数列表
+    public get is_quick_win: bool => this.turns <= 3
 
-    // 实例方法（脚本侧始终用 . 点号调用，零 \）
+    // 实例方法用点号调用
     public record_steal(card_code: int) {
         this.stolen_cards.push(card_code)
     }
@@ -252,11 +309,13 @@ export class DuelTracker(
     }
 }
 
-// 使用示例
-let tracker = new DuelTracker(kaiba)
-tracker.turns += 1
-tracker.record_steal(38033121)
-let detached = tracker.record_steal   // 脱离调用点传递时由编译器自动绑定 this，绝不丢上下文
+export function track_turn(opponent: Chara): string {
+    let tracker = new DuelTracker(opponent)
+    tracker.turns += 1
+    let detached = tracker.record_steal  // 保存方法时绑定接收者
+    detached(42)
+    return tracker.summary()
+}
 ```
 
 ---
@@ -274,7 +333,7 @@ EraScript 采用 **务实、零心智负担的双向局部类型推导（Bidirec
 | **容器与错误处理** | `T[]`（0-based 列表）、`Map<K, V>`、`Result<T, E>` | 字面量自动推导元素公共类型；`Result<T, E>` 配合 `Ok`/`Err` 与后缀 `?` 传播错误 |
 | **结构记录** | `{ id: string, label: string, lock?: bool }` | 轻量结构化类型（含 `{ id, label }` 属性简写），校验选项对象字段拼写 |
 | **字面量联合（内容 Key）** | `TalentKey`、`CharaKey`、`LocationKey`、`ExprKey<dmg>` | 由 `.erc` 加载阶段自动生成并注入类型检查器，**写错素質/表情/地点/标志名在编译期直接报错** |
-| **C# 宿主类型** | `Chara`、`World`（及宿主外部注册的自定义类型） | 由 C# Roslyn 源生成器自动导出 `HostTypeCatalog`，与后端 C# 永远 100% 同步 |
+| **C# 宿主类型** | `Chara`、`World`（及宿主外部注册的自定义类型） | 宿主可用 `[EraHostType]` 生成绑定，调用 `RegisterToCatalog` 注册脚本可见类型 |
 
 ### 3.2 渐进式推导与零类型体操护栏（动态语言优势 + 静态语言提示）
 1. **所有类型标注完全非强制**：
@@ -285,95 +344,79 @@ EraScript 采用 **务实、零心智负担的双向局部类型推导（Bidirec
    - 内建提供零开销容器 `T[]`、`T?`、`Map<K, V>`（整数键不发生 Lua `+1` 偏移）、`StringBuilder` 与零异常 `Result<T, E>`（`Ok(v)` / `Err(e)` / `expr?`）；
    - 为确保游戏与剧情脚本长期高可读性，编译器**明确禁止自定义泛型 `<T>` 函数/类/记录/接口声明以及 `setmetatable`/`getmetatable`/`rawget`/`rawset`/`typeof`/`keyof` 等底层元表反射操作（`ERA223`）**，统一使用具名 `interface`、无标注调用点特化或 `partial class` 源代码生成器替代类型黑魔法。
 3. **上下文反向推导与控制流窄化**：
-   - 宿主通过 `HostTypeCatalog.RegisterHookAttribute("CustomHook", defaultContextTypeName: "CustomContext")` 注册钩子特性后，未标注参数类型时自动推导上下文类型（在 `.erk` 中还可自动注入隐式 `ctx`）；
+   - 宿主用 `[EraKojoHook("CUSTOM_HOOK", CanonicalName = "CustomHook", DefaultContextTypeName = "CustomContext")]` 描述钩子，并注册 `CustomContext` 类型和钩子描述符。`.erk` 可据此推导隐式 `ctx` 的类型，实参由调用方提供；
    - `if (c is null) return`（含顶层语句与函数体内）自动把后续作用域中的 `c` 窄化为非空类型；
    - 编译结果 `EraCompileResult.TypeInfo` 直接暴露 `TopLevelSymbols`、`Functions`、`ExprTypes` 与 `TypeHints`（`InferredTypeHint`），为 IDE Inlay Hints 与悬停提示提供完整静态元数据。
 
 ---
 
-## 4. 纯 C# 14 编译器与运行时架构（`Pidgin` + 借鉴 `ChibiRuby` 架构精髓）
-
-编译器与运行时完全脱离任何游戏引擎，独立存在于 `src/EraScript.*`，100% 可做 xUnit 单元测试，并吸收了 **`ChibiRuby`** 的现代 .NET 脚本引擎工程实践与 **`Pidgin` (v3.5.1)** 解析器组合子方案：
+## 4. 编译器与运行时架构
 
 ```mermaid
 flowchart LR
-    SRC[".ers 源码<br/>(UTF-8)"] --> LEX["1. Lexer<br/>ReadOnlySpan&lt;char&gt;<br/>切分 EraToken + SourceSpan"]
-    LEX --> PARSE["2. Pidgin Parser<br/>Parser&lt;EraToken, AstNode&gt;<br/>ExpressionParser 优先级表"]
-    PARSE --> AST["Typed AST"]
-    AST --> CHECK["3. Binder & TypeChecker<br/>符号表 / 渐进类型推导 & 泛型<br/>空安全 / 宿主 sig & 内容 Key 校验"]
-    CHECK --> EMIT["4. Multi-Target Lua Emitter<br/>生成干净 Lua + EraSourceMap"]
-    CHECK --> CONF["4b. ConfigExtractor<br/>静态配置直出 C# 注册表"]
-    CHECK --> I18N["4c. ParaTranzExtractor<br/>AST 精准导出多格式 i18n & 校验"]
-    EMIT --> CACHE["5. SHA-256 缓存 / 预编译产物<br/>+ EraRuntime / EraEngine (零标准库 Lua 沙箱)"]
+    ERS[".ers"] --> P["EraLexer + EraParser"]
+    ERC[".erc"] --> P
+    P -->|.erc| D["ErcXmakeDesugarer"]
+    D --> AST["EraScriptFile"]
+    P -->|.ers| AST
+    ERK[".erk"] --> K["ErkKojoParser"]
+    K --> AST
+    CAT["HostTypeCatalog"] --> D
+    CAT --> K
+    CAT --> CHECK["EraTypeChecker"]
+    AST --> CHECK
+    CHECK --> I18N["ParaTranzExtractor"]
+    CHECK --> EMIT["LuaEmitter"]
+    EMIT --> OUT["Lua + EraSourceMap"]
 ```
 
-### 4.1 为什么用 **两段式 `Lexer → Pidgin`**（而不是让 Pidgin 直接啃字符流）
+### 4.1 解析、去糖和类型检查
 
-| 设计点 | 具体做法 | 收益 |
-| :--- | :--- | :--- |
-| **前端分词（`Lexer`）** | 用 `ReadOnlySpan<char>` 一次性处理空白、`//` 与 `/* */` 注释、字符串/插值、关键字与 `SourceSpan(File, Line, Col, Len)`，输出 `EraToken[]` | 彻底消灭组合子到处手写吞空白/注释的漏网 Bug，解析速度提升 5～10 倍 |
-| **语法组合子（`Pidgin 3.5.1`）** | 在 `Parser<EraToken, T>` 上构建声明式文法；表达式直接用 `ExpressionParser.Build(...)` 声明 C#/TS 完整运算符优先级表；嵌套语句用 `Parser.Rec(...)` | 几百行可读性极高的声明式 C# 即可覆盖全部语句、表达式与配置块，修改/新增语法糖成本极低 |
-| **受控回溯与精准报错** | 仅在极少数歧义点（如短箭头参数 `(a, b) =>` vs 括号表达式）使用 `Try(...)`，并用 `Labelled(...)` 给出可读中文/英文期望提示 + `SourceSpan` | 避免指数级回溯，报错精确到 Token 行列 |
+[EraParser](../src/EraScript/Parsing/EraParser.cs) 在带源码位置的 `EraToken` 上使用 Pidgin 解析表达式和声明。`.erc` 的作用域、字段操作和别名由 [ErcXmakeDesugarer](../src/EraScript/Parsing/ErcXmakeDesugarer.cs) 识别。`.erk` 使用 [ErkKojoParser](../src/EraScript/Parsing/ErkKojoParser.cs) 处理缩进、台词和指令。两条路径都读取编译器目录中的描述符。
 
-### 4.2 深度借鉴 `ChibiRuby` 的 7 大工程设计
+新增一种配置或演出动作时，先用 [Roslyn 生成器](GENERATORS_AND_LOCALIZATION.md) 声明其参数和别名，再向每个消费它的 `HostTypeCatalog` 注册。处理新语法结构时才需要扩展解析器。`EraWorkspace` 汇总配置，供类型检查器校验角色、表情和跨文件引用。
 
-1. **全链路纯 C# 托管、零原生脚本 DLL（首选 `Lua-CSharp` 作为 Lua 后端）**：
-   - `EraScript` 编译器（`Pidgin`）与运行时通过 `IEraLuaBackend` 抽象解耦；**默认首选纯 C# 托管 Lua VM（`LuaCSharp`）**，使整个脚本编译+运行链路实现和 `ChibiRuby` 一样的 **100% 纯托管零原生库**（同时原生支持按需切换 `NLuaBackend` / `MoonSharpBackend`）。
-   - **编译与运行双轨分发**：开发与 Mod 期实时编译 `.ers` 热重载；发布期支持将核心脚本离线预编译为字节码或嵌入式 C# `ReadOnlySpan<byte>`（`.g.cs`），实现启动零 IO、零编译开销。
-2. **零装箱标记值 `EraValue` + UTF-8 键驻留（借鉴 `MRubyValue.cs`）**：
-   - C# ↔ Lua 边界传值采用轻量值语义与 `[MethodImpl(AggressiveInlining)]`，热路径传值尽量零装箱、零堆分配；高频成员名预驻留，避免 UTF-16 ↔ UTF-8 反复转码。
-3. **零闭包 `Await<TState>` + One-Shot `EraContinuation`（借鉴 `MRubyFiberScheduler.cs`）**：
-   - **`EraCoroutineScheduler.Await`** 及零闭包重载 **`Await<TState>(state, static (rt, s) => ...)`**：将等待点击、选项或外部异步任务无缝映射为 `.ers` 里的同步直写调用（写手零 `await` 负担，热路径零闭包分配）。
-   - **`Suspend()` → One-Shot `EraContinuation`**：先在 `ConcurrentDictionary` 登记停靠槽再立即 `Yield`，通过原子 `TryRemove` 结算 `Resume(val)` / `SetCancelled()` / `SetException(ex)`，彻底杜绝“先 Resume 后 Suspend”竞态与双挂起（No double-parking）；切场景或热重载释放时通过 `DisposalToken` 自动安全取消所有挂起协程。
-4. **零 Lua 内置标准库 + 全 C# Opt-In 宿主库（借鉴 `ChibiRuby` vs `ChibiRuby.NIO` 最小权限思想）**：
-   - Lua VM **纯粹作为轻量的字节码与协程执行底座**，启动时不加载 Lua 内置标准库（不向脚本暴露 `os` / `io` / `package` / `debug` / `dofile` / `loadfile` / `string` / `table` / `math` / `utf8`），仅保留极小内部原语给编译器生成的 `__era_*` 运行时使用。
-   - **全部面向脚本的标准库统一由 C# (.NET 10) 按 Opt-In 方式提供**：
-     - `UseCoreStd()`：C# 提供的安全数学（`Math.clamp`/`floor`/`lerp`）、UTF-8 中文安全的字符串操作（告别 Lua `string.sub` 切烂中文的问题）、可序列化确定性随机数（`Rng.next_int`/`Rng.chance`/`Rng.pick`）；
-     - 宿主按需通过 `[EraModule]` / `[EraGlobal]` / `[EraHostType]` 注入业务模块。
-   - **热路径性能守则**：算术/逻辑运算、局部表读写、列表推导 `for` 循环与 `switch` 分支仍直接编译为原生 Lua 指令（避免高频跨 C#/Lua 边界封送）；语义化能力与状态访问才经零反射绑定进入 C#。
-   - **天然收益**：安全性拉满、彻底摆脱 Lua 1-based / 字节截断 / 全局随机种子污染，且所有标准库签名与 **`---@meta` Lua 声明文件 + `.luarc.json`** 100% 由 C# Roslyn 源生成器与 `LuaAnnotationEmitter` 自动同源产出！
-5. **零反射、AOT 友好的双向绑定与序列化（借鉴 `ChibiRuby.Serializer` + `SourceGenerator`）**：
-   - 通过 `[EraModule]` / `[EraGlobal]` / `[EraHostType]` / `[EraName]` / `[EraIgnore]` 增量源生成零反射 Lua 绑定与双向 `Formatter`，全面兼容裁剪与 NativeAOT。
-6. **原生 EmmyLua / LuaLS 双向融合（零 `.d.ers`，内置到 `.lua` 与 `.luarc.json`）**：
-   - 不额外维护专有声明文件格式：编译器通过 `LuaAnnotationLoader`、`LuaStdLibCatalog` 与 `LuaRcConfig` **直接读取 `.luarc.json`、任意 `.lua` 文件（EmmyLua/LuaLS `---@meta` 或纯无注解 Lua 模块自动推导）与 Lua 内置标准库**；
-   - 反向通过 `LuaAnnotationEmitter` 与 `EraEmitOptions.EmitLuaAnnotations` 自动生成标准 `---@meta` Lua 声明、`.luarc.json` 以及带内联 `---@class`/`---@generic`/`---@param`/`---@return` 的 `.lua` 输出，开箱即用对接 VS Code（LuaLS）与 JetBrains Rider（EmmyLua）。
-7. **协议无关调试内核 + 断连防卡死 + 极薄 DAP（借鉴 `MRubyDebugger.cs` + `ChibiRuby.Debugger.Dap`）**：
-   - 调试器严格分层：`EraDebugger` 内核（跨线程 `BlockingCollection<DebugCommand>` 队列，不绑定任何传输协议，内建 `hadAttachedClient` 断连保护——IDE 中途断开时自动唤醒阻塞队列并把后续 `debugger` 变为 no-op，防止卡死宿主线程）+ 极薄本地 TCP DAP 壳（如 `127.0.0.1:4711`）。
-   - 仅在开发模式启用，依托 `EraSourceMap` 直接在 **VS Code / Rider（LSP4IJ）** 里给 `.ers` 打断点、单步、看局部变量与执行 `debugger`。
+### 4.2 宿主运行时与调试
+
+- **选择运行时**。独立脚本可用 `EraRuntime.CreateStandalone()`，它默认启用 C# 的 `CoreStd`。传入 `useCoreStd: false` 可关闭。指定 VM 时使用 `EraEngine` 和 `IEraLuaBackend`，先按[后端支持范围](BACKENDS_AND_TARGETS.md)选择编译目标。
+- **提供能力**。`EraRuntimeBootstrap` 提供编译器生成代码使用的内部函数。宿主按需安装模块、全局函数和演出命令。读取 `.luarc.json` 或生成 Lua 注解只影响静态信息。`[EraSerializable]` 单独生成 `IEraFormatter<T>` 及其注册代码。
+- **等待玩家输入**。[EraCoroutineScheduler](../src/EraScript/Runtime/EraCoroutineScheduler.cs) 的 `Suspend<T>` 返回一次性续体。`TryResume`、`TryCancel` 和 `TryFault` 中只有首次结算成功。`AwaitAsync<TState, TResult>` 可显式传入回调状态。释放调度器时 `DisposalToken` 触发取消。
+- **调试和分发**。宿主为 `EraDebugger` 注册源码映射并调用 `OnLineAsync` 上报执行位置，`EraDapSession` 处理客户端请求。`.erabundle` 打包生成的 Lua 源码和映射，加载时由目标 VM 处理 Lua。详见[调试与打包](LSP_AND_DEBUGGER.md)。
 
 ### 4.3 关键编译降级规则（EraScript → 多目标标准 Lua）
+
+下表简化了临时变量名与函数包装。确切输出见 [LuaEmitter 的表达式实现](../src/EraScript/CodeGen/LuaEmitter.Expressions.cs)和[语句实现](../src/EraScript/CodeGen/LuaEmitter.Statements.cs)。
 
 | EraScript 源码 | 编译出的 Lua | 关键语义保障 |
 | :--- | :--- | :--- |
 | `let x = 10` / `const y = 20` | `local x = 10` / `local y = 20`（Lua 5.4 为 `local y <const> = 20`） | `const` 重赋值在 TypeChecker 期直接报编译错 |
 | `a != b` / `a && b` / `!x` | `a ~= b` / `a and b` / `not x` | 完整遵循 C#/JS 运算符优先级 |
-| `a += b` | `a = a + b`（Luau 为原生 `a += b`） | 复合赋值目标若含副作用表达式则自动暂存局部临时变量，防止重复求值 |
-| `a?.b` / `fn?.(x)` | `__era_opt(a, "b")` / `__era_opt_call(fn, x)` | `nil` 时安全短路返回 `nil`，不抛异常 |
-| `a ?? b` / `a ??= b` | `__era_coalesce(a, b)` / `if a == nil then a = b end` | **严格只判断 `a == nil`**（`false ?? true` 结果为 `false`，修掉 Lua `or` 的经典坑！） |
-| `x switch { ... }` | `if / elseif / else` 链（属性模式与关系模式静态展开） | 零运行时模式解析开销，编译期检查通配 `_` 或 `#complete` 穷尽 |
-| `record R(...)` / `r with { k: v }` | 构造表 / `__era_with(r, { k = v })` | 轻量浅拷贝不可变更新，值相等语义 |
-| `class C(...)` / `obj.method(x)` / `let f = obj.method` | 共享元表类 / `obj:method(x)` / `function(...) return obj:method(...) end` | 写手始终用 `.` 零 `\`；直接调用走零分配元表分派，脱离调用点自动绑定 `this` 防丢失 |
+| `a += b` | `a = a + b`（Luau 为原生 `a += b`） | 展开时左值可能重复求值，有副作用的下标应先存入局部变量 |
+| `a?.b` / `fn?.(x)` | `__era_opt(a, "b")` / `__era_opt_call(fn, x)` | 接收者为空时返回 `nil`，调用实参仍会先求值 |
+| `a ?? b` / `a ??= b` | `__era_coalesce(a, b)` / `if a == nil then a = b end` | `false ?? true` 保留 `false`。`??` 的两个参数都会求值，`??=` 仅在左值为空时计算右侧 |
+| `x switch { ... }` | `if / elseif / else` 链或常量查表 | 零运行时模式解析开销，编译期检查通配 `_` 或 `#complete` 穷尽 |
+| `record R(...)` / `r with { k: v }` | 构造表 / `__era_with(r, { k = v })` | 浅拷贝并覆盖指定字段，嵌套表仍可共享 |
+| `class C(...)` / `obj.method(x)` / `let f = obj.method` | 共享元表类 / `obj:method(x)` / `function(...) return obj:method(...) end` | 类实例方法用 `.` 调用，取出方法作为回调时保留接收者 |
 | `interface I { ... }` | *(完全擦除，0 字节输出)* | 仅在 `TypeChecker` 阶段做结构化/显式契约校验 |
-| `const { a, b } = obj` / `[...xs, y]` | `local a, b = obj.a, obj.b` / `__era_spread(...)` | 解构与展开编译为直观局部赋值与轻辅助函数 |
-| `arr[i]` / `arr[^1]` / `arr[a..b]` | `arr[(i) + 1]` / `arr[#arr]` / `__era_slice(arr, a, b)` | 统一 0-based 索引与 C# 范围语义，Emitter 自动转换（`Map<K, V>` 整数键不 `+1`） |
-| `arr.filter(fn).map(fn)` | `__era_filter` / `__era_map`（或直接内联 `for` 循环） | 统一现代 JS 链式集合操作，可做简单融合减少中间表分配 |
+| `const { a, b } = obj` / `[...xs, y]` | `local a, b = obj.a, obj.b` / `__era_spread_array(...)` | 解构与展开编译为直观局部赋值与轻辅助函数 |
+| `arr[i]` / `arr[^1]` / `arr[a..b]` | `arr[(i) + 1]` / `__era_index_end(arr, 1)` / `__era_slice(arr, a, b)` | 统一 0-based 索引与 C# 范围语义，Emitter 自动转换（`Map<K, V>` 整数键不 `+1`） |
+| `arr.filter(fn).map(fn)` | `__era_map(__era_filter(arr, fn), fn)` | 数组链式操作依次调用内部辅助函数 |
 | `x \|> f(a) \|> g()` | `g(f(x, a))` | 编译期零开销静态展开，不产生任何运行时包装 |
 | `50 <= x < 200` | `local _t = x; (50 <= _t and _t < 200)` | 链式比较保证中间表达式仅求值一次 |
-| `x in [1, 2, 3]` | `x == 1 or x == 2 or x == 3`（非常量则走 `__era_in`） | 常量列表零临时表分配 |
-| `with (dmg) { .smile("Hi"); .favor += 5 }` | `local _w = dmg; _w.smile("Hi"); _w.favor = _w.favor + 5` | 零闭包分配，无点号调用正常访问外部/全局作用域 |
-| `[c.name for c of xs if c.ok]` | 单趟 `for _, c in ipairs(xs) do if c.ok then _r[#_r+1] = c.name end end` | 零闭包、零中间表，热路径极速 |
-| `import { f } from "./m.ers"` | `local _m = __era_import("m"); local f = _m.f` | 隔离模块作用域，编译期检测循环依赖 |
+| `x in [1, 2, 3]` | `x == 1 or x == 2 or x == 3`（变量集合走 `__era_in`） | 常量列表零临时表分配 |
+| `using dmg; favor += 5` | `local _u = dmg; _u.favor = _u.favor + 5` | `using` 绑定一次目标，后续成员访问使用该局部变量 |
+| `[c.name for c of xs if c.ok]` | `for _, c in __era_iter(xs) do if c.ok then _r[#_r+1] = c.name end end` | 在立即调用的函数中构建并返回结果数组 |
+| `import { f } from "./m.ers"` | `local _m = __era_import("./m.ers"); local f = _m.f` | 隔离模块作用域，编译期检测循环依赖 |
 | `cond ? a : b` | `(function() if cond then return a else return b end end)()`（Luau 为 `(if cond then a else b)`） | 同样避免 `a == false` 时 Lua `and/or` 误判 |
-| `for (let x of arr)` | `for _, x in ipairs(arr) do ... end` | 零心智负担遍历 |
-| `dmg.smile("你好")` | `__era_say(dmg, "smile", "你好", ...)` | **编译期直接注入稳定文本 Key**，运行时零哈希开销直查 ParaTranz 翻译表！ |
-| `@Talk(priority: 250) function first_meet() { ... }` | `local function first_meet() ... end; __era_register_hook("Talk", "first_meet", { priority = 250 }, first_meet)` | 对接 `EraHookRegistry` 优先级与分发，同时保留函数名供 ParaTranz / `once` / 调试器使用 |
-
-> **编译器自身的现代 C# 14 工程规范**：`EraScript` 内部实现同样贯彻现代 .NET 10 实践——不可变 `sealed record` AST 节点 + C# `switch` 模式匹配遍历、`ReadOnlySpan<char>` 零分配分词、`FrozenDictionary` 关键字查找、Primary Constructors、Collection Expressions `[...]`、全链路 `<Nullable>enable</Nullable>` 与 0 警告构建。
+| `for (let x of arr)` | `for _, x in __era_iter(arr) do ... end` | 使用内部迭代器遍历 |
+| `dmg.smile("你好")` | `__era_say(dmg, "smile", "你好")` | 类型检查器确认角色表情，宿主处理台词，本地化词条由 AST 另行提取 |
+| `@Talk(priority: 250) function first_meet() { ... }` | `local function first_meet() ... end; __era_register_hook("Talk", "first_meet", { priority = 250 }, first_meet)` | 对接 宿主的钩子注册与分发，同时保留函数名供 ParaTranz / `once` / 调试器使用 |
 
 ### 4.4 SourceMap 与诊断体验
-- 每个编译单元生成精确的 `LuaLine -> (EraFile, EraLine, EraColumn)` 映射表（`EraSourceMap`）。
-- 编译期报错支持多错误收集（v0.2 强化 Parser 错误恢复）。
-- 运行期 Lua 异常自动经 `EraSourceMap.RewriteErrorMessage` 翻译回 `.ers` 源文件的真实行号与代码片段。
+
+解析器可在声明或语句边界恢复，并在一次编译中返回多条诊断。`EraCompileResult` 保留诊断、AST、类型信息和生成结果。执行前先检查 `Success`。
+
+[EraSourceMap](../src/EraScript/CodeGen/SourceMap.cs) 将 Lua 行号映射到原始 `SourceSpan`。`Resolve` 优先返回精确匹配，否则查找之前最近的映射。`RewriteErrorMessage` 将可识别的 Lua 报错位置改写为源文件、行和列，并还原已记录的 Unicode 标识符。
 
 ---
 
@@ -386,20 +429,20 @@ flowchart LR
 
 ---
 
-## 6. 多格式本地化与 IDE 工具链（已全面交付）
+## 6. 多格式本地化与 IDE 工具链
 
 1. **多格式本地化一级原生支持**：
    - `ParaTranzExtractor` 直接遍历 `.erc`/`.ers`/`.erk` AST 精准生成词条（含 `key`、`original`、`context`），通过 `LocalizationCodec` 原生读写 ParaTranz JSON、GNU Gettext `.po`、RFC 4180 `.csv`、`.tsv` 与 Godot 4 `.csv`，并静态校验 `{placeholder}` 与 `[tag]`（`ERA302` / `ERA303`）。
 2. **单源语法高亮 + 纯 C# LSP + DAP 源码级调试器**：
    - **`EraGrammarSpec` 单点真源生成**：从编译器元数据一键生成 VS Code / Rider TextMate（`.tmLanguage.json`）、CodeMirror 6（`.ts`）与 highlight.js（`.js`）三端语法包；
-   - **`EraScript.Lsp` + `EraDebugger`（DAP）**：完整提供实时诊断、智能补全（含 `.erc` Xmake 动词/`mod.erc`/`.erk` 表情/素質/跨模块导入）、跳转定义、查找引用、重命名、`EraFormatter` 统一格式化与 `.ers`/`.erk` 源码级断点单步调试（详见 [LSP_AND_DEBUGGER.md](LSP_AND_DEBUGGER.md)）。
+   - **`EraScript.Lsp` + `EraDebugger`（DAP）**：完整提供实时诊断、智能补全（含 `.erc` Xmake 动词/`mod.erc`/`.erk` 表情/素質/跨模块导入）、跳转定义、查找引用、重命名、`EraFormatter` 统一格式化。宿主向 `EraDebugger` 上报行号和栈帧后可用 DAP 单步调试（详见 [LSP_AND_DEBUGGER.md](LSP_AND_DEBUGGER.md)）。
 
 
 ---
 
-## 13. 借鉴 Jai 语言的核心特性与 Roslyn 源生成器（已实现）
+## 7. 借鉴 Jai 语言的核心特性与 Roslyn 源生成器（已实现）
 
-### 13.1 Jai 风格四大核心特性
+### 7.1 Jai 风格四大核心特性
 
 1. **`defer` 作用域退出清理（LIFO 逆序执行）**：
    - 支持单语句 `defer camera_reset()` 或块级 `defer { ... }`；
@@ -415,30 +458,28 @@ flowchart LR
    - `#assert(cond, "msg")` 在编译期由纯 C# `ComptimeEvaluator` 校验（失败报 **`ERA210`**，运行期 0 字节输出）；
    - `#run expr` 在编译期执行纯函数/常量表达式并将结果直接折叠为 Lua 字面量（运行期零调用开销）。
 
-### 13.2 Roslyn 零反射源生成器（`EraScript.Generators`）
+### 7.2 Roslyn 零反射源生成器（`EraScript.Generators`）
 
-为了彻底消除"在 C# 运行时手写 `new LuaFunction(...)` + 在 `HostTypeCatalog` 再抄一遍类型签名"以及"每个方法/属性都手填蛇形名"的重复代码，通过 `IIncrementalGenerator`（[EraBindingGenerator.cs](../src/EraScript.Generators/EraBindingGenerator.cs)）实现零成员特性自动绑定：
+[生成器项目](../src/EraScript.Generators/) 以 `netstandard2.0` 运行。消费工程将其作为 Analyzer 引用，在 `partial` 类型上声明特性。
 
-- **类级单特性驱动**：只需在 `partial class` 上标记 `[EraModule]`、`[EraGlobal]` 或 `[EraHostType]`，无需逐个手写成员特性；
-- **自动转 `.ers` 风格**：所有兼容的 `public` 方法与属性自动转换为 `snake_case`（自动剥离方法 `Async` 后缀、自动从类名剥离 `Era` 前缀与 `Module` 后缀推导出默认模块名，并把参数名同步转为 `snake_case`），同时自动生成零反射 `InstallToLua(LuaState)`、`RegisterToCatalog(HostTypeCatalog)` 与 `ToLuaTable()`；
-- **逃生舱**：需要特殊命名时用 `[EraName("custom_name")]` 覆盖，不希望暴露给脚本的 `public` 成员用 `[EraIgnore]` 排除。
+| 生成器 | 输入 | 主要输出 |
+| --- | --- | --- |
+| `EraRegistryGenerator` | `[EraRegistry]`、`[EraRegistryGroup]` | 生成当前程序集或指定分组的描述符、目录注册及安装入口 |
+| `EraDiagnosticsGenerator` | 宿主 C# 声明 | [`ERAGEN001` 至 `ERAGEN008`](GENERATORS_AND_LOCALIZATION.md) |
+| `EraBindingGenerator` | `[EraModule]`、`[EraGlobal]`、`[EraHostType]` | 类型目录注册，模块或全局函数的安装方法，宿主对象的表代理 |
+| `EraConfigGenerator` | `[EraConfig]` | `ConfigDescriptor`、`RegisterToCatalog`、`ApplyConfigEntries` 和可构造模型的 `FromConfigDecl` |
+| `EraKojoGenerator` | `[EraKojoHook]`、`[EraKojoLibrary]` | `HookDescriptor`、`FromAttribute`、`KojoDescriptor`、注册方法和非 `SchemaOnly` 命令库的安装方法 |
+| `EraSerializerGenerator` | `[EraSerializable]` | `IEraFormatter<T>` 和自动注册代码 |
 
+脚本 API 的兼容成员默认转为 `snake_case`，`[EraName]` 可改名，`[EraIgnore]` 可排除成员。参见 [C# 互操作](CSHARP_INTEROP.md) 和[生成器指南](GENERATORS_AND_LOCALIZATION.md)。
 
-### 13.3 Jai 风格编译工作台（`EraWorkspace` + `build.ers` 元编程）
+### 7.3 用 `EraWorkspace` 或 `build.ers` 组织构建
 
-对齐 Jai 的 `compiler_create_workspace` / `add_build_file` / `add_build_string` / 消息拦截流水线：
+[完整构建脚本](../example/content/build.ers) 用 `set_project` 和 `set_target_lua` 设置项目与目标。`target(...)` 内用 `add_files` 收集源文件，`remove_files` 排除调试内容，`add_i18n` 选择导出格式。`generator(...)` 定义生成器，`includes(...)` 可载入其他文件中的定义。目标用 `add_generators(...)` 启用需要的生成器。
 
-- **纯 C# API（[EraWorkspace.cs](../src/EraScript/Workspace/EraWorkspace.cs)）**：
-  - `EraWorkspace.Create("core_mod", options)` 创建相互隔离的编译工作台；
-  - `ws.Define("MASTER_LP", 8000)` 注入编译期常量（供 `#assert` / `#run` 使用）；
-  - `ws.AddBuildFile` / `ws.AddBuildDirectory` / `ws.AddBuildString` 添加 `.ers` 源码；
-  - `ws.OnMessage(...)` 订阅 `FileParsed` / `TypeChecked` / `CodeEmitted` / `ParaTranzExtracted` / `Diagnostic` / `Complete` 消息流，且允许在编译过程中动态调用 `AddBuildString` 注入新生成的 `.ers` 代码；
-  - 统一输出 `.lua` 产物与聚合 `*.paratranz.json`。
-- **脚本侧元编程模块（[EraWorkspaceModule.cs](../src/EraScript.Runtime/Workspace/EraWorkspaceModule.cs)）**：
-  - 通过 `EraRuntime.UseWorkspace()` 按需注入（同样由 Roslyn 源生成器 `[EraModule("Workspace")]` 零反射生成），支持直接编写 `build.ers` 自行创建并编排工作台构建。
+C# 宿主通过 `UseWorkspace(contentRoot)` 和 `RunBuildScriptAsync` 运行脚本，也可以直接创建 [EraWorkspace](../src/EraScript/Workspace/EraWorkspace.cs)，传入自定义目录，调用 `Define`、`AddDataDirectory`、`AddScriptDirectory`、`AddKojoDirectory` 与 `BuildAsync`。`OnMessage` 可订阅构建阶段并用 `AddBuildString` 注入内存源码。两种写法见[工作台示例](GENERATORS_AND_LOCALIZATION.md)。
 
-
-### 13.4 Jai 风格模式匹配（`enum` + `#complete` + `#through` + 区间/`|` 模式）
+### 7.4 Jai 风格模式匹配（`enum` + `#complete` + `#through` + 区间/`|` 模式）
 
 - **声明 `enum`**：`enum DuelPhase { Draw, Standby, Main1, Battle, Main2, End }`（支持显式值与 `export enum`）；
 - **表达式 & 语句双形态**：同时支持 `phase switch #complete { ... }` 表达式与 `switch #complete (phase) { case ...: ... }` 语句；
@@ -447,7 +488,7 @@ flowchart LR
 - **丰富模式**：支持区间模式（`0..50` / `80..=100`）、多值或模式（`"B" | "C"`、`DuelPhase.Draw | DuelPhase.Standby`）、关系模式（`>= 500`）、属性模式（`{ dp: >= 200 }`）与 `when` 守卫。
 
 
-### 13.5 多格式本地化导出/导入（ParaTranz JSON / GNU Gettext `.po` / `.csv` / `.tsv` / Godot `.csv`）
+### 7.5 多格式本地化导出/导入（ParaTranz JSON / GNU Gettext `.po` / `.csv` / `.tsv` / Godot `.csv`）
 
 通过 [LocalizationFormats.cs](../src/EraScript/Localization/LocalizationFormats.cs) 的 `LocalizationCodec` 与 `EraWorkspace` 无缝打通：
 
@@ -456,14 +497,14 @@ flowchart LR
 - **RFC 4180 `.csv` & `.tsv`**（`ToCsv` / `FromCsv` / `ToTsv` / `FromTsv`）：完整支持跨行文本、引号、逗号与制表符转义；
 - **Godot 4 原生多语言 `.csv`**（`ToGodotCsv` / `FromGodotCsv`，格式 `keys,zh_CN,en`）：可直接拖入 Godot 4.7 生成 `.translation` 资源；
 - **译文一致性校验**：`LocalizationCodec.ValidateTranslations` 自动比对原文与译文的 `{placeholder}` 与 `[tag]` 集合（不一致报 `ERA302` / `ERA303`）；
-- **工作台与 `build.ers` 联动**：在 `EraWorkspaceOptions.ExportLocalizationFormats` 添加格式，或在 `build.ers` 中调用 `Workspace.export_localization(ws, "po")` / `"csv"` / `"tsv"` / `"godot_csv"` 即可一次构建多格式同步导出。
+- **工作台与 `build.ers` 联动**：在 `EraWorkspaceOptions.ExportLocalizationFormats` 添加格式，或在 `build.ers` 中调用 `add_i18n(I18n.Po, I18n.Csv, I18n.Tsv, I18n.GodotCsv)` 即可一次构建多格式同步导出。
 
 
 ---
 
-## 14. 主流 Lua 标准目标与可插拔多运行时后端
+## 8. 主流 Lua 标准目标与可插拔多运行时后端
 
-### 14.1 支持的 Lua 标准目标（[LuaTarget.cs](../src/EraScript/CodeGen/LuaTarget.cs)）
+### 8.1 支持的 Lua 标准目标（[LuaTarget.cs](../src/EraScript/CodeGen/LuaTarget.cs)）
 
 | 目标 (`LuaTarget`) | `const` 局部变量 | `continue` 降级策略 | 特色原生语法优化 | 典型运行时 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -474,20 +515,20 @@ flowchart LR
 | **`Lua54`** | **`local x <const> = ...`** | 原生 `goto __era_cont_N` | 原生 Lua 5.4 `<const>` 常量槽优化 | **`NLua` (C Lua 5.4)**、KeraLua |
 | **`Luau`** | `local x = ...` | **原生 `continue`** | **原生 `+=`/`-=`/`*=`/`/=`** + **原生 `(if c then a else b)`** | Roblox Luau |
 
-在 `build.ers` 中可通过 `Workspace.set_target(ws, "lua54")`（或 `"lua51"` / `"luajit"` / `"lua52"` / `"lua53"` / `"luau"`）自由切换输出目标。
+在 `build.ers` 中用 `set_target_lua(LuaTarget.Lua54)` 或 `set_target_lua("lua54")` 选择目标。直接使用 `Workspace` 模块时可调用 `Workspace.set_target(ws, "lua54")`。
 
-### 14.2 后端无关运行时契约（`IEraLuaBackend` + `EraEngine`）
+### 8.2 后端无关运行时契约（`IEraLuaBackend` + `EraEngine`）
 
 核心库提供 [IEraLuaBackend.cs](../src/EraScript/Runtime/IEraLuaBackend.cs)、零 Lua 标准库通用引导 [EraRuntimeBootstrap.cs](../src/EraScript/Runtime/EraRuntimeBootstrap.cs) 与通用引擎 [EraEngine.cs](../src/EraScript/Runtime/EraEngine.cs)，官方内置 **4 套**即插即用沙箱后端：
 
 - **[LuaCSharpBackend.cs](../src/EraScript.Runtime/LuaCSharpBackend.cs)**（`Lua 5.2`，纯 C# 零原生 DLL，原生支持脚本侧零 `await` 异步挂起）
 - **[NLuaBackend.cs](../src/EraScript.Runtime.NLua/NLuaBackend.cs)**（`Lua 5.4`，原生 C Lua 5.4，自动剥离全部内置标准库，保留零内置库沙箱）
 - **[MoonSharpBackend.cs](../src/EraScript.Runtime.MoonSharp/MoonSharpBackend.cs)**（`Lua 5.2 / 5.1`，纯 C# `CoreModules.None` 裸机沙箱）
-- **[NuLuaBackend.cs](../src/EraScript.Runtime.NuLua/NuLuaBackend.cs)**（`Lua 5.4 / Luau`，纯 C# 异步挂起沙箱）
+- **[NuLuaBackend.cs](../src/EraScript.Runtime.NuLua/NuLuaBackend.cs)**（`Lua 5.4 / Luau`，原生 VM 与异步 C# 绑定）
 
 ---
 
-## 15. 核心语言与运行时增强特性（大规模工程底座）
+## 9. 核心语言与运行时增强特性（大规模工程底座）
 
 1. **`match` 上下文语法与 O(1) 常量跳表优化**（[EraParser.cs](../src/EraScript/Parsing/EraParser.cs)、[LuaEmitter.cs](../src/EraScript/CodeGen/LuaEmitter.cs)）：
    - 支持 `match (#complete)? (x) { pat => expr, ... }` 表达式与 `match (#complete)? (x) { case pat: ... }` 语句（上下文敏感，`match` 仍可作为变量/函数名使用）。
@@ -500,7 +541,7 @@ flowchart LR
 4. **SourceMap Unicode 标识符反向还原**（[SourceMap.cs](../src/EraScript/CodeGen/SourceMap.cs)）：
    - 自动记录 `_u_xxxx` 混淆名到原始中文/Unicode 标识符的映射，运行期报错时同时还原 `.ers` 精确行号与原始变量名。
 5. **`.erc` 零关键字化、目录级自动默认与 Schema 自动导出**（[ErcXmakeDesugarer.cs](../src/EraScript/Parsing/ErcXmakeDesugarer.cs)、[HostTypeCatalog.ConfigSchema.cs](../src/EraScript/Semantics/HostTypeCatalog.ConfigSchema.cs)、[EraWorkspace.ConfigDefaults.cs](../src/EraScript/Workspace/EraWorkspace.ConfigDefaults.cs)）：
-   - 词法层无 `.erc` 专属关键字（`game`/`chara`/`talent`/`flag`/`item`/`location`/`include`/`defaults` 均为普通 `Identifier`），零变量名/DSL 冲突；
+   - 词法层无 `.erc` 专属关键字（`game`/`chara`/`talent`/`flag`/`item`/`location`/`includes`/`defaults` 均为普通 `Identifier`），零变量名/DSL 冲突；
    - 目录级 `_defaults.erc` / `defaults.erc` 自动按祖先 → 子目录静态合并（支持 `defaults("chara")` 按实体类型限定与 `no_auto_defaults()` 显式阻断）；
    - `HostTypeCatalog.RegisterConfigSchema` 自动合并 `defaults`、`extends("base_key")` 与文件级 `const`，导出强类型全局注册表（`Game` / `Flags` / `Items` / `Locations` / `Charas` / `Talents`）、同步 `flag` 至 `FlagBag`（`world.flags.<key>`）并保留角色专属 `expressions` 白名单；工作区级检查重复实体键/ID（`ERA228`）与断链引用（`ERA229`）。
 6. **一等 `Result<T, E>` 类型与零标准库原语**（[EraRuntimeBootstrap.cs](../src/EraScript/Runtime/EraRuntimeBootstrap.cs)）：

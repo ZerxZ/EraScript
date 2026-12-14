@@ -35,7 +35,7 @@ public sealed class LspServerTests
         var ws = new EraLspWorkspace();
         var features = new EraLspFeatures(ws);
 
-        string uri = EraLspWorkspace.FilePathToUri(Path.Combine(Path.GetTempPath(), "sb_test.ers"));
+        string uri = EraLspWorkspace.FilePathToUri(Path.Combine(FindRepoRoot(), "example", "content", "scripts", "sb_test.ers"));
         string code = """
             function build_doc(): string {
                 const sb = new StringBuilder()
@@ -244,7 +244,9 @@ public sealed class LspServerTests
         using var server = await serverTask;
         using var client = await clientTask;
 
-        string docPath = Path.Combine(Path.GetTempPath(), "omnisharp_rpc_demo.ers");
+        // 让首个虚拟文档和后续 .erc / .erk 使用同一个示例根，避免索引整个系统临时目录。
+        string exampleRoot = Path.Combine(FindRepoRoot(), "example");
+        string docPath = Path.Combine(exampleRoot, "content", "scripts", "omnisharp_rpc_demo.ers");
         var docUri = DocumentUri.FromFileSystemPath(docPath);
 
         client.TextDocument.DidOpenTextDocument(new DidOpenTextDocumentParams
@@ -278,8 +280,6 @@ public sealed class LspServerTests
         Assert.Contains(completion.Items, i => i.Label == "to_string");
 
         // 同样通过真实 OmniSharp 协议验证 .erc 与 .erk 文件的补全与悬停！
-        string repoRoot = FindRepoRoot();
-        string exampleRoot = Path.Combine(repoRoot, "example");
         string ercPath = Path.Combine(exampleRoot, "content", "data", "chara", "aria.erc");
         var ercUri = DocumentUri.FromFileSystemPath(ercPath);
         string ercText = File.ReadAllText(ercPath) + "\n    set_\n";

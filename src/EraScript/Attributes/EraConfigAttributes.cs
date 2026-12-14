@@ -99,3 +99,31 @@ public sealed class EraConfigCompositeVerbAttribute(string verbName, params stri
     public string? Description { get; init; }
     public string? Snippet { get; init; }
 }
+
+/// <summary>要求合并后的配置包含此字段。默认值和继承值均可满足约束。</summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class EraRequiredAttribute : Attribute;
+
+/// <summary>数值字段的闭区间。</summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class EraRangeAttribute(long minimum, long maximum) : Attribute
+{
+    public long Minimum { get; } = minimum;
+    public long Maximum { get; } = maximum;
+}
+
+/// <summary>列表、映射的元素个数或字符串长度的闭区间。</summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class EraLengthAttribute(int minimum, int maximum) : Attribute
+{
+    public int Minimum { get; } = minimum;
+    public int Maximum { get; } = maximum;
+}
+
+/// <summary>列表元素或映射值的数值闭区间。</summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class EraElementRangeAttribute(long minimum, long maximum) : Attribute
+{
+    public long Minimum { get; } = minimum;
+    public long Maximum { get; } = maximum;
+}

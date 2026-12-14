@@ -1,3 +1,4 @@
+using static EraScript.Generators.GeneratorSymbols;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -39,7 +40,7 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
         Dictionary,
     }
 
-    private sealed class PropModel
+    private sealed record PropModel
     {
         public string CsName = "";
         public string ScriptName = "";
@@ -49,10 +50,11 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
         public bool IsValueType;
         public bool IsNullableRef;
         public bool HasSetter;
+        public bool Initialize;
         public int CtorParamIndex = -1;
     }
 
-    private sealed class TargetModel
+    private sealed record TargetModel
     {
         public string Namespace = "";
         public string TypeName = "";
@@ -60,9 +62,9 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
         public string SafeHintName = "";
         public string Keyword = "class";
         public bool IsValueType;
-        public bool HasParameterlessCtor;
-        public int PrimaryCtorParamCount;
-        public List<PropModel> Properties = new();
+        public EquatableList<string> ConstructorDefaults = new();
+        public EquatableList<string> NestedFormatters = new();
+        public EquatableList<PropModel> Properties = new();
     }
 
     private static TargetModel? ExtractTarget(GeneratorAttributeSyntaxContext ctx)
@@ -91,51 +93,21 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
             IsValueType = typeSymbol.IsValueType,
         };
 
-        // 检查无参构造或位置记录主构造
-        IMethodSymbol? parameterless = null;
-        IMethodSymbol? bestCtor = null;
-        foreach (var ctor in typeSymbol.InstanceConstructors)
-        {
-            if (ctor.DeclaredAccessibility != Accessibility.Public) continue;
-            if (ctor.Parameters.Length == 0)
-            {
-                parameterless = ctor;
-                break;
-            }
-
-            if (!ctor.IsImplicitlyDeclared && (bestCtor is null || ctor.Parameters.Length > bestCtor.Parameters.Length))
-            {
-                bestCtor = ctor;
-            }
-        }
-
-        if (typeSymbol.IsValueType && parameterless is null && bestCtor is null)
-        {
-            model.HasParameterlessCtor = true;
-        }
-        else if (parameterless is not null)
-        {
-            model.HasParameterlessCtor = true;
-        }
-        else if (bestCtor is not null)
-        {
-            model.PrimaryCtorParamCount = bestCtor.Parameters.Length;
-        }
-
+        var ctor = SerializationConstructor(typeSymbol);
+        if (ctor is null) return null;
         var ctorParamMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        if (!model.HasParameterlessCtor && bestCtor is not null)
+        foreach (var parameter in ctor.Parameters)
         {
-            for (int i = 0; i < bestCtor.Parameters.Length; i++)
-            {
-                ctorParamMap[bestCtor.Parameters[i].Name] = i;
-            }
+            ctorParamMap[parameter.Name] = parameter.Ordinal;
+            model.ConstructorDefaults.Add(MethodAnalyzer.FormatDefaultValue(parameter));
         }
 
         foreach (var member in typeSymbol.GetMembers())
         {
             if (member is not IPropertySymbol prop) continue;
             if (prop.IsStatic || prop.IsIndexer || prop.DeclaredAccessibility != Accessibility.Public) continue;
-            if (prop.GetMethod is null || HasAttribute(prop, EraIgnoreAttr)) continue;
+            if (prop.GetMethod?.DeclaredAccessibility != Accessibility.Public || HasAttribute(prop, EraIgnoreAttr)) continue;
+            if (prop.Type is IArrayTypeSymbol { Rank: > 1 } || prop.Type.IsRefLikeType) continue;
 
             // 忽略 record 自动生成的 EqualityContract
             if (prop.Name == "EqualityContract" && typeSymbol.IsRecord) continue;
@@ -144,8 +116,10 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
             int ctorIdx = ctorParamMap.TryGetValue(prop.Name, out int idx) ? idx : -1;
             if (!hasSetter && ctorIdx < 0) continue;
 
-            string scriptName = GetAttributeStringArg(prop, EraNameAttr) ?? ToSnakeCase(prop.Name);
+            string scriptName = FirstString(GetAttribute(prop, EraNameAttr)) ?? ToSnakeCase(prop.Name);
             var (shape, elemType) = ClassifyType(prop.Type);
+            if (shape is PropShapeKind.Array or PropShapeKind.List or PropShapeKind.Dictionary or PropShapeKind.NullableValue)
+                CollectNestedFormatters(ElementType(prop.Type), model.NestedFormatters);
 
             model.Properties.Add(new PropModel
             {
@@ -157,6 +131,7 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
                 IsValueType = prop.Type.IsValueType,
                 IsNullableRef = !prop.Type.IsValueType && prop.Type.NullableAnnotation == NullableAnnotation.Annotated,
                 HasSetter = hasSetter,
+                Initialize = prop.IsRequired || (prop.SetMethod?.IsInitOnly == true && ctorIdx < 0),
                 CtorParamIndex = ctorIdx,
             });
         }
@@ -206,6 +181,19 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
         return (PropShapeKind.Direct, type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
     }
 
+    private static ITypeSymbol ElementType(ITypeSymbol type) => type is IArrayTypeSymbol array
+        ? array.ElementType : ((INamedTypeSymbol)type).TypeArguments.Last();
+
+    private static void CollectNestedFormatters(ITypeSymbol type, EquatableList<string> formats)
+    {
+        var (shape, element) = ClassifyType(type);
+        if (shape == PropShapeKind.Direct) return;
+        string name = shape == PropShapeKind.NullableValue ? "Nullable" : shape.ToString();
+        string expression = $"Era{name}Formatter<{element}>.Instance";
+        if (!formats.Contains(expression)) formats.Add(expression);
+        if (shape != PropShapeKind.Enum) CollectNestedFormatters(ElementType(type), formats);
+    }
+
     private static void EmitFormatter(SourceProductionContext spc, TargetModel m)
     {
         var sb = new StringBuilder(2048);
@@ -233,6 +221,8 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
         sb.AppendLine("    internal static void AutoRegister()");
         sb.AppendLine("    {");
         sb.AppendLine("        EraFormatterRegistry.Global.Register(Instance);");
+        foreach (string formatter in m.NestedFormatters)
+            sb.AppendLine($"        EraFormatterRegistry.Global.TryRegister({formatter});");
         sb.AppendLine("    }");
         sb.AppendLine();
 
@@ -247,8 +237,8 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
         sb.AppendLine("        var tbl = backend.CreateTable();");
         foreach (var p in m.Properties)
         {
-            string expr = EmitSerializeExpr(p, $"value.{p.CsName}");
-            sb.AppendLine($"        backend.SetTableField(tbl, \"{Escape(p.ScriptName)}\", {expr});");
+            string expr = EmitSerializeExpr(p, $"value.@{p.CsName}");
+            sb.AppendLine($"        backend.SetTableField(tbl, {SymbolDisplay.FormatLiteral(p.ScriptName, true)}, {expr});");
         }
 
         sb.AppendLine("        return tbl;");
@@ -263,49 +253,31 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
         for (int i = 0; i < m.Properties.Count; i++)
         {
             var p = m.Properties[i];
-            sb.AppendLine($"        var raw_{i} = backend.GetTableField(value, \"{Escape(p.ScriptName)}\");");
+            sb.AppendLine($"        var raw_{i} = backend.GetTableField(value, {SymbolDisplay.FormatLiteral(p.ScriptName, true)});");
         }
 
-        if (!m.HasParameterlessCtor && m.PrimaryCtorParamCount > 0)
+        var args = m.ConstructorDefaults.ToArray();
+        var initializers = new List<string>();
+        var setters = new List<string>();
+        for (int i = 0; i < m.Properties.Count; i++)
         {
-            var ctorArgs = new string[m.PrimaryCtorParamCount];
-            for (int k = 0; k < ctorArgs.Length; k++) ctorArgs[k] = "default!";
-            var remainingSetters = new List<(PropModel Prop, int Index)>();
-
-            for (int i = 0; i < m.Properties.Count; i++)
+            var p = m.Properties[i];
+            string expression = EmitDeserializeExpr(p, $"raw_{i}");
+            if (p.CtorParamIndex >= 0)
             {
-                var p = m.Properties[i];
-                if (p.CtorParamIndex >= 0 && p.CtorParamIndex < ctorArgs.Length)
-                {
-                    ctorArgs[p.CtorParamIndex] = EmitDeserializeExpr(p, $"raw_{i}");
-                }
-                else if (p.HasSetter)
-                {
-                    remainingSetters.Add((p, i));
-                }
+                string fallback = args[p.CtorParamIndex];
+                args[p.CtorParamIndex] = $"raw_{i} is null ? {fallback} : {expression}";
             }
-
-            sb.Append($"        var result = new {m.FullTypeName}(").Append(string.Join(", ", ctorArgs)).AppendLine(");");
-            foreach (var (p, idx) in remainingSetters)
-            {
-                sb.AppendLine($"        if (raw_{idx} is not null) result.{p.CsName} = {EmitDeserializeExpr(p, $"raw_{idx}")};");
-            }
-
-            sb.AppendLine("        return result;");
+            if (p.Initialize)
+                initializers.Add($"@{p.CsName} = {expression}");
+            else if (p.HasSetter && p.CtorParamIndex < 0)
+                setters.Add($"        if (raw_{i} is not null) result.@{p.CsName} = {expression};");
         }
-        else
-        {
-            sb.AppendLine($"        var result = new {m.FullTypeName}();");
-            for (int i = 0; i < m.Properties.Count; i++)
-            {
-                var p = m.Properties[i];
-                if (!p.HasSetter) continue;
-                sb.AppendLine($"        if (raw_{i} is not null) result.{p.CsName} = {EmitDeserializeExpr(p, $"raw_{i}")};");
-            }
-
-            sb.AppendLine("        return result;");
-        }
-
+        sb.Append($"        var result = new {m.FullTypeName}({string.Join(", ", args)})");
+        if (initializers.Count > 0) sb.Append($" {{ {string.Join(", ", initializers)} }}");
+        sb.AppendLine(";");
+        foreach (var setter in setters) sb.AppendLine(setter);
+        sb.AppendLine("        return result;");
         sb.AppendLine("    }");
         sb.AppendLine("}");
 
@@ -333,54 +305,4 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
         PropShapeKind.Dictionary => $"EraDictionaryFormatter<{p.ElemType}>.Instance.Deserialize({rawVar}, backend, resolver)",
         _ => $"EraSerializer.Deserialize<{p.CsType}>({rawVar}, backend, resolver)",
     };
-
-    private static bool HasAttribute(ISymbol sym, string fullName)
-    {
-        foreach (var a in sym.GetAttributes())
-        {
-            if (a.AttributeClass?.ToDisplayString() == fullName) return true;
-        }
-
-        return false;
-    }
-
-    private static string? GetAttributeStringArg(ISymbol sym, string fullName)
-    {
-        foreach (var a in sym.GetAttributes())
-        {
-            if (a.AttributeClass?.ToDisplayString() == fullName && a.ConstructorArguments.Length > 0)
-            {
-                return a.ConstructorArguments[0].Value as string;
-            }
-        }
-
-        return null;
-    }
-
-    private static string ToSnakeCase(string name)
-    {
-        if (string.IsNullOrEmpty(name)) return name;
-        var sb = new StringBuilder(name.Length + 4);
-        for (int i = 0; i < name.Length; i++)
-        {
-            char c = name[i];
-            if (char.IsUpper(c))
-            {
-                if (i > 0 && (char.IsLower(name[i - 1]) || (i + 1 < name.Length && char.IsLower(name[i + 1]))))
-                {
-                    sb.Append('_');
-                }
-
-                sb.Append(char.ToLowerInvariant(c));
-            }
-            else
-            {
-                sb.Append(c);
-            }
-        }
-
-        return sb.ToString();
-    }
-
-    private static string Escape(string s) => s.Replace("\\", "\\\\").Replace("\"", "\\\"");
 }

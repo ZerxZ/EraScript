@@ -1,9 +1,11 @@
+using static EraScript.Generators.MethodAnalyzer;
+using static EraScript.Generators.BindingEmitter;
+using static EraScript.Generators.GeneratorSymbols;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
-using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -35,13 +37,6 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
     private const string EraGlobalAttr = "EraScript.Attributes.EraGlobalAttribute";
     private const string EraNameAttr = "EraScript.Attributes.EraNameAttribute";
     private const string EraIgnoreAttr = "EraScript.Attributes.EraIgnoreAttribute";
-
-    private static readonly HashSet<string> SkippedMethodNames = new(StringComparer.Ordinal)
-    {
-        "ToString", "Equals", "GetHashCode", "GetType", "Dispose", "DisposeAsync",
-        "Deconstruct", "PrintMembers", "<Clone>$",
-        "InstallToLua", "InstallToBackend", "RegisterToCatalog",
-    };
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -161,42 +156,6 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         public override int GetHashCode() => (Namespace.GetHashCode() * 397) ^ ClassName.GetHashCode();
     }
 
-    private sealed class CmdParamModel : IEquatable<CmdParamModel>
-    {
-        public string Name = "";
-        public string ScriptName = "";
-        public string CsType = "";
-        public string UnderlyingType = "";
-        public bool IsNullable;
-        public bool IsCancellationToken;
-        public bool IsParams;
-        public string ParamsElementType = "";
-        public bool HasDefault;
-        public string DefaultLiteral = "default!";
-        public string EraTypeExpr = "global::EraScript.Semantics.EraType.Any";
-        public bool IsBackendAgnostic = true;
-
-        public bool Equals(CmdParamModel? other)
-        {
-            if (other is null) return false;
-            return Name == other.Name &&
-                   ScriptName == other.ScriptName &&
-                   CsType == other.CsType &&
-                   UnderlyingType == other.UnderlyingType &&
-                   IsNullable == other.IsNullable &&
-                   IsCancellationToken == other.IsCancellationToken &&
-                   IsParams == other.IsParams &&
-                   ParamsElementType == other.ParamsElementType &&
-                   HasDefault == other.HasDefault &&
-                   DefaultLiteral == other.DefaultLiteral &&
-                   EraTypeExpr == other.EraTypeExpr &&
-                   IsBackendAgnostic == other.IsBackendAgnostic;
-        }
-
-        public override bool Equals(object? obj) => Equals(obj as CmdParamModel);
-        public override int GetHashCode() => Name.GetHashCode();
-    }
-
     private sealed class CommandModel : IEquatable<CommandModel>
     {
         public string CsName = "";
@@ -207,15 +166,10 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         public bool RegisterGlobal = true;
         public bool IsLocalized;
         public int StageEffectInt;
-        public bool IsStatic;
-        public bool IsAsync;
-        public bool ReturnsVoid;
-        public string EraReturnTypeExpr = "global::EraScript.Semantics.EraType.Void";
-        public bool IsBackendAgnostic = true;
+        public MethodModel Binding = new();
         public string Detail = "";
         public string Documentation = "";
         public string SnippetWithoutAt = "";
-        public CmdParamModel[] Parameters = Array.Empty<CmdParamModel>();
 
         public bool Equals(CommandModel? other)
         {
@@ -227,16 +181,11 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                    RegisterGlobal == other.RegisterGlobal &&
                    IsLocalized == other.IsLocalized &&
                    StageEffectInt == other.StageEffectInt &&
-                   IsStatic == other.IsStatic &&
-                   IsAsync == other.IsAsync &&
-                   ReturnsVoid == other.ReturnsVoid &&
-                   EraReturnTypeExpr == other.EraReturnTypeExpr &&
-                   IsBackendAgnostic == other.IsBackendAgnostic &&
+                   Binding == other.Binding &&
                    Detail == other.Detail &&
                    Documentation == other.Documentation &&
                    SnippetWithoutAt == other.SnippetWithoutAt &&
-                   Aliases.SequenceEqual(other.Aliases) &&
-                   Parameters.SequenceEqual(other.Parameters);
+                   Aliases.SequenceEqual(other.Aliases);
         }
 
         public override bool Equals(object? obj) => Equals(obj as CommandModel);
@@ -375,7 +324,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol typeSym) return null;
         if (ctx.TargetNode is not TypeDeclarationSyntax typeDecl) return null;
-        if (typeSym.IsValueType) return null;
+        if (typeSym.IsValueType || typeSym.IsGenericType || typeSym.ContainingType is not null) return null;
         if (!typeDecl.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword))) return null;
 
         var attr = ctx.Attributes.FirstOrDefault();
@@ -442,7 +391,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
 
         string canonicalName = explicitCanonical ?? DeriveHookCanonicalName(typeSym.Name);
         string directiveName = explicitDirective ?? ToUpperSnakeCase(canonicalName);
-        string xmlSummary = ExtractXmlSummary(typeSym);
+        string xmlSummary = ExtractXmlSummary(typeSym) ?? "";
 
         var parameters = new List<HookParamModel>();
         foreach (var member in typeSym.GetMembers())
@@ -505,7 +454,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
 
             string canonicalKey = pCanonical ?? ToSnakeCase(prop.Name);
             string directiveKey = pDirective ?? canonicalKey.ToUpperInvariant();
-            string propSummary = ExtractXmlSummary(prop);
+            string propSummary = ExtractXmlSummary(prop) ?? "";
             ClassifyHookPropertyType(prop.Type, out var propKind, out string eraTypeExpr);
 
             string finalDetail = !string.IsNullOrWhiteSpace(pDetail)
@@ -586,7 +535,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol typeSym) return null;
         if (ctx.TargetNode is not TypeDeclarationSyntax typeDecl) return null;
-        if (typeSym.IsValueType) return null;
+        if (typeSym.IsValueType || typeSym.IsGenericType || typeSym.ContainingType is not null) return null;
         if (!typeDecl.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword))) return null;
 
         var libAttr = ctx.Attributes.FirstOrDefault();
@@ -713,11 +662,8 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         var commands = new List<CommandModel>();
         foreach (var member in typeSym.GetMembers())
         {
-            if (member is not IMethodSymbol method) continue;
-            if (method.MethodKind != MethodKind.Ordinary) continue;
-            if (method.DeclaredAccessibility != Accessibility.Public) continue;
-            if (method.IsGenericMethod || SkippedMethodNames.Contains(method.Name)) continue;
-            if (HasAttribute(method, EraIgnoreAttr)) continue;
+            if (member is not IMethodSymbol method || !IsExportCandidate(method) ||
+                method.Parameters.Any(p => p.RefKind != RefKind.None)) continue;
 
             var cmdAttr = GetAttribute(method, EraKojoCommandAttr);
             var nameAttr = GetAttribute(method, EraNameAttr);
@@ -789,29 +735,13 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                 explicitFunc = en;
             }
 
-            string rawMethodName = method.Name;
-            if (rawMethodName.EndsWith("Async", StringComparison.Ordinal) && rawMethodName.Length > 5)
-            {
-                rawMethodName = rawMethodName.Substring(0, rawMethodName.Length - 5);
-            }
-
-            string funcName = explicitFunc ?? ToSnakeCase(rawMethodName);
+            string funcName = explicitFunc ?? ToEraMethodName(method.Name);
             string? directiveName = exposeDirective
                 ? (explicitDirective ?? funcName.ToUpperInvariant())
                 : null;
 
-            UnwrapReturnType(method.ReturnType, out bool isAsync, out bool returnsVoid, out string eraRetExpr, out bool retAgnostic);
-
-            var paramModels = new List<CmdParamModel>();
-            bool allParamsAgnostic = retAgnostic;
-            foreach (var p in method.Parameters)
-            {
-                var pm = BuildCmdParamModel(p);
-                if (!pm.IsBackendAgnostic) allParamsAgnostic = false;
-                paramModels.Add(pm);
-            }
-
-            string xmlSummary = ExtractXmlSummary(method);
+            var binding = AnalyzeMethod(method, funcName);
+            string xmlSummary = ExtractXmlSummary(method) ?? "";
             string resolvedDetail = !string.IsNullOrWhiteSpace(detail)
                 ? detail!
                 : (!string.IsNullOrWhiteSpace(xmlSummary) ? xmlSummary : $"演出命令 {funcName}");
@@ -820,7 +750,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                 : resolvedDetail;
             string resolvedSnippet = !string.IsNullOrWhiteSpace(snippetWithoutAt)
                 ? snippetWithoutAt!
-                : (directiveName is not null ? BuildDefaultCommandSnippet(directiveName, paramModels) : "");
+                : (directiveName is not null ? BuildDefaultCommandSnippet(directiveName, binding.Parameters) : "");
 
             commands.Add(new CommandModel
             {
@@ -832,15 +762,10 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                 RegisterGlobal = registerGlobal,
                 IsLocalized = isLocalized,
                 StageEffectInt = stageEffect,
-                IsStatic = method.IsStatic,
-                IsAsync = isAsync,
-                ReturnsVoid = returnsVoid,
-                EraReturnTypeExpr = eraRetExpr,
-                IsBackendAgnostic = allParamsAgnostic,
+                Binding = binding,
                 Detail = resolvedDetail,
                 Documentation = resolvedDoc,
                 SnippetWithoutAt = resolvedSnippet,
-                Parameters = paramModels.ToArray(),
             });
         }
 
@@ -1059,11 +984,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         sb.AppendLine("        {");
         foreach (var cmd in model.Commands)
         {
-            var scriptParams = cmd.Parameters.Where(p => !p.IsCancellationToken).ToArray();
-            string sigParams = scriptParams.Length == 0
-                ? "global::System.Array.Empty<(string, global::EraScript.Semantics.EraType, bool)>()"
-                : $"new (string, global::EraScript.Semantics.EraType, bool)[] {{ {string.Join(", ", scriptParams.Select(p => $"({Lit(p.ScriptName)}, {p.EraTypeExpr}, {BoolLit(p.HasDefault || p.IsParams)})"))} }}";
-            string sigExpr = $"new global::EraScript.Semantics.FunctionType({sigParams}, {cmd.EraReturnTypeExpr})";
+            string sigExpr = BuildFunctionTypeExpr(cmd.Binding);
             string dirExpr = cmd.DirectiveName is null ? "null" : Lit(cmd.DirectiveName);
             string aliases = cmd.Aliases.Length == 0
                 ? "global::System.Array.Empty<string>()"
@@ -1124,322 +1045,26 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
 
     private static void EmitInstallToLua(StringBuilder sb, LibraryTargetModel model)
     {
-        bool allStatic = model.IsStaticClass || model.Commands.All(m => m.IsStatic);
-        string staticKw = allStatic ? "static " : "";
-
+        var methods = model.Commands.Select(c => c.Binding).ToArray();
+        string staticKw = methods.All(m => m.IsStatic) ? "static " : "";
         sb.AppendLine($"    public {staticKw}void InstallToLua(global::Lua.LuaState state)");
         sb.AppendLine("    {");
-        foreach (var m in model.Commands)
-        {
-            string asyncKw = m.IsAsync ? "async " : "";
-            string ctParam = m.IsAsync || m.Parameters.Any(p => p.IsCancellationToken) ? "ct" : "_";
-            sb.AppendLine($"        state.Environment[{Lit(m.FunctionName)}] = new global::Lua.LuaFunction({asyncKw}(ctx, {ctParam}) =>");
-            sb.AppendLine("        {");
-
-            var callArgs = new List<string>();
-            int luaArgIdx = 0;
-            foreach (var p in m.Parameters)
-            {
-                if (p.IsCancellationToken)
-                {
-                    callArgs.Add("ct");
-                    continue;
-                }
-
-                string argVar = $"_a{luaArgIdx}";
-                if (p.IsParams)
-                {
-                    sb.AppendLine($"            int _varCount{luaArgIdx} = ctx.ArgumentCount > {luaArgIdx} ? ctx.ArgumentCount - {luaArgIdx} : 0;");
-                    sb.AppendLine($"            var {argVar} = new {p.ParamsElementType}[_varCount{luaArgIdx}];");
-                    sb.AppendLine($"            for (int _vi = 0; _vi < _varCount{luaArgIdx}; _vi++)");
-                    sb.AppendLine("            {");
-                    sb.AppendLine($"                {argVar}[_vi] = {BuildLuaArgReadExpr(p.ParamsElementType, $"{luaArgIdx} + _vi")};");
-                    sb.AppendLine("            }");
-                    callArgs.Add(argVar);
-                    luaArgIdx++;
-                    continue;
-                }
-
-                string readExpr = BuildLuaArgReadExpr(p.UnderlyingType, luaArgIdx.ToString(CultureInfo.InvariantCulture));
-                if (p.HasDefault)
-                {
-                    sb.AppendLine($"            {p.CsType} {argVar} = ctx.HasArgument({luaArgIdx}) && ctx.GetArgument({luaArgIdx}).Type != global::Lua.LuaValueType.Nil ? {readExpr} : {p.DefaultLiteral};");
-                }
-                else
-                {
-                    sb.AppendLine($"            {p.CsType} {argVar} = {readExpr};");
-                }
-
-                callArgs.Add(argVar);
-                luaArgIdx++;
-            }
-
-            string receiver = m.IsStatic ? "" : "this.";
-            string invoke = $"{receiver}{m.CsName}({string.Join(", ", callArgs)})";
-            if (m.IsAsync)
-            {
-                if (m.ReturnsVoid)
-                {
-                    sb.AppendLine($"            await {invoke};");
-                    sb.AppendLine("            return ctx.Return();");
-                }
-                else
-                {
-                    sb.AppendLine($"            var _res = await {invoke};");
-                    sb.AppendLine("            return ctx.Return(_res);");
-                }
-            }
-            else
-            {
-                if (m.ReturnsVoid)
-                {
-                    sb.AppendLine($"            {invoke};");
-                    sb.AppendLine("            return new global::System.Threading.Tasks.ValueTask<int>(ctx.Return());");
-                }
-                else
-                {
-                    sb.AppendLine($"            var _res = {invoke};");
-                    sb.AppendLine("            return new global::System.Threading.Tasks.ValueTask<int>(ctx.Return(_res));");
-                }
-            }
-
-            sb.AppendLine("        });");
-        }
+        foreach (var m in methods) EmitLuaFunctionAssignment(sb, "state.Environment", m, !m.IsStatic);
         sb.AppendLine("    }");
     }
 
     private static void EmitInstallToBackend(StringBuilder sb, LibraryTargetModel model)
     {
-        var agnostic = model.Commands.Where(m => m.IsBackendAgnostic).ToList();
-        bool allStatic = model.IsStaticClass || agnostic.All(m => m.IsStatic);
-        string staticKw = allStatic ? "static " : "";
-
+        var methods = model.Commands.Select(c => c.Binding).Where(m => m.IsBackendAgnostic).ToArray();
+        string staticKw = methods.All(m => m.IsStatic) ? "static " : "";
         sb.AppendLine($"    public {staticKw}void InstallToBackend(global::EraScript.Runtime.Abstractions.IEraLuaBackend backend)");
         sb.AppendLine("    {");
-        foreach (var m in agnostic)
-        {
-            string asyncKw = m.IsAsync ? "async " : "";
-            string ctParam = m.IsAsync || m.Parameters.Any(p => p.IsCancellationToken) ? "ct" : "_";
-            sb.AppendLine($"        backend.RegisterFunction({Lit(m.FunctionName)}, {asyncKw}(global::System.Object?[] args, global::System.Threading.CancellationToken {ctParam}) =>");
-            sb.AppendLine("        {");
-
-            var callArgs = new List<string>();
-            int argIdx = 0;
-            foreach (var p in m.Parameters)
-            {
-                if (p.IsCancellationToken)
-                {
-                    callArgs.Add("ct");
-                    continue;
-                }
-
-                string argVar = $"_a{argIdx}";
-                if (p.IsParams)
-                {
-                    sb.AppendLine($"            int _varCount{argIdx} = args.Length > {argIdx} ? args.Length - {argIdx} : 0;");
-                    sb.AppendLine($"            var {argVar} = new {p.ParamsElementType}[_varCount{argIdx}];");
-                    sb.AppendLine($"            for (int _vi = 0; _vi < _varCount{argIdx}; _vi++)");
-                    sb.AppendLine("            {");
-                    sb.AppendLine($"                {argVar}[_vi] = {BuildBackendValueReadExpr(p.ParamsElementType, $"args[{argIdx} + _vi]")};");
-                    sb.AppendLine("            }");
-                    callArgs.Add(argVar);
-                    argIdx++;
-                    continue;
-                }
-
-                string readExpr = BuildBackendValueReadExpr(p.UnderlyingType, $"args[{argIdx}]");
-                if (p.HasDefault)
-                {
-                    sb.AppendLine($"            {p.CsType} {argVar} = args.Length > {argIdx} && args[{argIdx}] is not null ? {readExpr} : {p.DefaultLiteral};");
-                }
-                else
-                {
-                    sb.AppendLine($"            {p.CsType} {argVar} = {readExpr};");
-                }
-
-                callArgs.Add(argVar);
-                argIdx++;
-            }
-
-            string receiver = m.IsStatic ? "" : "this.";
-            string invoke = $"{receiver}{m.CsName}({string.Join(", ", callArgs)})";
-            if (m.IsAsync)
-            {
-                if (m.ReturnsVoid)
-                {
-                    sb.AppendLine($"            await {invoke};");
-                    sb.AppendLine("            return null;");
-                }
-                else
-                {
-                    sb.AppendLine($"            return await {invoke};");
-                }
-            }
-            else
-            {
-                if (m.ReturnsVoid)
-                {
-                    sb.AppendLine($"            {invoke};");
-                    sb.AppendLine("            return new global::System.Threading.Tasks.ValueTask<global::System.Object?>((global::System.Object?)null);");
-                }
-                else
-                {
-                    sb.AppendLine($"            return new global::System.Threading.Tasks.ValueTask<global::System.Object?>({invoke});");
-                }
-            }
-
-            sb.AppendLine("        });");
-        }
+        foreach (var m in methods) EmitBackendCallbackRegistration(sb, "", m, true, !m.IsStatic);
         sb.AppendLine("    }");
     }
 
-    // =========================================================================
-    // 5. Helpers
-    // =========================================================================
-
     private static string Lit(string value) => SymbolDisplay.FormatLiteral(value, true);
     private static string BoolLit(bool value) => value ? "true" : "false";
-
-    private static string BuildLuaArgReadExpr(string underlyingType, string indexExpr) =>
-        underlyingType switch
-        {
-            "global::Lua.LuaValue" => $"ctx.GetArgument({indexExpr})",
-            "global::Lua.LuaTable" => $"ctx.GetArgument<global::Lua.LuaTable>({indexExpr})",
-            "global::Lua.LuaFunction" => $"ctx.GetArgument<global::Lua.LuaFunction>({indexExpr})",
-            "int" => $"(int)ctx.GetArgument<double>({indexExpr})",
-            "long" => $"(long)ctx.GetArgument<double>({indexExpr})",
-            "float" => $"(float)ctx.GetArgument<double>({indexExpr})",
-            "double" => $"ctx.GetArgument<double>({indexExpr})",
-            "bool" => $"ctx.GetArgument<bool>({indexExpr})",
-            "string" => $"ctx.GetArgument<string>({indexExpr})",
-            _ => $"ctx.GetArgument<{underlyingType}>({indexExpr})",
-        };
-
-    private static string BuildBackendValueReadExpr(string underlyingType, string rawExpr) =>
-        underlyingType switch
-        {
-            "int" => $"global::System.Convert.ToInt32({rawExpr}, global::System.Globalization.CultureInfo.InvariantCulture)",
-            "long" => $"global::System.Convert.ToInt64({rawExpr}, global::System.Globalization.CultureInfo.InvariantCulture)",
-            "float" => $"global::System.Convert.ToSingle({rawExpr}, global::System.Globalization.CultureInfo.InvariantCulture)",
-            "double" => $"global::System.Convert.ToDouble({rawExpr}, global::System.Globalization.CultureInfo.InvariantCulture)",
-            "bool" => $"global::System.Convert.ToBoolean({rawExpr}, global::System.Globalization.CultureInfo.InvariantCulture)",
-            "string" => $"global::System.Convert.ToString({rawExpr}, global::System.Globalization.CultureInfo.InvariantCulture) ?? \"\"",
-            _ => $"({underlyingType}){rawExpr}!",
-        };
-
-    private static CmdParamModel BuildCmdParamModel(IParameterSymbol p)
-    {
-        bool isCt = p.Type.ToDisplayString() == "System.Threading.CancellationToken";
-        bool isParams = p.IsParams && p.Type is IArrayTypeSymbol;
-        string paramsElem = isParams && p.Type is IArrayTypeSymbol arr
-            ? arr.ElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-            : "";
-
-        ITypeSymbol unwrapped = p.Type;
-        bool isNullable = p.Type.NullableAnnotation == NullableAnnotation.Annotated;
-        if (p.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments.Length: 1 } nt)
-        {
-            unwrapped = nt.TypeArguments[0];
-            isNullable = true;
-        }
-
-        string rawDisplay = unwrapped.ToDisplayString();
-        bool agnostic = !rawDisplay.StartsWith("Lua.", StringComparison.Ordinal);
-
-        return new CmdParamModel
-        {
-            Name = p.Name,
-            ScriptName = ToSnakeCase(p.Name),
-            CsType = p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-            UnderlyingType = MapUnderlyingPrimitiveOrFull(unwrapped),
-            IsNullable = isNullable,
-            IsCancellationToken = isCt,
-            IsParams = isParams,
-            ParamsElementType = paramsElem,
-            HasDefault = p.HasExplicitDefaultValue,
-            DefaultLiteral = FormatDefaultValue(p),
-            EraTypeExpr = MapToEraTypeExpr(p.Type),
-            IsBackendAgnostic = agnostic,
-        };
-    }
-
-    private static string MapUnderlyingPrimitiveOrFull(ITypeSymbol t) =>
-        t.SpecialType switch
-        {
-            SpecialType.System_Int32 => "int",
-            SpecialType.System_Int64 => "long",
-            SpecialType.System_Single => "float",
-            SpecialType.System_Double => "double",
-            SpecialType.System_Boolean => "bool",
-            SpecialType.System_String => "string",
-            _ => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-        };
-
-    private static void UnwrapReturnType(
-        ITypeSymbol ret,
-        out bool isAsync,
-        out bool returnsVoid,
-        out string eraTypeExpr,
-        out bool isBackendAgnostic)
-    {
-        isAsync = false;
-        isBackendAgnostic = true;
-        ITypeSymbol inner = ret;
-
-        if (ret is INamedTypeSymbol named)
-        {
-            string metaName = $"{named.ContainingNamespace.ToDisplayString()}.{named.Name}";
-            if (metaName is "System.Threading.Tasks.Task" or "System.Threading.Tasks.ValueTask")
-            {
-                isAsync = true;
-                if (named.TypeArguments.Length == 1)
-                {
-                    inner = named.TypeArguments[0];
-                }
-                else
-                {
-                    returnsVoid = true;
-                    eraTypeExpr = "global::EraScript.Semantics.EraType.Void";
-                    return;
-                }
-            }
-        }
-
-        returnsVoid = inner.SpecialType == SpecialType.System_Void;
-        eraTypeExpr = returnsVoid ? "global::EraScript.Semantics.EraType.Void" : MapToEraTypeExpr(inner);
-        if (inner.ToDisplayString().StartsWith("Lua.", StringComparison.Ordinal))
-        {
-            isBackendAgnostic = false;
-        }
-    }
-
-    private static string MapToEraTypeExpr(ITypeSymbol type)
-    {
-        ITypeSymbol unwrapped = type;
-        bool nullable = type.NullableAnnotation == NullableAnnotation.Annotated;
-        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments.Length: 1 } nt)
-        {
-            unwrapped = nt.TypeArguments[0];
-            nullable = true;
-        }
-
-        string baseExpr = unwrapped.SpecialType switch
-        {
-            SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Int16 or SpecialType.System_Byte => "global::EraScript.Semantics.EraType.Int",
-            SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal => "global::EraScript.Semantics.EraType.Float",
-            SpecialType.System_Boolean => "global::EraScript.Semantics.EraType.Bool",
-            SpecialType.System_String => "global::EraScript.Semantics.EraType.String",
-            SpecialType.System_Void => "global::EraScript.Semantics.EraType.Void",
-            _ => "global::EraScript.Semantics.EraType.Any",
-        };
-
-        if (nullable && baseExpr != "global::EraScript.Semantics.EraType.Any")
-        {
-            return $"{baseExpr}.MakeNullable()";
-        }
-
-        return baseExpr;
-    }
 
     private static void ClassifyHookPropertyType(ITypeSymbol type, out HookPropKind kind, out string eraTypeExpr)
     {
@@ -1509,21 +1134,6 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         }
     }
 
-    private static string FormatDefaultValue(IParameterSymbol p)
-    {
-        if (!p.HasExplicitDefaultValue || p.ExplicitDefaultValue is null) return "default!";
-        return p.ExplicitDefaultValue switch
-        {
-            bool b => b ? "true" : "false",
-            string s => SymbolDisplay.FormatLiteral(s, true),
-            int i => i.ToString(CultureInfo.InvariantCulture),
-            long l => l.ToString(CultureInfo.InvariantCulture) + "L",
-            double d => d.ToString("R", CultureInfo.InvariantCulture),
-            float f => f.ToString("R", CultureInfo.InvariantCulture) + "f",
-            _ => "default!",
-        };
-    }
-
     private static string BuildDefaultHookParamSnippet(string directiveKey, HookPropKind kind) =>
         kind switch
         {
@@ -1589,78 +1199,23 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         return $"@{canonicalName}";
     }
 
-    private static string BuildDefaultCommandSnippet(string directiveName, List<CmdParamModel> parameters)
+    private static string BuildDefaultCommandSnippet(string directiveName, List<ParamModel> parameters)
     {
         var req = parameters.Where(p => !p.IsCancellationToken && !p.HasDefault && !p.IsParams).ToList();
         if (req.Count == 0)
         {
             var firstOpt = parameters.FirstOrDefault(p => !p.IsCancellationToken);
             if (firstOpt is null) return directiveName;
-            string ph = firstOpt.UnderlyingType == "string" ? $"\"${{1:{firstOpt.ScriptName}}}\"" : $"${{1:{firstOpt.ScriptName}}}";
+            string ph = firstOpt.UnderlyingType == "string" ? $"\"${{1:{firstOpt.Name}}}\"" : $"${{1:{firstOpt.Name}}}";
             return $"{directiveName} {ph}";
         }
 
         var parts = req.Select((p, idx) =>
-            p.UnderlyingType == "string" ? $"\"${{{idx + 1}:{p.ScriptName}}}\"" : $"${{{idx + 1}:{p.ScriptName}}}");
+            p.UnderlyingType == "string" ? $"\"${{{idx + 1}:{p.Name}}}\"" : $"${{{idx + 1}:{p.Name}}}");
         return $"{directiveName} {string.Join(", ", parts)}";
     }
 
-    private static string DeriveHookCanonicalName(string className)
-    {
-        string name = className;
-        if (name.StartsWith("Era", StringComparison.Ordinal) && name.Length > 3 && char.IsUpper(name[3]))
-        {
-            name = name.Substring(3);
-        }
-
-        if (name.EndsWith("Hook", StringComparison.Ordinal) && name.Length > 4)
-        {
-            name = name.Substring(0, name.Length - 4);
-        }
-
-        return name;
-    }
-
-    private static string ToSnakeCase(string name)
-    {
-        if (string.IsNullOrEmpty(name)) return name;
-        var sb = new StringBuilder(name.Length + 4);
-        for (int i = 0; i < name.Length; i++)
-        {
-            char c = name[i];
-            if (char.IsUpper(c))
-            {
-                if (i > 0 && name[i - 1] != '_' &&
-                    (char.IsLower(name[i - 1]) || (i + 1 < name.Length && char.IsLower(name[i + 1]))))
-                {
-                    sb.Append('_');
-                }
-
-                sb.Append(char.ToLowerInvariant(c));
-            }
-            else
-            {
-                sb.Append(c);
-            }
-        }
-
-        return sb.ToString();
-    }
-
     private static string ToUpperSnakeCase(string name) => ToSnakeCase(name).ToUpperInvariant();
-
-    private static bool HasAttribute(ISymbol symbol, string fullName) =>
-        GetAttribute(symbol, fullName) is not null;
-
-    private static AttributeData? GetAttribute(ISymbol symbol, string fullName)
-    {
-        foreach (var a in symbol.GetAttributes())
-        {
-            if (a.AttributeClass?.ToDisplayString() == fullName) return a;
-        }
-
-        return null;
-    }
 
     private static string ExtractTypeModifiers(INamedTypeSymbol sym, TypeDeclarationSyntax decl)
     {
@@ -1679,25 +1234,5 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         else if (sym.IsAbstract && !sym.IsStatic) parts.Add("abstract");
         if (decl.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword))) parts.Add("partial");
         return string.Join(" ", parts);
-    }
-
-    private static string ExtractXmlSummary(ISymbol symbol)
-    {
-        string? xml = symbol.GetDocumentationCommentXml();
-        if (string.IsNullOrWhiteSpace(xml)) return "";
-        try
-        {
-            var doc = XDocument.Parse(xml!);
-            var summary = doc.Descendants("summary").FirstOrDefault();
-            if (summary is null) return "";
-            string text = string.Join(" ", summary.Value
-                .Split(new[] { '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(s => s.Trim()));
-            return text.Trim();
-        }
-        catch
-        {
-            return "";
-        }
     }
 }

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using EraScript.Debugging;
 using EraScript.Formatting;
@@ -151,44 +150,5 @@ public static partial class EraCliRunner
         using var session = new EraDapSession(debugger, stdin, stdoutStream);
         await session.RunLoopAsync(ct);
         return 0;
-    }
-
-    private static async Task<int> RunStudioAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken ct)
-    {
-        string contentDir = Path.GetFullPath(args.FirstOrDefault(a => !a.StartsWith('-')) ?? ".");
-        int port = int.TryParse(GetOptionValue(args, "--port"), out int p) ? p : 5270;
-        string url = $"http://127.0.0.1:{port}";
-
-        if (args.Contains("--dry-run", StringComparer.OrdinalIgnoreCase))
-        {
-            await stdout.WriteLineAsync($"[ers studio] Ready: root={contentDir}, url={url}");
-            return 0;
-        }
-
-        string studioDll = Path.Combine(AppContext.BaseDirectory, "EraScript.Studio.dll");
-        if (!File.Exists(studioDll))
-        {
-            // 开发工作区回退：直接通过 dotnet run 启动相邻 EraScript.Studio 项目
-            string repoCandidate = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "EraScript.Studio", "EraScript.Studio.csproj"));
-            if (!File.Exists(repoCandidate))
-            {
-                await stderr.WriteLineAsync("未找到 EraScript.Studio 宿主程序集或项目文件。");
-                return 1;
-            }
-
-            using var proc = Process.Start(new ProcessStartInfo("dotnet", $"run --project \"{repoCandidate}\" -- \"{contentDir}\" --url={url}")
-            {
-                UseShellExecute = false,
-            });
-            if (proc is not null) await proc.WaitForExitAsync(ct);
-            return proc?.ExitCode ?? 0;
-        }
-
-        using var dllProc = Process.Start(new ProcessStartInfo("dotnet", $"\"{studioDll}\" \"{contentDir}\" --url={url}")
-        {
-            UseShellExecute = false,
-        });
-        if (dllProc is not null) await dllProc.WaitForExitAsync(ct);
-        return dllProc?.ExitCode ?? 0;
     }
 }

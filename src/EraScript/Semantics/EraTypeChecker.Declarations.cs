@@ -559,7 +559,7 @@ public sealed partial class EraTypeChecker
                 CheckClass(cls, scope);
                 break;
             case ConfigDecl cfg:
-                foreach (var entry in cfg.Entries) CheckExpr(entry.Value, scope);
+                CheckConfigEntries(cfg.Kind, cfg.Entries, scope);
                 if (cfg.Kind == "talent") ValidateTalentConfigDecl(cfg);
                 else if (cfg.Kind == "chara") ValidateCharaConfigDecl(cfg);
                 else if (cfg.Kind == "flag") ValidateFlagConfigDecl(cfg);
@@ -567,7 +567,7 @@ public sealed partial class EraTypeChecker
                 foreach (var m in cfg.Methods) CheckFunction(m, scope);
                 break;
             case DefaultsDecl def:
-                foreach (var entry in def.Entries) CheckExpr(entry.Value, scope);
+                CheckConfigEntries(def.TargetKind, def.Entries, scope);
                 ValidateTalentAssignmentEntries(def.Entries);
                 break;
             case TopLevelStmtDecl top:

@@ -1,12 +1,14 @@
 # C# 与 EraScript（`.ers`）双向交互指南
 
-本文档展示 **C# (.NET 10) 宿主** 与 **EraScript (`.ers`) 脚本** 之间所有常见方向的完整交互方式，并附可直接运行的对应单元测试（见 [CSharpInteropTests.cs](../tests/EraScript.Tests/CSharpInteropTests.cs)）。
+本文档展示 **C# (.NET 10) 宿主** 与 **EraScript (`.ers`) 脚本** 之间常用交互方式，并附可直接运行的对应单元测试（见 [CSharpInteropTests.cs](../tests/EraScript.Tests/CSharpInteropTests.cs)）。
 
 ---
 
+下列示例以 [example 工程](../example/EraScript.Example.csproj) 的引用为准。类型声明放在单独的 `.cs` 文件，调用代码在异步方法中使用。按需导入 `EraScript.Attributes`、`EraScript.Runtime` 与 `Lua`。
+
 ## 1. 推荐方式：Roslyn 零反射源生成器（C# → `.ers`）
 
-只需在 C# 类上贴一个 `[EraModule]`、`[EraGlobal]` 或 `[EraHostType]`，编译器自动扫描全部 `public` 成员并将 PascalCase（含 `Async` 后缀）直接转为 `.ers` 的 `snake_case`，无需逐个成员手写特性与名字（个别排除用 `[EraIgnore]`，改名用 `[EraName("...")]`）：
+只需在 C# 类上贴一个 `[EraModule]`、`[EraGlobal]` 或 `[EraHostType]`，编译器自动扫描模块与全局类的兼容 `public` 方法，以及宿主类型的兼容 `public` 属性和方法并将 PascalCase（含 `Async` 后缀）直接转为 `.ers` 的 `snake_case`，无需逐个成员手写特性与名字（个别排除用 `[EraIgnore]`，改名用 `[EraName("...")]`）：
 
 ```csharp
 using EraScript.Attributes;
@@ -68,7 +70,7 @@ rt.Compiler.Catalog.RegisterGlobal("profile", rt.Compiler.Catalog.NamedTypes["Pl
 
 ## 2. Xmake 风格 `.erc` 配置与 `.ers` 脚本回调（`.erc` / `.ers` ↔ C#）
 
-静态角色/数据通过 Xmake 风格 `.erc` 声明（`chara("dmg")` + `set_*`），运行期逻辑与钩子在 `.ers`（或口上 `.erk`）中调用上述 C# 模块、宿主对象、定义 `record` 并导出 `function` 给 C# 主动调用：
+本节使用默认的宽松文件分层。开启 `StrictFileSeparation` 后，需将 `@Talk` 移入 `.erk`，否则会收到 `ERA219`。静态角色/数据通过 Xmake 风格 `.erc` 声明（`chara("dmg")` + `set_*`），运行期逻辑与钩子在 `.ers`（或口上 `.erk`）中调用上述 C# 模块、宿主对象、定义 `record` 并导出 `function` 给 C# 主动调用：
 
 ```erc
 // data/chara/dmg.erc
@@ -148,17 +150,32 @@ using EraScript.Runtime.Abstractions;
 using EraScript.Runtime.NLua;
 
 using var engine = new EraEngine(new NLuaBackend(LuaTarget.Lua54)).UseCoreStd();
-engine.RegisterFunction("host_mul", (args, _) =>
-    new ValueTask<object?>(Convert.ToDouble(args[0]) * Convert.ToDouble(args[1])));
+var api = new GameApiModule();
+GameApiModule.RegisterToCatalog(engine.Compiler.Catalog);
+api.InstallToBackend(engine.Backend);
 
 var (_, ret) = await engine.ExecuteAsync("""
     export function calc(a: int, b: int): int {
-        return host_mul(a, b) + 1
+        return GameApi.add_dp(a * b) + 1
     }
     """, "math_bridge.ers");
 
-// 在 C# 侧调用脚本导出的 calc(6, 7) -> 43
+// 在 C# 侧调用脚本导出的 calc(6, 7) -> 1043
 var exports = engine.Backend.ReadDictionary(ret[0]!);
 var calcRes = await engine.Backend.CallAsync(exports["calc"]!, [6.0, 7.0]);
-double answer = (double)calcRes[0]!; // 43
+int answer = Convert.ToInt32(calcRes[0]); // 1043
 ```
+
+## 5. 为宿主扩展配置和口上
+
+| 需求 | 注册和读取方式 |
+| --- | --- |
+| 读取内置角色数据 | `EraCharaConfig.FromConfigDecl(declaration)` 读取 AST 中的静态字段。`rt.Configs.Find("chara", key)` 查询已执行的配置，`rt.SetCharacter` 提供可变角色实例 |
+| 按领域注册 | 为 `static partial class` 标记 `[EraRegistry("Content")]`。同程序集中的参与类型标记 `[EraRegistryGroup("Content")]`。先调用 `RegisterToCatalog`，再用 `InstallToBackend` 传入实际模块实例。见[完整示例](GENERATORS_AND_LOCALIZATION.md) |
+| 自定义 `recipe("latte")` | 在 `partial class` 上标记 `[EraConfig("recipe", RegistryName = "Recipes")]`，给键加 `[EraConfigKey]`。解析前调用生成的 `RegisterToCatalog`。对多文件项目，在工作台目录中完成同样的注册 |
+| 有序编号和映射 | 声明 `List<int>`、`int[]` 或 `Dictionary<string, int>`，注册生成的描述符后用 `EraCompiler.Compile` 校验范围。列表读取保留重复项和顺序，参见[配置示例](GENERATORS_AND_LOCALIZATION.md) |
+| 解析继承 | `LoadConfigAsync` 执行同文件的 `extends`，跨文件使用 `EraWorkspace`。`FromConfigDecl` 仅读取调用者传入的默认项和当前声明 |
+| 自定义事件 | `[EraKojoHook]` 定义拼写、规范名与上下文类型名。用 `FromAttribute` 读取参数，调用 `Hooks.InvokeAsync` 或 `InvokeHooksAsync` 时传入规范名和上下文对象 |
+| 自定义演出 | 用 `[EraKojoLibrary]` 和 `[EraKojoCommand]` 标注命令。在编译目录注册后，调用实例的 `InstallToLua(rt.State)` 或 `InstallToBackend(engine.Backend)` |
+
+若编辑器能补全 `@BGM` 而运行时报 `bgm` 为空，检查当前 VM 的函数安装步骤。内置舞台声明采用 `SchemaOnly = true`。示例宿主在 [HostBindings.cs](../example/HostBindings.cs) 用 `[EraGlobal]` 实现音效等函数。新增免括号动作、别名和本地化文本时可直接使用[生成器指南](GENERATORS_AND_LOCALIZATION.md)中的命令库写法。

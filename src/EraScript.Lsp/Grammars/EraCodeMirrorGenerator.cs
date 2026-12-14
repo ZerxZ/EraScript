@@ -5,7 +5,7 @@ namespace EraScript.Lsp.Grammars;
 /// <summary>
 /// 编译器单点真源 CodeMirror 6（<c>@codemirror/language</c> <c>StreamParser</c>）语法生成器：
 /// 直接从 <see cref="EraGrammarSpec"/> 自动生成 <c>erascript.ts</c>、<c>eraconfig.ts</c>、<c>erakojo.ts</c> 与 <c>index.ts</c>，
-/// 零构建依赖，可直接通过 <c>StreamLanguage.define(eraScriptStreamParser)</c> 接入 <c>EraScript.Studio</c> 或任意 Web 编辑器。
+/// 零构建依赖，可直接通过 <c>StreamLanguage.define(eraScriptStreamParser)</c> 接入 任意 Web 编辑器。
 /// </summary>
 public static class EraCodeMirrorGenerator
 {

@@ -1,17 +1,13 @@
 ---
 name: xmake-dsl-design
 description: >
-  Design and write Xmake-style declarative DSLs for EraScript build scripts (build.ers),
-  static data configs (.erc), and toolchain rules/options. Applies Xmake's core architectural
-  pillars: description vs script domain separation, implicit scope stacks, orthogonal
-  set_/add_/remove_ verb algebra, composable rules/options, and includes(). Use whenever
-  authoring build.ers, Xmake-style .erc files, or extending EraScript's declarative DSLs.
+  Author EraScript build.ers projects, Xmake-style .erc data and mod.erc manifests.
+  Use for scoped defaults, file selection, build options, source generation and custom config verbs.
 ---
 
-# Xmake-Style Declarative DSL Design for EraScript
+# Xmake-style DSLs in EraScript
 
-Distilled from Xmake's production DSL architecture (`xmake-basics`, `xmake-style`, `xmake-targets`,
-`xmake-rules`, `xmake-options`, `xmake-scripting`) and adapted for EraScript `build.ers` and `.erc`.
+Choose the input before choosing the verbs. A `build.ers` script runs on the build host and can use callbacks. A `.erc` file is parsed into static configuration declarations. A `mod.erc` manifest uses the descriptor for `EraModManifest`, which is registered by the Mod loader and by the language server for that filename.
 
 ## 6 Core Pillars
 
@@ -23,8 +19,7 @@ Distilled from Xmake's production DSL architecture (`xmake-basics`, `xmake-style
      imperative logic, dynamic code generation (`add_build_string`), and diagnostics hooks live
      strictly inside explicit lifecycle callbacks.
 2. **Implicit Scope Stack (Zero Handle Noise)**:
-   - Top-level `set_*` / `add_*` directives establish global/project defaults inherited by all
-     subsequent blocks.
+   - In `build.ers`, root settings become target defaults. In `.erc`, field calls outside an entity form defaults. Use `defaults("chara")` for a kind-specific group.
    - Entering a block (`target("foo")`, `option("bar")`, `chara("aria")`, `talent("bravery")`)
      pushes that scope automatically. The scope closes implicitly at the next sibling block,
      explicitly via `*_end()`, or at EOF.
@@ -43,8 +38,7 @@ Distilled from Xmake's production DSL architecture (`xmake-basics`, `xmake-style
    - Replace magic globals or hardcoded branches with typed `option("...")` declarations
      (`set_default`, `set_values`, `set_description`, `option_end()`).
 6. **Hierarchical Composition (`includes(...)`)**:
-   - Compose shared defaults and sub-directory manifests via `includes("...")` rather than
-     monolithic files.
+   - `includes("generators/snapshot.ers")` executes a build helper in the DSL. `includes("template.erc")` contributes config defaults. Prefer `_defaults.erc` for shared directory defaults.
 
 ## Quick Mapping in EraScript
 
@@ -107,6 +101,12 @@ chara("aria")
     remove_talents("shy")
 ```
 
+The character fragment expects definitions for all referenced talents. Add the defaults file to the workspace along with the character. Single-file parsing cannot discover ancestor templates.
+
+### Extend a schema
+
+Use `[EraConfig]` on the host model, `[EraConfigField]` for symbolic or collection behavior, `[EraConfigCompositeVerb]` for a multi-field update and `[EraConfigMapVerb]` for an individual map entry. Apply `RegisterToCatalog` before parsing. Check both AST hydration and completion against the same descriptor. For `mod.erc`, pass plain IDs to `add_dependencies`. Structured dependency requirements belong in `mod.json`.
+
 ## Anti-Patterns to Avoid
 
 - **Imperative handle threading**: avoid repeating `Workspace.set_*(ws, ...)` in new `build.ers`
@@ -119,5 +119,4 @@ chara("aria")
 
 ## References
 
-- Load [references/xmake-dsl-patterns.md](./references/xmake-dsl-patterns.md) for the complete
-  verb table, built-in `era.*` rules, `.erc` parse-time desugaring table, and multi-target patterns.
+- Load [references/xmake-dsl-patterns.md](./references/xmake-dsl-patterns.md) for scope rules, built-in `era.*` rules, `.erc` parse-time desugaring table, and multi-target patterns.

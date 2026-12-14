@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using EraScript.Ast;
 using EraScript.Diagnostics;
+using EraScript.Config;
 using EraScript.LuaInterop;
 using EraScript.Semantics;
 
@@ -42,14 +43,7 @@ public sealed partial class LuaEmitter
                 break;
 
             case DefaultsDecl def:
-                if (def.ResetInherited) _fileDefaults.Clear();
-                foreach (var e in def.Entries)
-                {
-                    _fileDefaults.Add(def.TargetKind is not null && e.TargetKind is null
-                        ? e with { TargetKind = def.TargetKind }
-                        : e);
-                }
-
+                EraConfigValues.AppendDefaults(_fileDefaults, def);
                 break;
 
             case ConfigDecl cfg:
@@ -81,30 +75,7 @@ public sealed partial class LuaEmitter
 
     private void EmitConfigDecl(ConfigDecl cfg)
     {
-        var merged = new Dictionary<string, EraExpr>(StringComparer.Ordinal);
-        foreach (var d in _fileDefaults)
-        {
-            if (d.TargetKind is null || string.Equals(d.TargetKind, cfg.Kind, StringComparison.OrdinalIgnoreCase))
-            {
-                ApplyConfigEntry(merged, d);
-            }
-        }
-
-        // 若实体声明了 extends("base_key") / inherit("base_key")，先合入已展开的多级基类字段
-        if (_baseConfigEntries is not null && !string.IsNullOrWhiteSpace(cfg.Key) &&
-            _baseConfigEntries.TryGetValue((cfg.Kind.ToLowerInvariant(), cfg.Key), out var inheritedEntries))
-        {
-            foreach (var be in inheritedEntries)
-            {
-                if (be.Key != "extends") ApplyConfigEntry(merged, be);
-            }
-        }
-
-        foreach (var e in cfg.Entries)
-        {
-            if (e.Key != "extends") ApplyConfigEntry(merged, e);
-        }
-
+        var merged = EraConfigValues.Merge(cfg, _fileDefaults, _baseConfigEntries);
         string keyExpr = cfg.Key is not null ? Quote(cfg.Key) : "nil";
         WriteLine($"__era_register_config({Quote(cfg.Kind)}, {keyExpr}, {{", cfg.Span);
         _indent++;
@@ -125,137 +96,6 @@ public sealed partial class LuaEmitter
 
         _indent--;
         WriteLine("})");
-    }
-
-    private static void ApplyConfigEntry(Dictionary<string, EraExpr> merged, ConfigEntry e)
-    {
-        if (e.Key.StartsWith("add_", StringComparison.Ordinal) && e.Key.Length > 4)
-        {
-            string baseKey = e.Key[4..];
-            if (merged.TryGetValue(baseKey, out var existing))
-            {
-                if (existing is ObjectLiteralExpr || e.Value is ObjectLiteralExpr)
-                {
-                    var entries = new List<ObjectEntry>();
-                    AppendAsObjectEntries(entries, existing, e.Span);
-                    AppendAsObjectEntries(entries, e.Value, e.Span);
-                    merged[baseKey] = new ObjectLiteralExpr(DeduplicateObjectEntries(entries), e.Span);
-                }
-                else
-                {
-                    merged[baseKey] = new ArrayLiteralExpr([new ArrayElement(true, existing), new ArrayElement(true, e.Value)], e.Span);
-                }
-            }
-            else
-            {
-                merged[baseKey] = e.Value;
-            }
-
-            return;
-        }
-
-        if (e.Key.StartsWith("remove_", StringComparison.Ordinal) && e.Key.Length > 7 && e.Value is ArrayLiteralExpr removeArr)
-        {
-            string baseKey = e.Key[7..];
-            if (merged.TryGetValue(baseKey, out var existingVal))
-            {
-                var toRemove = new HashSet<string>(
-                    removeArr.Elements.Select(el => el.Expression is StringLiteralExpr sv ? sv.Value : null).Where(v => v is not null)!,
-                    StringComparer.Ordinal);
-
-                if (existingVal is ArrayLiteralExpr existingArr)
-                {
-                    var flattened = new List<ArrayElement>();
-                    FlattenArrayElements(flattened, existingArr);
-                    var kept = flattened
-                        .Where(el => !(el.Expression is StringLiteralExpr sv && toRemove.Contains(sv.Value)))
-                        .ToArray();
-                    merged[baseKey] = new ArrayLiteralExpr(kept, existingArr.Span);
-                    return;
-                }
-
-                if (existingVal is ObjectLiteralExpr existingObj)
-                {
-                    var kept = existingObj.Entries
-                        .Where(oe => !(!oe.IsSpread && oe.Key is not null && toRemove.Contains(oe.Key)))
-                        .ToArray();
-                    merged[baseKey] = new ObjectLiteralExpr(kept, existingObj.Span);
-                    return;
-                }
-            }
-
-            return;
-        }
-
-        merged[e.Key] = e.Value;
-    }
-
-    private static void FlattenArrayElements(List<ArrayElement> target, ArrayLiteralExpr arr)
-    {
-        foreach (var el in arr.Elements)
-        {
-            if (el.IsSpread && el.Expression is ArrayLiteralExpr inner)
-            {
-                FlattenArrayElements(target, inner);
-            }
-            else
-            {
-                target.Add(el);
-            }
-        }
-    }
-
-    private static void AppendAsObjectEntries(List<ObjectEntry> target, EraExpr expr, SourceSpan span)
-    {
-        if (expr is ObjectLiteralExpr obj)
-        {
-            target.AddRange(obj.Entries);
-        }
-        else if (expr is ArrayLiteralExpr arr)
-        {
-            foreach (var el in arr.Elements)
-            {
-                if (el.IsSpread)
-                {
-                    AppendAsObjectEntries(target, el.Expression, span);
-                }
-                else if (el.Expression is StringLiteralExpr sv)
-                {
-                    target.Add(new ObjectEntry(false, sv.Value, new BoolLiteralExpr(true, sv.Span), sv.Span));
-                }
-            }
-        }
-        else
-        {
-            target.Add(new ObjectEntry(true, null, expr, span));
-        }
-    }
-
-    private static IReadOnlyList<ObjectEntry> DeduplicateObjectEntries(List<ObjectEntry> entries)
-    {
-        var result = new List<ObjectEntry>(entries.Count);
-        var keyIndex = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var entry in entries)
-        {
-            if (!entry.IsSpread && entry.Key is not null)
-            {
-                if (keyIndex.TryGetValue(entry.Key, out int idx))
-                {
-                    result[idx] = entry;
-                }
-                else
-                {
-                    keyIndex[entry.Key] = result.Count;
-                    result.Add(entry);
-                }
-            }
-            else
-            {
-                result.Add(entry);
-            }
-        }
-
-        return result;
     }
 
     private void EmitEnumDecl(EnumDecl en)

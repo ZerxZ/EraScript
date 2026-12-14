@@ -32,28 +32,9 @@ jobs:
       - name: Run ers CLI Workspace Check
         run: dotnet run --project src/EraScript.Cli/EraScript.Cli.csproj --configuration Release --no-build -- check example/content/data
 
-  studio-frontend:
-    name: EraScript Studio Frontend Build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'pnpm'
-          cache-dependency-path: src/EraScript.Studio/client/pnpm-lock.yaml
-      - name: Install & Build Studio Client
-        working-directory: src/EraScript.Studio/client
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-
   pack-nuget:
     name: Pack NuGet Matrix
-    needs: [ build-and-test, studio-frontend ]
+    needs: build-and-test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

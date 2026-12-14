@@ -400,20 +400,8 @@ public static partial class EraCommonStageCommands
 /// </summary>
 public static class EraBuiltInKojo
 {
-    public static IReadOnlyList<EraKojoHookDescriptor> AllHooks { get; } =
-    [
-        EraTalkHook.HookDescriptor,
-        EraEventHook.HookDescriptor,
-        EraCommandHook.HookDescriptor,
-        EraDailyHook.HookDescriptor,
-        EraKojoAttrHook.HookDescriptor,
-    ];
-
-    public static IReadOnlyList<EraKojoLibraryDescriptor> AllLibraries { get; } =
-    [
-        EraBuiltInKojoLibrary.KojoDescriptor,
-        EraCommonStageCommands.KojoDescriptor,
-    ];
+    public static IReadOnlyList<EraKojoHookDescriptor> AllHooks { get; } = Config.EraBuiltInRegistry.AllHooks;
+    public static IReadOnlyList<EraKojoLibraryDescriptor> AllLibraries { get; } = Config.EraBuiltInRegistry.AllLibraries;
 
     public static EraKojoCatalog CreateDefaultCatalog() =>
         new(AllLibraries, AllHooks);
@@ -423,9 +411,12 @@ public static class EraBuiltInKojo
     /// <summary>将默认内置口上钩子与核心演出函数注入 <see cref="HostTypeCatalog"/>（零手写重复签名）。</summary>
     public static void RegisterDefaultsToCatalog(HostTypeCatalog catalog)
     {
-        EraBuiltInKojoLibrary.RegisterToCatalog(catalog);
-        // 同步注册 @BGM / @SFX / @SE / @BG / @CAMERA_ZOOM 指令去糖与文档元数据（不强塞未绑定的宿主全局函数）
-        catalog.KojoCatalog.RegisterLibrary(EraCommonStageCommands.KojoDescriptor);
+        foreach (var library in AllLibraries)
+        {
+            // 通用舞台命令仅提供编辑器元数据，函数由宿主按需安装。
+            if (ReferenceEquals(library, EraCommonStageCommands.KojoDescriptor)) catalog.KojoCatalog.RegisterLibrary(library);
+            else catalog.RegisterKojoLibrary(library);
+        }
         foreach (var hook in AllHooks)
         {
             catalog.RegisterKojoHook(hook);

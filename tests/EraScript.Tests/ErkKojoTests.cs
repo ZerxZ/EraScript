@@ -428,7 +428,7 @@ public sealed class ErkKojoTests
         // 5. EraLspFeatures 单源共享验证（@补全、钩子参数补全、CHOICE 元数据键补全、节奏标签补全、悬停、免括号签名提示）
         var lspWs = new EraLspWorkspace { ConfigureCatalog = SetupCatalog };
         var lsp = new EraLspFeatures(lspWs);
-        string uri = EraLspWorkspace.FilePathToUri(Path.Combine(Path.GetTempPath(), "duel_lsp.erk"));
+        string uri = EraLspWorkspace.FilePathToUri(Path.Combine(Path.GetTempPath(), "EraScript-" + Guid.NewGuid().ToString("N"), "duel_lsp.erk"));
         const string lspSrc = """
             @DUEL_TURN("battle", 
             @KOJO ace_summon

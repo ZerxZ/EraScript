@@ -6,24 +6,25 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-**EraScript（`.ers` / `.erc` / `.erk`）** 是一门使用纯 C# 14 / .NET 10 构建、面向沉浸式游戏脚本开发的 **现代 EraBasic 语言（Modern EraBasic）**：
-- **`.ers`（EraScript）— 可独立使用的带类型 Lua 超集（聚焦可读性，零类型体操）**：彻底取代传统 EraBasic 臃肿的 `.ERB` 系统/逻辑脚本；支持 `EraRuntime.CreateStandalone()` 零业务耦合独立运行，提供渐进式自动类型推导、直观的 `enum`/`record`/`class`/`interface`/`T[]`/`T?`/`Map<K, V>`/`Result<T, E>`（明确禁止自定义 `<T>` 泛型体操与底层元表反射操作 `ERA223`）、Jai 特性、**6 大主流 Lua 目标**、**4 大可插拔零内置库 Lua 虚拟机后端（含 `NuLua` Lua 5.4 / Luau）**与 **Roslyn 零反射源生成器**；
-- **`.erc`（Era Character / Data）— 纯 Xmake 风格声明式角色与静态数据 DSL**：彻底取代传统 EraBasic 散落且魔法数字遍地的 `Chara*.csv` / `Talent.csv` / `Base.csv` / `Flag.csv` / `Item.csv` / `GameBase.csv`（约定存放于 `data/` 目录；已彻底废除旧式关键字+花括号配置块，统一为无词法关键字冲突的 `chara("aria")` + `set_*`/`add_*`/`remove_*`/`extends(...)` 函数调用风格 DSL）；
-- **`.erk`（Era Kojo）— 现代 EraBasic 文本优先口上**：彻底取代传统 `KOJO_*.ERB` 中满屏 `PRINTFORMW` / `PRINTBUTTON` / `INPUT` 的旧写法，统一采用 **`@` 前缀 + 全大写英文口上指令**（`@TALK(...)` / `@EVENT(...)` / `@KOJO 段落` / `@IMPORT` / `@IF` / `@ELSEIF` / `@ELSE` / `@CHOICE` / `@DO` / `@RETURN`）清晰分隔指令与任意语种台词（`角色.表情: 台词` / `.表情: 台词`），编译为标准 EraScript AST，共享静态类型校验、多格式本地化（ParaTranz / PO / CSV / TSV / Godot CSV）与多后端运行时。
+EraScript 是用 C# 14 和 .NET 10 编写的脚本编译器与运行时。它将角色配置、游戏逻辑和口上编译为 Lua，可嵌入独立 .NET 宿主。核心库与游戏引擎解耦，默认运行时不开放 Lua 标准库。
 
-### 三文件独立分层（现代 EraBasic 架构）
+从[星光咖啡馆示例](example/README.md)开始，或直接查看[快速开始](#快速开始)、[生成器指南](docs/GENERATORS_AND_LOCALIZATION.md)、[VS Code 扩展](tooling/vscode-erascript/README.md)和 [AI Skills](skills/README.md)。
 
-| 后缀 | 定位 | 替代传统 EraBasic | 核心写法与编译期保障 |
-| :--- | :--- | :--- | :--- |
-| **`.ers`** | **EraScript**（独立带类型 Lua 超集） | 系统/逻辑 `.ERB` | 通用逻辑、直观的 `enum`/`record`/`class`/`interface`、`build.ers` 元编程；支持 `EraRuntime.CreateStandalone()` 独立运行；**禁止自定义泛型 `<T>` 与底层元表/类型反射操作（`ERA223`）**；原生 Lua 写法（`local`/`then...end`/`for ... do ... end`/`repeat...until`/`obj:m()` 等）合法可运行但**不推荐**（产出非阻塞 `ERA401` Info 提示）；可选 `StrictFileSeparation` 报 `ERA219` |
-| **`.erc`** | **Era Character / Data**（Xmake 风格静态数据 DSL） | `Chara*.csv` / `Talent.csv` / `Flag.csv` / `Item.csv` 等 | 纯 Xmake 函数调用式声明语法（无花括号配置块、**词法层零 `.erc` 专属关键字**）：6 种内置块 `game` / `chara` / `talent`（`bool`/`graded`/`enum` 三形态校验 `ERA222`）/ `item` / `location` / `flag`（自动同步至 `FlagBag` 供 `world.flags.<key>` 类型检查）+ 社区清单 `mod.erc` + 宿主自定义扩展块；支持目录级 `_defaults.erc`/`defaults.erc` 自动继承、按实体类型限定 `defaults("chara")`、`no_auto_defaults()`、`extends("base_key")` 及工作区级重复键/ID（`ERA228`）与断链引用校验（`ERA229`）；禁止运行期脚本逻辑（`ERA217`） |
-| **`.erk`** | **Era Kojo**（现代文本优先口上） | `KOJO_*.ERB`（`PRINTFORM` / `PRINTBUTTON` / `INPUT`） | `//` 与 `/* */` 注释、`@TALK(...)`/`@EVENT(...)` + `@KOJO 段落名`、纯文本旁白（`>` 转义）、`角色.表情: 台词` / `.表情: 台词`、`${expr}` 插值、`@IF`/`@ELSEIF`/`@ELSE`、`@MATCH`/`@CASE`、`@RANDOM`（`[WEIGHT: n]`）、`@WHILE`/`@BREAK`/`@CONTINUE`、`@CALL`/`@JUMP`、`@CHOICE`（重复 ID `ERA228` 与元数据校验）、`@DO`、`@RETURN`、`@IMPORT`；禁止配置块（`ERA218`）；按 `kojo/<chara_key>/*.erk` 自动绑定强类型 `self` 与角色专属表情白名单 |
+### 三文件独立分层
+
+| 文件 | 用途 | 去哪里看 |
+| --- | --- | --- |
+| `.erc` | Xmake 风格数据配置。`chara("aria")` 开启作用域，`set_*`、`add_*` 与 `remove_*` 描述字段。按领域和角色拆分文件，`_defaults.erc` 提供目录默认值 | [角色配置](example/content/data/chara/aria.erc) · [素質定义](example/content/data/talents.erc) |
+| `.ers` | 逻辑、模块、类型定义和构建脚本。可通过 `EraRuntime.CreateStandalone()` 独立运行 | [咖啡馆逻辑](example/content/scripts/cafe_logic.ers) · [构建脚本](example/content/build.ers) |
+| `.erk` | 文本优先的口上、分支和演出。`@TALK` 指定钩子，`@KOJO` 声明段落，缩进划分分支 | [开店口上](example/content/kojo/aria/opening.erk) |
+
+`EraWorkspace` 按 `.erc → .ers → .erk` 分层处理输入。内置数据包括 `game`、`chara`、`talent`、`flag`、`item`、`location`。`mod.erc` 由 [Mod 加载器](docs/MODDING_AND_SECURITY.md)单独处理。配置和口上的文件边界始终生效，启用 `StrictFileSeparation` 后，`.ers` 中混写这些声明会报 `ERA219`。
 
 ---
 
 ## 核心特性
 
-### 1. 现代易写的融合语法（无缩进敏感坑、无 `await` 噪音）
+### 1. 现代易写的融合语法（`.ers` 推导与异步宿主调用）
 - **现代 C# 12–14 & 装饰器特性**：`@Attribute` 声明式钩子、主构造函数 `class`（无深层继承链）、不可变 `record` + `with { ... }`、纯编译期 `interface`、`enum`、空安全与流窄化（`?.` / `??` / `??=` / `if (x is null) return`）、倒数索引与切片（`[^1]` / `[1..4]`）。
 - **Jai 语言精华**：
   - `defer` 作用域退出 LIFO 逆序清理（提前 `return expr` 自动保值，循环 `break`/`continue` 自动触发）；
@@ -35,7 +36,7 @@
 - **沉浸式可读性 + 渐进式类型推导（零类型体操护栏 `ERA223`）**：
   - **所有类型标注完全非强制**：变量、无标注函数返回值、调用点多态（`function wrap(x) { return { item: x } }`）、`record`/`class` 默认值与计算属性、对象字面量结构形状（含动态追加属性自动扩展）均可全自动推导，同时产出 `InferredTypeHint` 元数据与非阻塞属性拼写提示（`ERA214`）；
   - **聚焦游戏脚本直觉可读性**：仅保留直观容器 `T[]`、`T?`、内建 `Map<K, V>` 与具名 `enum`/`record`/`class`/`interface`；**明确禁止自定义泛型 `<T>` 体操与 `setmetatable`/`getmetatable`/`rawget`/`rawset`/`typeof`/`keyof` 等底层反射操作（`ERA223`）**，杜绝难读的“类型黑魔法”。
-- **JS/TS & YueScript 精华**：`function`、`import`/`export`、解构与展开（`...rest`）、短箭头函数、`|>` 管道、链式比较（`50 <= f() < 200` 中间值只算一次）、`in`/`not in`（常量数组零分配静态展开）、列表推导。
+- **JS/TS & YueScript 精华**：`function`、`import`/`export`、解构与展开（`...rest`）、短箭头函数、`|>` 管道、链式比较（`50 <= f() < 200` 中间值只算一次）、`in`/`not in`（常量数组展开为比较表达式）、列表推导。
 
 ### 2. 支持 6 大主流 Lua 标准（`LuaTarget`）
 
@@ -62,11 +63,21 @@
 
 ### 4. Roslyn 零反射源生成器（`EraScript.Generators`）
 
-只需在 C# `partial class` / `partial record` 上贴一个 `[EraModule]` / `[EraGlobal]` / `[EraHostType]` / `[EraSerializable]` / `[EraConfig]` / `[EraKojoHook]` / `[EraKojoLibrary]`：
-- **宿主 API 与对象绑定（`[EraModule]` / `[EraGlobal]` / `[EraHostType]`）**：自动扫描全部 `public` 成员并将 C# PascalCase（含 `Async` 后缀）直接转为 `.ers` 的 `snake_case`，同时生成零反射跨后端 `InstallToBackend(IEraLuaBackend)` / `ToBackendTable(IEraLuaBackend)`、`LuaCSharp` 专用 `InstallToLua` / `ToLuaTable`（含属性双向实时写回元表代理）与 `RegisterToCatalog`（需要排除或改名时用 `[EraIgnore]` / `[EraName]`）；
-- **`.erc` / `.erk` 语言扩展与存档单点真源（`[EraConfig]` / `[EraKojoHook]` / `[EraKojoLibrary]` / `[EraSerializable]`）**：`[EraConfig]` 生成 `.erc` 表驱动去糖规则、强类型全局 Schema、`FromConfigDecl` 与 LSP 动词元数据；`[EraKojoHook]` 与 `[EraKojoLibrary]`（含 `[EraKojoCommand]` / `[EraKojoMetaKey]` / `[EraKojoPacingTag]`）统一驱动 `.erk` 钩子归一化、`FromAttribute`、`@BGM`/`@CUTIN` 演出指令去糖、跨后端运行时安装、可视化编解码、格式化器、三端高亮与 LSP；`[EraSerializable]` 生成 NativeAOT 友好的双向 `IEraFormatter<T>`：
+在消费工程中将 `EraScript.Generators` 作为 Analyzer 引用。四个生成器分别负责宿主绑定、配置、口上和序列化。
+
+| 声明 | 生成的能力 |
+| --- | --- |
+| `[EraModule]` / `[EraGlobal]` / `[EraHostType]` | 模块和全局方法的安装函数、对象表代理及编译器签名。兼容成员自动转为 `snake_case` |
+| `[EraConfig]` | `ConfigDescriptor` 和 `FromConfigDecl` 驱动 Xmake 去糖、强类型列表与映射读取、字面量范围检查和 LSP 补全 |
+| `[EraKojoHook]` | `HookDescriptor` 和 `FromAttribute`，统一钩子拼写、参数和上下文类型 |
+| `[EraKojoLibrary]` + `[EraKojoCommand]` | 动作指令、选项元数据和节奏标签的描述符。含实现的命令库还会生成跨后端绑定 |
+| `[EraSerializable]` | 自动注册的 `IEraFormatter<T>` |
+
+编译前将生成的 `RegisterToCatalog` 应用到目标目录。执行前给当前 VM 安装函数。例如下面的类需要 `DuelMathModule.RegisterToCatalog(rt.Compiler.Catalog)` 和 `DuelMathModule.InstallToLua(rt.State)`。自定义配方、`@CUTIN`、中文别名与本地化见[完整示例](docs/GENERATORS_AND_LOCALIZATION.md)。
 
 ```csharp
+using EraScript.Attributes;
+
 [EraModule] // 自动推导模块名 "DuelMath"，所有 public 方法自动转为 snake_case！
 public static partial class DuelMathModule
 {
@@ -84,7 +95,7 @@ public static partial class DuelMathModule
 
 ### 5. 原生 Lua 生态双向融合（EmmyLua / LuaLS / `.luarc.json`，零 `.d.ers`）
 
-EraScript 不发明另一套专有声明文件，而是直接原生打通标准 Lua 生态：
+工作台和语言服务直接使用 LuaLS 元数据。加载类型签名不会在运行时开启 Lua 标准库。
 - **读取并自动推导 `.lua` 与 `.luarc.json`**：通过 `catalog.LoadFromLuaRc(".luarc.json")` / `ws.UseLuaRc(".luarc.json")` 自动识别 `runtime.version`（映射 `LuaTarget`）、`runtime.builtin`（按需加载 `string`/`table`/`math`/`utf8`/`coroutine`/`basic` 等 Lua 内置库签名）、`workspace.library`（自动解析 EmmyLua/LuaLS `---@meta` 注解与纯无注解 `.lua` 模块推导）与 `diagnostics.globals`；
 - **反向输出 EmmyLua / LuaLS 注解**：支持在编译产物 `.lua` 中直接内联 `---@class` / `---@enum` / `---@generic` / `---@param` / `---@return`（`EmitLuaAnnotations = true`），并可一键生成标准 `meta/<name>.meta.lua`（`---@meta`）与 `.luarc.json`。
 
@@ -92,13 +103,9 @@ EraScript 不发明另一套专有声明文件，而是直接原生打通标准 
 
 直接遍历 AST 提取台词、选项与配置文本，原生支持 **ParaTranz JSON**、**GNU Gettext `.po`**、**RFC 4180 `.csv`**、**`.tsv`** 与 **Godot 4 原生 `.csv`** 往返编解码，并自动校验 `{placeholder}` 与 `[tag]` 译文一致性（`ERA302` / `ERA303`）。
 
-### 7. EraScript Studio 可视化口上/角色编辑器（React 19 + HeroUI v3 + Tailwind v4）
+### 7. 按领域注册宿主能力
 
-内置零引擎耦合的本地 Web 可视化工作台 `EraScript.Studio`，底层依托纯 C# 双向 Visual IR（`src/EraScript/Visual/`），始终保持 `.erk` / `.erc` 纯文本唯一真源：
-- **WebGAL 风格积木块编辑器 ↔ 源码无损同步**：可视化编辑旁白、角色/表情台词、`DO` 动作预设、`IF/ELSEIF/ELSE` 分支与 `CHOICE` 选项；
-- **SVG 交互式分支流程图**：点击任意节点即时同步右侧舞台帧；
-- **`.erc` 角色与素質可视化表单**：基于 `data/**/*.erc` 实时元数据一键切换 `talents` / `add_talents` 芯片并无损往返生成 Xmake DSL 源码；
-- **右侧实时舞台预览、在线试玩与检查器**：支持 Studio S3 真实 VM 在线试玩（Playtest）、多格式本地化对照与分支覆盖率面板，同步展示编译器诊断、Lua 5.4 输出与动作轨。
+在程序集里用 `[EraRegistry]` 声明一个 `static partial class`。生成的 `RegisterToCatalog` 注册编译期签名，`InstallToLua` 和 `InstallToBackend` 接收宿主提供的实例。可用 `[EraRegistryGroup("Content")]` 限定范围，示例见 [CafeRegistry](example/HostBindings.cs)。[生成器指南](docs/GENERATORS_AND_LOCALIZATION.md) 还介绍了配置约束、字段别名和不可变存档。
 
 ---
 
@@ -132,6 +139,8 @@ export function calc_reward(phase: DuelPhase, title: string): Reward {
 
 ### 2) `.erc` — Xmake 风格声明式角色与静态数据（零关键字冲突 + 目录自动继承）
 
+下面这份角色配置可替换[示例中的同名文件](example/content/data/chara/aria.erc)。检查时将整个 [data 目录](example/content/data/) 纳入工作台，让编译器能找到 `barista_ace`、`bravery`、`element`、`leo` 和日程中的地点。
+
 ```erc
 // data/chara/aria.erc（自动继承同目录 _defaults.erc）
 chara("aria")
@@ -141,7 +150,7 @@ chara("aria")
     set_color("#60a5fa")
     set_kojo_style(cheerful)
     set_bio("星光咖啡馆的首席咖啡师，擅长焦糖拿铁与拉花。")
-    add_talents(gentle, barista_ace, night_owl)
+    add_talents(gentle, barista_ace)
     set_talent(bravery, 1)
     set_talent(element, light)
     set_favor(25)
@@ -152,31 +161,25 @@ chara("aria")
 ### 3) `.erk` — 现代 EraBasic 文本优先口上（统一 `@` 大写指令，告别 `PRINTFORMW` / `INPUT`）
 
 ```erk
-// kojo/alice/daily_talk.erk
+// kojo/aria/opening.erk
 @TALK(PRIORITY: 250, ONCE: true)
-@KOJO first_meet
-    @DO trans("fade", { time: 1.5, bg: "night_street", clear_chars: true })
-    @DO bgm("night_theme")
+@KOJO morning_opening
+    @TRANS "fade", { time: 1.2, bg: "starlight_counter" }
+    @BGM "morning_bossa"
+    风铃轻轻晃动。
+    aria.smile: 欢迎光临，{player}！[>]
 
-    夜色降临，街道外下起了细雨。
-    alice.surprised: 咦？[-]你这么晚还在这里吗？
-    rival.smirk：哼，[shake]别浪费时间了。
-    .smile: 别在意他，我们一起行动吧！[>]
-
-    @IF alice.talents.lover
-        .blush: 有你在身边，我一点都不怕，{player}！
-
-    @CHOICE "solo" 独自迎战
-        alice.excited: 交给你了！
-        @DO world.dp += 100
-    @CHOICE "coop" 和搭档配合 [LOCK: alice.favor < 50, REASON: "需要好感 >= 50"]
-        alice.happy: 让我们并肩作战吧！
-        @DO alice.favor += 15
-
+    @CHOICE "latte" 点一杯焦糖拿铁
+        .happy: 好的，立刻为你拉花！
+        @DO aria.favor += 8
+    @CHOICE "special" 尝试隐藏手冲 [LOCK: aria.favor < 30, REASON: "需要好感 >= 30"]
+        @DO aria.favor += 15
     @RETURN true
 ```
 
 ---
+
+`@BGM "morning_bossa"` 等价于 `@DO bgm("morning_bossa")`。内置舞台描述符提供指令元数据，宿主负责音频、台词、选项和角色实例。完整运行方式见[示例说明](example/README.md)。
 
 ## 项目结构
 
@@ -192,7 +195,6 @@ EraScript/
 │   ├── CSHARP_INTEROP.md                 # C# 与 .ers / .erc 双向交互指南
 │   ├── BACKENDS_AND_TARGETS.md           # 6 大 Lua 标准目标与 4 大可插拔 VM 后端指南
 │   ├── GENERATORS_AND_LOCALIZATION.md    # Roslyn 源生成器、Workspace 与多格式 i18n 指南
-│   ├── STUDIO_AND_VISUAL_EDITOR.md       # EraScript Studio 可视化编辑器与在线试玩架构
 │   ├── COOKBOOK_LUA_INTEROP.md           # Lua / .luarc.json / EmmyLua 双向互操作实战
 │   ├── MIGRATION_FROM_ERABASIC.md        # 传统 EraBasic 迁移至现代 .erc / .erk / .ers 指南
 │   ├── MODDING_AND_SECURITY.md           # 社区 Mod 架构、四层沙箱安全与热重载规范
@@ -203,26 +205,26 @@ EraScript/
 │   ├── erascript/                        # .ers / .erc / .erk 编写、C# 绑定、工作台与本地化 Skill
 │   ├── xmake-dsl-design/                 # Xmake 风格声明式 DSL（build.ers / .erc / mod.erc）Skill
 │   ├── era-game-architecture/            # 现代反绿皮 Era 游戏架构、6 块 .erc 与三形态 talent Skill
+│   ├── erascript-dev/                    # 上游编译器、生成器与工具链维护 Skill
 │   └── erascript-modding-and-tooling/    # 社区 Mod 沙箱、ers CLI、LSP/DAP、EraBundle 与 Lua 混用 Skill
 ├── .agents/skills/                       # 本仓库开发内置 Agent Skills（含编译器维护专用 erascript-dev）
 ├── tooling/
-│   ├── vscode-erascript/                 # 官方 VS Code 插件（LSP + DAP 调试 + 单点真源 TextMate 语法）
+│   ├── vscode-erascript/                 # 官方 VS Code 插件（LSP、代码片段与 TextMate 语法）
 │   └── grammars/                         # 单点真源自动生成的 CodeMirror 6 与 highlight.js 语法包
 ├── example/
 │   ├── content/                          # 星光咖啡馆完整项目（build.ers、data/**/*.erc、scripts/*.ers、kojo/**/*.erk、lua_interop/）
 │   └── mods/                             # 社区双 Mod 联动示例（mod.json 增量茶饮包 + mod.erc 依赖覆写星夜祭包）
 ├── src/
-│   ├── EraScript/                        # 编译器核心（Lexing / Parsing / Semantics / CodeGen / Workspace / Modding / Debugging / Bundling / Formatting / Visual）
-│   ├── EraScript.Generators/             # Roslyn 零反射增量源生成器 ([EraModule]/[EraHostType]/[EraSerializable], netstandard2.0)
-│   ├── EraScript.Cli/                    # 独立命令行工具 `ers`（new / check / build / run / fmt / i18n / pack / studio / dap）
+│   ├── EraScript/                        # 编译器核心（Lexing / Parsing / Semantics / CodeGen / Workspace / Modding / Debugging / Packaging / Formatting / Visual）
+│   ├── EraScript.Generators/             # Roslyn 零反射增量源生成器 （绑定、配置、口上及序列化，netstandard2.0）
+│   ├── EraScript.Cli/                    # 独立命令行工具 `ers`（check / build / run / fmt / i18n / pack / dap）
 │   ├── EraScript.Lsp/                    # 纯 C# 语言服务器与三端单源语法生成器（TextMate / CodeMirror / highlight.js）
 │   ├── EraScript.Runtime/                # LuaCSharp 默认裸机运行时、CoreStd 与 Workspace/BuildDSL 模块
 │   ├── EraScript.Runtime.NLua/           # 原生 C Lua 5.4 沙箱后端
 │   ├── EraScript.Runtime.NuLua/          # NuLua (Lua 5.4 / Luau) 统一原生异步沙箱后端
 │   ├── EraScript.Runtime.MoonSharp/      # 纯 C# MoonSharp 裸机沙箱后端
-│   └── EraScript.Studio/                 # ASP.NET Core 10 + React 19 + HeroUI v3 可视化编辑器宿主
 └── tests/
-    └── EraScript.Tests/                  # 152+ 项 xUnit 端到端测试（编译器、Xmake DSL、协程调度、零反射序列化、VFS 与双 Mod 沙箱、DAG 热重载、ers CLI、Formatter、LSP、EraDebugger+DAP、EraBundle、Studio S3、跨 4 大 VM 后端）
+    └── EraScript.Tests/                  # xUnit 端到端测试（编译器、Xmake DSL、协程调度、零反射序列化、VFS 与双 Mod 沙箱、DAG 热重载、ers CLI、Formatter、LSP、EraDebugger+DAP、EraBundle、跨 4 大 VM 后端）
 ```
 
 ---
@@ -231,9 +233,13 @@ EraScript/
 
 ### 1. 构建与运行测试
 
+需要 .NET 10 SDK。从仓库根执行以下命令，最后一条运行五段示例，包括双 Mod 联动。
+
 ```powershell
 dotnet build EraScript.sln
 dotnet test tests/EraScript.Tests/EraScript.Tests.csproj
+dotnet run --project src/EraScript.Cli -- check example/content/data
+dotnet run --project example/EraScript.Example.csproj
 ```
 
 ### 2. 使用默认 `LuaCSharp` 后端（支持零 `await` 异步挂起）
@@ -242,8 +248,7 @@ dotnet test tests/EraScript.Tests/EraScript.Tests.csproj
 using EraScript.Runtime;
 
 using var rt = new EraRuntime()
-    .UseCoreStd(rngSeed: 12345)
-    .UseWorkspace();
+    .UseCoreStd(rngSeed: 12345);
 
 var (compiled, results) = await rt.ExecuteAsync("""
     const msg = Str.sub("黑魔导女孩", 0, 3)
@@ -268,13 +273,6 @@ using var moonEngine = new EraEngine(new MoonSharpBackend(LuaTarget.Lua51)).UseC
 var (_, r2) = await moonEngine.ExecuteAsync("const x = 42; return x", "demo.ers");
 ```
 
-### 4. 启动可视化编辑器 `EraScript.Studio`
-
-```powershell
-dotnet run --project src/EraScript.Studio/EraScript.Studio.csproj -- example/content
-# 打开浏览器访问 http://127.0.0.1:5270
-```
-
 ---
 
 ## 文档导航
@@ -283,7 +281,6 @@ dotnet run --project src/EraScript.Studio/EraScript.Studio.csproj -- example/con
 - C# 与 `.ers` / `.erc` 双向交互指南：[docs/CSHARP_INTEROP.md](docs/CSHARP_INTEROP.md)
 - 多 Lua 标准目标与 4 大 VM 后端指南：[docs/BACKENDS_AND_TARGETS.md](docs/BACKENDS_AND_TARGETS.md)
 - Roslyn 源生成器、工作台与多格式本地化：[docs/GENERATORS_AND_LOCALIZATION.md](docs/GENERATORS_AND_LOCALIZATION.md)
-- 可视化编辑器与舞台预览（`EraScript.Studio`）：[docs/STUDIO_AND_VISUAL_EDITOR.md](docs/STUDIO_AND_VISUAL_EDITOR.md)
 - Lua / `.luarc.json` / EmmyLua 双向互操作实战：[docs/COOKBOOK_LUA_INTEROP.md](docs/COOKBOOK_LUA_INTEROP.md)
 - 传统 EraBasic 迁移至现代 `.erc`/`.erk`/`.ers` 指南：[docs/MIGRATION_FROM_ERABASIC.md](docs/MIGRATION_FROM_ERABASIC.md)
 - 社区 Mod 架构、四层沙箱安全与热重载规范：[docs/MODDING_AND_SECURITY.md](docs/MODDING_AND_SECURITY.md)
@@ -307,15 +304,13 @@ dotnet run --project src/EraScript.Studio/EraScript.Studio.csproj -- example/con
 
 ### 参考开源仓库与上游依赖
 - **YueScriptSharp**：借鉴其可插拔多 Lua 后端契约（`IYueLuaBackend`）、优先级事件总线（`YueEventBus`）及 Roslyn 零反射源生成器架构思路。
-- **[ChibiRuby](https://github.com/ruby/ruby)（极简嵌入式脚本思路）**：参考其精简内核、零标准库膨胀、完全由宿主按需 Opt-In 注入能力的设计哲学。
+- **ChibiRuby（极简嵌入式脚本思路）**：参考其精简内核、零标准库膨胀、完全由宿主按需 Opt-In 注入能力的设计哲学。
 - **[Naninovel](https://naninovel.com/)**：参考其面向对话演出与视觉小说的零 `await` 线性剧本、表情直呼与句内节奏标签体验。
 - **[Lua-CSharp](https://github.com/nuskey8/Lua-CSharp) & [NuLua](https://github.com/nuskey8/NuLua)**（`nuskey8`）：分别提供零原生 DLL、AOT 友好的纯 C# Lua 5.2 运行时，以及统一支持原生 Lua 5.4 与 Luau 的高性能异步后端。
 - **[NLua](https://github.com/NLua/NLua) & [KeraLua](https://github.com/NLua/KeraLua)**：提供原生 C Lua 5.4 高性能后端支持。
 - **[MoonSharp](https://github.com/moonsharp-devs/moonsharp)**：提供纯 C# `CoreModules.None` 裸机沙箱后端支持。
 - **[Pidgin](https://github.com/benjamin-hodgson/Pidgin)**：提供高性能、零回溯失控风险的 .NET Parser Combinators 解析基础设施。
 - **[ParaTranz](https://paratranz.cn/) / [GNU Gettext](https://www.gnu.org/software/gettext/) / [Godot Engine Localization](https://docs.godotengine.org/)**：本地化词条模型与 `.json` / `.po` / `.csv` / `.tsv` 多格式兼容标准。
-- **[WebGAL](https://github.com/OpenWebGAL/WebGAL) / [WebGAL Terre](https://github.com/OpenWebGAL/WebGAL_Terre) / [Konado](https://github.com/godothub/konado) / [VoidNovelEngine](https://github.com/VoidmatrixHeathcliff/VoidNovelEngine) / [Godot Dialogue Manager](https://github.com/nathanhoad/godot_dialogue_manager) / [YukimiScript](https://github.com/Strrationalism/YukimiScript)**：为 `EraScript.Studio` 的积木块编辑、分支流程图与实时舞台预览提供了重要交互启发。
-- **[HeroUI v3](https://heroui.com/) & [Tailwind CSS v4](https://tailwindcss.com/)**：为 `EraScript.Studio` 提供现代语义化 React 组件与主题设计系统。
 
 ---
 

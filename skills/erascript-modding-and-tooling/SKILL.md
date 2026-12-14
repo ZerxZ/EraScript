@@ -1,19 +1,14 @@
 ---
 name: erascript-modding-and-tooling
 description: >
-  Author and integrate EraScript community Mods (Xmake-style mod.erc or mod.json manifests,
-  @base/... and @<mod>/... virtual file system namespaces, extends(...) non-invasive character
-  inheritance, @TALK priority preemption, 4-layer VFS/VM sandbox limits, EraModManager, and
-  EraHotReloadManager), use the ers CLI (new / check / build / run / fmt / i18n / pack / studio /
-  dap), debug scripts via EraScript.Lsp & EraDebugger DAP, pack precompiled .erabundle / C# .g.cs
-  bundles, and interoperate bidirectionally with native Lua & .luarc.json. Use whenever building
-  Mod support, creating community Mods, packaging EraBundle releases, or running EraScript CLI/LSP/DAP tools.
+  Author and load EraScript community Mods, resolve dependencies, configure VFS mounts,
+  execute or reload content, use the ers CLI, integrate LSP and DAP, or package EraBundle
+  releases. Includes Lua interop and host registration boundaries.
 ---
 
-# EraScript Modding, 4-Layer Sandbox, CLI/LSP/DAP Tooling & Lua Interop
+# EraScript Mods and tooling
 
-Practical guide for building safe community Mod ecosystems, shipping precompiled `EraBundle`
-packages, running `ers` CLI / LSP / DAP tooling, and interoperating with native `.lua` libraries.
+First identify the project root, selected host and Lua target. A directory scan, a `build.ers` script and a game loading its Mod stack can select different files and catalogs. Use the same entry point as the failing workflow.
 
 ## 1. Community Mod Architecture (`EraModManager` & 4-Layer Sandbox)
 
@@ -31,8 +26,7 @@ mod("festival_event")
     set_min_game_version("0.2.0")
     set_load_order(200)
     set_allow_override_base(true)
-    add_dependencies("starlight_tea_pack@>=1.1.0")
-    add_load_after("starlight_tea_pack")
+    add_dependencies("starlight_tea_pack")
     add_incompatible_with("legacy_festival_v0")
 ```
 
@@ -48,117 +42,92 @@ mod("festival_event")
   "allowOverrideBaseFiles": false,
   "dependencies": [],
   "sandbox": {
-    "maxSteps": 200000,
+    "maxStepsPerExecution": 200000,
     "timeoutMs": 1500,
     "maxFileSizeBytes": 1048576
   }
 }
 ```
 
-### Layered Virtual File System (`EraVirtualFileSystem`) & Cross-Mod Imports
-- **`@base/...`**: Read-only mount of the host game's original `content/` directory (remains intact
-  even when a Mod overrides a base file with `allowOverrideBaseFiles: true`!).
-- **`@<modAlias>/...`**: Read-only isolated mount of each active Mod (`mod.Id` normalized to `[A-Za-z0-9_-]`).
-- **4-Layer Sandbox Guarantees**:
-  1. **VFS Path Jail (`ERA226`)**: Blocks `..` path traversal, absolute OS paths, symlink escapes,
-     writes to read-only mounts, and imports from unmounted `@alias` namespaces.
-  2. **Compile-Time Guardrails (`ERA217`–`ERA235`)**: Rejects runtime code in `.erc` (`ERA217`),
-     metatable/reflection tampering (`ERA223`), missing/old Mod dependencies (`ERA230`), cyclic Mod
-     graphs (`ERA231`), incompatible Mods (`ERA232`), host version mismatches (`ERA233`), duplicate
-     Mod IDs (`ERA234`), and malformed Mod IDs (`ERA235`).
-  3. **Zero-Lua-Stdlib VM**: Strips `os`, `io`, `debug`, `package`, `require`, `dofile`, `loadfile`,
-     `string`, `table`, `math` across all 4 VM backends.
-  4. **Execution Quotas (`EraSandboxLimits`)**: Enforces `MaxSteps` instruction budget and
-     `ExecutionTimeout` wall-clock timeout, aborting infinite loops cleanly with source-mapped `.ers`/`.erk` line numbers.
+### Resolve and mount packages
 
-### Non-Invasive Modding Patterns
-1. **Extend base characters in `.erc` without copying base files**:
-   ```erc
-   // mods/starlight_tea_pack/data/chara/mika.erc
-   chara("mika")
-       extends("aria")
-       set_id(2001)
-       set_name("美嘉")
-       add_talents(tea_master)
-       remove_talents(barista_ace)
-   ```
-2. **Import base or dependency Mod types safely in `.ers` / `.erk`**:
-   ```ers
-   import { DrinkCategory, OrderTracker } from "@base/scripts/models.ers"
-   import { brew_tea_combo } from "@starlight_tea_pack/scripts/tea_recipes.ers"
-   ```
-3. **Preempt or layer kojo hooks by priority in `.erk`**:
-   - Base opening kojo: `@TALK(PRIORITY: 250)`
-   - Festival Mod event kojo: `@TALK(PRIORITY: 500, ONCE: true)` — runs first when active, falling through to base kojo if it returns `false`!
+- Use one manifest per directory. `mod.json` takes precedence if both exist. `EraModManifest.FromErc` registers the `[EraConfig("mod")]` descriptor and reads the first `mod(...)` declaration. Pass bare IDs to `add_dependencies`. JSON dependency entries can include `{ "modId": "starlight_tea_pack", "minVersion": "1.1.0", "optional": false }`.
+- Inspect `resolution.Diagnostics` for missing or outdated dependencies (`ERA230`), cycles (`ERA231`), conflicts (`ERA232`), game version mismatch (`ERA233`), duplicate IDs (`ERA234`) and invalid IDs (`ERA235`). Dependency edges take precedence over `loadOrder`. Lower numbers load earlier among available packages.
+- `@base/...` resolves original content. `@alias/...` selects a package by its ID with dots replaced by underscores. Overriding an existing root file requires both `AllowModOverrides` on the host and `AllowOverrideBaseFiles` on the manifest. Use `extends("aria")` to derive a new character without replacing an entire file.
 
-### Loading & Executing Mods in C# (`EraModManager`)
+```ers
+import { ShiftPhase } from "@base/scripts/models.ers"
+import { brew_special_tea } from "@starlight_tea_pack/scripts/tea_recipes.ers"
+```
+
+### Build a workspace in C#
+
+Use `EraScript.CodeGen`, `EraScript.FileSystem`, `EraScript.Modding`, `EraScript.Runtime`, `EraScript.Runtime.Abstractions` and `EraScript.Workspace`. Adapt the base directory filter and install the game's bindings before compiling.
+
 ```csharp
-using EraScript.Modding;
-using EraScript.Runtime;
-using EraScript.Workspace;
-
-var discovered = EraModManager.DiscoverModsFromDirectory("./mods");
-var (modWs, modPlan) = EraModManager.CreateWorkspaceWithMods(
-    baseContentDirectory: "./content",
-    discoveredMods: discovered,
-    currentGameVersion: "0.2.0",
-    options: new EraWorkspaceOptions { StrictFileSeparation = true });
-
-if (!modPlan.IsValid)
-{
-    // Inspect modPlan.Diagnostics (ERA230–ERA235)
-    return;
-}
-
-var build = await modWs.BuildAsync();
-using var rt = new EraRuntime(sandboxLimits: modPlan.EffectiveSandboxLimits).UseCoreStd();
-foreach (var cfgUnit in build.Units.Where(u => u.FileKind == EraFileKind.Config))
-    await rt.ExecuteCompiledAsync(cfgUnit.CompileResult);
+using var rt = new EraRuntime().UseCoreStd()
+    .UseSandboxLimits(new EraSandboxLimits(MaxSteps: 100_000,
+        ExecutionTimeout: TimeSpan.FromSeconds(3)));
+var packages = EraModManager.DiscoverModsFromDirectory("./mods");
+var (ws, resolution, files) = EraModManager.CreateWorkspaceWithMods(
+    "game", new EraPhysicalFileSystem("./content", readOnly: true), packages,
+    new EraModLoadOptions
+    {
+        CurrentGameVersion = "0.2.0",
+        AllowModOverrides = false,
+        BaseFileFilter = path => path.StartsWith("data/") ||
+            path.StartsWith("scripts/") || path.StartsWith("kojo/"),
+        WorkspaceOptions = new EraWorkspaceOptions
+        {
+            Catalog = rt.Compiler.Catalog,
+            TargetLua = LuaTarget.Lua52,
+            StrictFileSeparation = true
+        }
+    });
+if (!resolution.Success)
+    throw new InvalidDataException(string.Join("\n", resolution.Diagnostics));
+rt.UseFileSystem(files);
+var build = await ws.BuildAsync();
+if (!build.Success)
+    throw new InvalidDataException(string.Join("\n", build.Diagnostics));
 ```
 
-### Incremental DAG Hot Reload (`EraHotReloadManager`)
-- Recompiles only the minimal dirty dependency subgraph on file edits, caches SHA-256 `.lua` +
-  `.map.json` artifacts, unregisters stale hooks (`Hooks.UnregisterBySourceFile`), and cancels
-  in-flight coroutines (`Coroutines.CancelAll`) cleanly.
+For the upstream cafe example, use the actual paths under `example/`, allow the festival override, add `ws.AddGenerator(new AutoSummaryGenerator())` before building and use the bindings in `example/Program.cs`. Run `dotnet run --project example/EraScript.Example.csproj` from the repository root. Expect the tea pack before the festival and a base price of 120 versus an effective price of 100.
 
----
+### Execution and hot reload
 
-## 2. `ers` CLI (`EraScript.Cli`), Formatter, LSP/DAP & `EraBundle`
+1. Keep the layered file system for runtime imports. Investigate `ERA226` by checking normalized paths and approved mounts. Register only intended APIs. Keep Lua standard libraries disabled.
+2. Register custom `[EraConfig]`, `[EraKojoHook]` and `[EraKojoLibrary]` descriptors on every consuming compiler. Install executable commands on the VM. For compiled units call `await rt.ExecuteCompiledAsync(unit.CompileResult, unit.VirtualPath)`. Register script exports under the import paths the game uses. Install mutable character instances before firing hooks.
+3. Manifest file-size settings are applied when physical packages are discovered. Review execution limits in the host, using `manifest.Sandbox.ToSandboxLimits()` where appropriate. `ExecuteAsync` enables compiler checkpoints when limits are configured. Precompiled units and bundles do not gain instrumentation at load time. Step counts measure checkpoints, and timeouts are checked there.
+4. Trigger `Talk` handlers by descending priority. With `stopOnHandled: true`, a handler returning `true` ends the pass. File override order and hook priority are independent.
+5. For hot reload use `EraHotReloadManager.SetFile`, `BuildInitialAsync` and `ApplyChangeAsync`. In `OnUnitReloadedAsync` clean up tagged continuations and old hooks with `rt.Coroutines.CancelAll(path)` and `rt.Hooks.UnregisterBySourceFile(path)`, then update exports and bindings. The host chooses how to preserve state.
 
-### `ers` CLI Commands
+## 2. CLI and release packaging
+
+With a local checkout, substitute `dotnet run --project src/EraScript.Cli --` for `ers`. Use the actual project paths. Put the input before flags.
+
 ```powershell
-ers new <dir>                 # Scaffold standard build.ers + data/ + scripts/ + kojo/ project
-ers check [dir]               # Fast non-emitting static type & cross-entity schema check
-ers build [dir]               # Run build.ers / EraWorkspace build + i18n export
-ers run <file.ers>            # Compile and execute a standalone .ers script
-ers fmt [dir] [--check]       # Idempotent formatting across .ers / .erc / .erk (EraFormatter)
-ers i18n extract|validate|convert ...  # Multi-format ParaTranz JSON / PO / CSV / TSV / Godot CSV
-ers pack [dir] -o app.erabundle [--csharp Bundle.g.cs]  # Offline precompiled binary / C# Span bundle
-ers studio [dir] [--port 5270]         # Launch local EraScript.Studio Web visual editor
-ers dap [--port 4711]                  # Launch TCP Debug Adapter Protocol server
+ers check content/data --strict --json
+ers build content --out dist
+ers build content/data --no-build-script --target lua52 --out dist/data --i18n json,po
+ers run standalone.ers --backend luacsharp
+ers fmt content --check
+ers i18n extract content/data --out strings.po
+ers i18n convert strings.po strings.tsv
+ers i18n validate translated.po strings.po
+ers pack content/data --target lua52 --out dist/Data.erabundle
+ers pack content/data --target lua52 --out dist/Data.g.cs --namespace Game.Content --class Data
+ers dap --port 4711
 ```
 
-### Precompiled Zero-IO Release Bundles (`EraBundle`)
-- `EraBundle.Pack(buildResult)` produces compact binary `.erabundle` or zero-allocation C#
-  `ReadOnlySpan<byte>` `.g.cs` files (containing compiled Lua chunks, `EraSourceMap`, `.erc` configs,
-  and localization tables).
-- At release startup, call `await rt.LoadBundleAsync(bundleBytes)` (or `await engine.LoadBundleAsync(...)`)
-  for **zero parser overhead and zero disk I/O**.
+- `check`, `pack` and `i18n extract` scan directories directly. Keep build helpers, manifests and generated outputs outside a scanned runtime source directory. Use `build` to execute `build.ers` or `--no-build-script` for a directory build.
+- For an existing successful build, use `EraBundle.FromBuildResult(build, ws.Options.TargetLua)` and `bundle.ToBytes()`. Load an `EraBundle` with `await rt.LoadBundleAsync(EraBundle.FromBytes(bytes))` or `await rt.LoadBundleAsync(Game.Content.Data.Load())`. Use the same target as the VM. Packaged entries contain virtual paths, file kinds, Lua source and source maps. Ship translations and media separately.
 
-### Source-Level Debugging (`EraDebugger` + `EraDapSession`)
-- Attach `rt.AttachDebugger(debugger)` in dev mode; supports `.ers` and `.erk` line breakpoints,
-  conditional breakpoints, Step In / Over / Out, stack frames, and Unicode variable demangling.
-- Built-in `DetachClient()` guard prevents host deadlocks if VS Code / Rider disconnects mid-pause.
+## 3. LSP and DAP
 
----
+- `EraLspWorkspace.ConfigureCatalog` accepts a registration callback for custom game descriptors. The language server registers `mod.erc` automatically. Static grammars use built-in metadata. A game process does not configure a separate LSP process.
+- `ers dap` uses stdio by default, or a single loopback TCP session with `--port`. To debug a game, share an `EraDebugger` with `EraDapSession` and feed it `RegisterSourceMap`, `PushFrame`, `OnLineAsync` and `PopFrame` from execution. Supply `ConditionEvaluator` for conditional expressions. `DetachClient()` resumes a paused execution.
 
-## 3. Native Lua & `.luarc.json` Bidirectional Interop (Zero `.d.ers`)
+## 4. Native Lua interop
 
-- **Call existing `.lua` from `.ers`**:
-  - Point `ws.UseLuaRc(".luarc.json")` (or `use_luarc(".luarc.json")` in `build.ers`) at your LuaLS config.
-  - `LuaAnnotationLoader` automatically infers types from **both** EmmyLua/LuaLS `---@param`/`---@return`/`---@class`
-    annotations **and** unannotated plain `.lua` modules!
-  - Import directly: `import { calc_price } from "../lua/legacy_pricing.lua"`.
-- **Call compiled `.ers` from `.lua`**:
-  - Enable `EraRule.EmitAnnotations` and `EraRule.EmitMeta` in `build.ers` to emit inline EmmyLua
-    annotations, `meta/<project>.meta.lua`, and `.luarc.json` automatically.
+`ws.UseLuaRc(".luarc.json", loadStdLib: false)` reads project annotations and libraries while skipping built-in signatures. Use `ws.AddLuaLibrary("lua")` for a standalone folder. Match import paths in the runtime resolver. For example, `import { calc_discount } from "../lua/legacy_pricing.lua"` works with a script in `scripts/` and a sibling `lua/` folder. `add_rules(EraRule.EmitAnnotations, EraRule.EmitMeta)` in a build target with an output directory enables annotated Lua, `meta/<workspace>.meta.lua` and `.luarc.json`.

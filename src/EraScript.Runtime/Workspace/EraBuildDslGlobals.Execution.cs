@@ -609,6 +609,7 @@ public sealed partial class EraBuildDslGlobals
         };
 
     /// <summary>向 Lua 沙箱注入强类型构建常量表（<c>LuaTarget</c>/<c>EraRule</c>/<c>I18n</c>/<c>EraGenerator</c>/<c>ConfigKind</c>）。</summary>
+    [EraScript.Attributes.EraIgnore]
     public static void InstallConstantsToLua(LuaState state)
     {
         foreach (var (groupName, members) in BuiltInConstantGroups)
@@ -624,6 +625,7 @@ public sealed partial class EraBuildDslGlobals
     }
 
     /// <summary>向编译器 <see cref="HostTypeCatalog"/> 注册强类型构建常量表（成员类型均为 <c>string</c>，错写成员直接触发 <c>ERA206</c>）。</summary>
+    [EraScript.Attributes.EraIgnore]
     public static void RegisterConstantsToCatalog(HostTypeCatalog catalog)
     {
         foreach (var (groupName, members) in BuiltInConstantGroups)

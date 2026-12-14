@@ -75,3 +75,7 @@ public sealed partial class GuestProfile
         return true;
     }
 }
+
+/// <summary>仅收集此示例程序集内声明的绑定。宿主仍显式选择安装时机并提供实例。</summary>
+[EraRegistry]
+public static partial class CafeRegistry;

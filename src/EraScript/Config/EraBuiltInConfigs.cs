@@ -368,15 +368,7 @@ public sealed partial class EraLocationConfig
 /// </summary>
 public static class EraBuiltInConfigs
 {
-    public static IReadOnlyList<EraConfigKindDescriptor> AllDescriptors { get; } =
-    [
-        EraGameConfig.ConfigDescriptor,
-        EraCharaConfig.ConfigDescriptor,
-        EraTalentConfig.ConfigDescriptor,
-        EraFlagConfig.ConfigDescriptor,
-        EraItemConfig.ConfigDescriptor,
-        EraLocationConfig.ConfigDescriptor,
-    ];
+    public static IReadOnlyList<EraConfigKindDescriptor> AllDescriptors { get; } = EraBuiltInRegistry.AllDescriptors;
 
     public static IReadOnlyList<string> AllKinds { get; } =
         AllDescriptors.Select(d => d.Kind).ToArray();
@@ -387,3 +379,6 @@ public static class EraBuiltInConfigs
     public static EraConfigDesugarCatalog CreateDefaultDesugarCatalog() =>
         new(AllDescriptors);
 }
+
+[EraRegistry(BuiltInOnly = true)]
+internal static partial class EraBuiltInRegistry;

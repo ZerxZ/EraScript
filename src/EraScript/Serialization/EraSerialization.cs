@@ -37,6 +37,9 @@ public sealed class EraFormatterRegistry : IEraFormatterResolver
         return this;
     }
 
+    /// <summary>注册生成的嵌套类型，不覆盖宿主已经安装的格式化器。</summary>
+    public bool TryRegister<T>(IEraFormatter<T> formatter) => _formatters.TryAdd(typeof(T), formatter);
+
     public IEraFormatter<T>? GetFormatter<T>() =>
         _formatters.TryGetValue(typeof(T), out var found) ? (IEraFormatter<T>)found : null;
 }
@@ -80,6 +83,9 @@ public sealed class EraBuiltInFormatterResolver : IEraFormatterResolver
     {
         if (typeof(T) == typeof(bool)) return (IEraFormatter<T>)(object)BoolFormatter.Instance;
         if (typeof(T) == typeof(int)) return (IEraFormatter<T>)(object)IntFormatter.Instance;
+        if (typeof(T) == typeof(ushort)) return (IEraFormatter<T>)(object)UnsignedFormatter<ushort>.Instance;
+        if (typeof(T) == typeof(uint)) return (IEraFormatter<T>)(object)UnsignedFormatter<uint>.Instance;
+        if (typeof(T) == typeof(ulong)) return (IEraFormatter<T>)(object)UnsignedFormatter<ulong>.Instance;
         if (typeof(T) == typeof(long)) return (IEraFormatter<T>)(object)LongFormatter.Instance;
         if (typeof(T) == typeof(float)) return (IEraFormatter<T>)(object)FloatFormatter.Instance;
         if (typeof(T) == typeof(double)) return (IEraFormatter<T>)(object)DoubleFormatter.Instance;
@@ -107,6 +113,19 @@ public sealed class EraBuiltInFormatterResolver : IEraFormatterResolver
         public object? Serialize(int value, IEraLuaBackend backend, IEraFormatterResolver resolver) => value;
         public int Deserialize(object? value, IEraLuaBackend backend, IEraFormatterResolver resolver) =>
             value is null ? 0 : Convert.ToInt32(value, CultureInfo.InvariantCulture);
+    }
+
+    // 在仅支持 double 的 VM 上也能精确往返完整的 64 位无符号编号。
+    private sealed class UnsignedFormatter<T> : IEraFormatter<T> where T : struct, System.Numerics.IBinaryInteger<T>
+    {
+        public static readonly UnsignedFormatter<T> Instance = new();
+        public object Serialize(T value, IEraLuaBackend backend, IEraFormatterResolver resolver)
+        {
+            ulong number = ulong.CreateChecked(value);
+            return number > 9_007_199_254_740_991UL ? number.ToString(CultureInfo.InvariantCulture) : (double)number;
+        }
+        public T Deserialize(object? value, IEraLuaBackend backend, IEraFormatterResolver resolver) =>
+            T.CreateChecked(Convert.ToUInt64(value, CultureInfo.InvariantCulture));
     }
 
     private sealed class LongFormatter : IEraFormatter<long>

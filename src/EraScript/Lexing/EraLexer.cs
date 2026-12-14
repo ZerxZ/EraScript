@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Text;
 using EraScript.Ast;
 using EraScript.Diagnostics;
@@ -246,7 +247,7 @@ public static class EraLexer
             // 数字（含下划线分隔与十六进制 0x）
             if (char.IsAsciiDigit(c))
             {
-                ReadNumber(span, ref i, ref col, line, filePath, tokens);
+                ReadNumber(span, ref i, ref col, line, filePath, tokens, diagnostics);
                 continue;
             }
 
@@ -577,11 +578,35 @@ public static class EraLexer
         ref int col,
         int line,
         string filePath,
-        List<EraToken> tokens)
+        List<EraToken> tokens,
+        List<EraDiagnostic> diagnostics)
     {
         int startCol = col;
         var sb = new StringBuilder();
         bool isFloat = false;
+
+        void AddNumber(string text, SourceSpan sourceSpan, bool hex = false)
+        {
+            // 扫描器已限定字符集。只有接近数值上界的长字面量才需在解析器之前额外检查溢出。
+            bool valid;
+            if (hex)
+                valid = text.Length > 2 && (text.Length <= 2 + 16 ||
+                    long.TryParse(text.AsSpan(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _));
+            else if (isFloat)
+                valid = text.Length < 309 ||
+                    double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double d) && double.IsFinite(d);
+            else
+                valid = text.Length < 19 || long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out _);
+
+            if (!valid)
+            {
+                diagnostics.Add(new EraDiagnostic("ERA005", DiagnosticSeverity.Error,
+                    "数值字面量格式无效或超出可表示范围。", sourceSpan));
+                return;
+            }
+
+            tokens.Add(new EraToken(isFloat ? EraTokenKind.FloatLiteral : EraTokenKind.IntLiteral, text, sourceSpan));
+        }
 
         // 十六进制 0x...
         if (span[i] == '0' && i + 1 < span.Length && (span[i + 1] == 'x' || span[i + 1] == 'X'))
@@ -596,7 +621,7 @@ public static class EraLexer
                 col++;
             }
 
-            tokens.Add(new EraToken(EraTokenKind.IntLiteral, sb.ToString(), new SourceSpan(filePath, line, startCol, col - startCol)));
+            AddNumber(sb.ToString(), new SourceSpan(filePath, line, startCol, col - startCol), hex: true);
             return;
         }
 
@@ -627,9 +652,6 @@ public static class EraLexer
             }
         }
 
-        tokens.Add(new EraToken(
-            isFloat ? EraTokenKind.FloatLiteral : EraTokenKind.IntLiteral,
-            sb.ToString(),
-            new SourceSpan(filePath, line, startCol, col - startCol)));
+        AddNumber(sb.ToString(), new SourceSpan(filePath, line, startCol, col - startCol));
     }
 }

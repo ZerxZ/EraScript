@@ -19,7 +19,17 @@ public sealed record EraConfigFieldDescriptor(
     bool IsSymbolic,
     bool RecurseSymbolicObject,
     bool AllowRemoveVerb,
-    string Description);
+    string Description)
+{
+    public bool Required { get; init; }
+    public (long Min, long Max)? Range { get; init; }
+    public (long Min, long Max)? ElementRange { get; init; }
+    public (int Min, int Max)? Length { get; init; }
+
+    /// <summary>由源生成器复用水合读取器检查单个字面量，包括集合元素和映射值。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Func<Ast.EraExpr, bool>? AcceptsLiteral { get; init; }
+}
 
 /// <summary>复合多参数设置动词去糖规则（如 <c>set_range(min, max)</c> → <c>min</c> + <c>max</c>）。</summary>
 public sealed record EraConfigCompositeVerbDescriptor(
@@ -144,6 +154,10 @@ public sealed class EraConfigDesugarCatalog
         descriptor = null!;
         return false;
     }
+
+    public string ResolveFieldName(string? kind, string key) =>
+        TryGetDescriptor(kind, out var descriptor) && descriptor.Fields.TryGetValue(key, out var field)
+            ? field.Name : key;
 
     public bool IsSymbolicField(string? activeKind, string fieldKey, out bool recurseObject)
     {

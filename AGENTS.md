@@ -12,15 +12,23 @@
 ## 文档索引
 
 - 完整语言、Jai 特性、工作台与本地化规范：[docs/ERASCRIPT_SPEC.md](docs/ERASCRIPT_SPEC.md)
-- C# 与 `.ers` 双向交互指南：[docs/CSHARP_INTEROP.md](docs/CSHARP_INTEROP.md)
+- C# 与 `.ers`、`.erc`、`.erk` 双向交互指南：[docs/CSHARP_INTEROP.md](docs/CSHARP_INTEROP.md)
 - 多 Lua 标准目标与可插拔 VM 后端指南：[docs/BACKENDS_AND_TARGETS.md](docs/BACKENDS_AND_TARGETS.md)
 - Roslyn 源生成器、工作台与多格式本地化：[docs/GENERATORS_AND_LOCALIZATION.md](docs/GENERATORS_AND_LOCALIZATION.md)
-- 可视化编辑器与舞台预览（`EraScript.Studio`）：[docs/STUDIO_AND_VISUAL_EDITOR.md](docs/STUDIO_AND_VISUAL_EDITOR.md)
 - Lua / `.luarc.json` / EmmyLua 双向互操作实战：[docs/COOKBOOK_LUA_INTEROP.md](docs/COOKBOOK_LUA_INTEROP.md)
 - 传统 EraBasic 迁移至现代 `.erc`/`.erk`/`.ers` 指南：[docs/MIGRATION_FROM_ERABASIC.md](docs/MIGRATION_FROM_ERABASIC.md)
 - 社区 Mod 架构、四层沙箱安全与热重载规范：[docs/MODDING_AND_SECURITY.md](docs/MODDING_AND_SECURITY.md)
 - LSP、统一格式化器、源码级 DAP 调试与 `EraBundle` 预编译：[docs/LSP_AND_DEBUGGER.md](docs/LSP_AND_DEBUGGER.md)
 - 项目库演进路线图与文档总规划（v0.1 → v1.0）：[docs/ROADMAP.md](docs/ROADMAP.md)
+
+## 配置与口上变更的验证入口
+
+- `.erc` 的内置定义见 [EraBuiltInConfigs.cs](src/EraScript/Config/EraBuiltInConfigs.cs)，`mod.erc` 清单见 [EraModSystem.cs](src/EraScript/Modding/EraModSystem.cs)。字段、复合动词和映射动词的端到端用例见 [XmakeDslTests.cs](tests/EraScript.Tests/XmakeDslTests.cs)。
+- `.erk` 的钩子、命令、元数据与节奏标签见 [EraBuiltInKojo.cs](src/EraScript/Kojo/EraBuiltInKojo.cs)。检查 `SchemaOnly`、本地化、别名、命令安装与非默认后端，见 [ErkKojoTests.cs](tests/EraScript.Tests/ErkKojoTests.cs)。
+- `RegisterToCatalog` 配置静态目录。运行时安装和嵌入式 `EraLspWorkspace.ConfigureCatalog` 分别接入。改动内置高亮元数据后，从仓库根运行 `dotnet run --project src/EraScript.Lsp -- --generate-grammars . --format all` 并检查产物差异。
+- 示例和工具链分别参考 [星光咖啡馆](example/README.md) 与 [VS Code 扩展](tooling/vscode-erascript/README.md)。
+
+- 内置配置与口上清单由 `[EraRegistry(BuiltInOnly = true)]` 自动收集。按领域划分时使用 `[EraRegistryGroup]`。新增导出需检查 [Roslyn 诊断和增量测试](tests/EraScript.Tests/GeneratorDriverTests.cs) 与[跨后端契约](tests/EraScript.Tests/GeneratedContractsTests.cs)。
 
 ## 仓库 Skills（`skills/` 与 `.agents/skills/` 同步维护）
 
@@ -30,4 +38,4 @@
 - `skills/xmake-dsl-design/`（同步 `.agents/skills/xmake-dsl-design/`）：Xmake 风格声明式 DSL 规范（描述域/脚本域分离、隐式作用域栈、`set_`/`add_`/`remove_` 动词代数），指导 `build.ers`、纯 Xmake 风格 `.erc` 与 `mod.erc`（注：旧式关键字+花括号 `.erc` 语法已彻底废除）。
 - `skills/era-game-architecture/`（同步 `.agents/skills/era-game-architecture/`）：反绿皮现代 Era 游戏架构、精简 6 块对象优先 `.erc` 与三形态 `talent` 规范。
 - `skills/erascript-modding-and-tooling/`（同步 `.agents/skills/erascript-modding-and-tooling/`）：社区 Mod 系统（`mod.erc`/`mod.json`、`@base` 与 `@<mod>` VFS 四层沙箱、`EraHotReloadManager`）、`ers` CLI、LSP/DAP 源码调试、`EraBundle` 与 `.luarc.json`/Lua 双向混用指南。
-- `.agents/skills/erascript-dev/`（仅限本仓库）：维护与扩展 `EraScript` 编译器、类型推导、多 Lua 目标、源生成器与沙箱 VM 后端。
+- [`skills/erascript-dev/`](skills/erascript-dev/SKILL.md)（同步 `.agents/skills/erascript-dev/`，用于上游开发）：维护与扩展 `EraScript` 编译器、类型推导、多 Lua 目标、源生成器与沙箱 VM 后端。

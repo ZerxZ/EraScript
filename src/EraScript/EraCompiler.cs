@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using EraScript.Ast;
 using EraScript.CodeGen;
+using EraScript.Config;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
 using EraScript.Localization;
@@ -113,14 +114,17 @@ public sealed class EraCompiler
         allDiags.AddRange(partialDiags);
         allDiags.AddRange(typeResult.Diagnostics);
         allDiags.AddRange(ptDiags);
+        var baseEntries = EraConfigInheritance.ResolveFile(ast, allDiags.Add);
+        if (ast.FileKind == EraFileKind.Config)
+            EraConfigValidation.ValidateFile(ast, Catalog.ConfigDesugarCatalog, [], baseEntries, allDiags.Add);
         allDiags = diagOpts.Filter(allDiags);
 
-        if (typeResult.HasErrors || partialDiags.Any(d => d.Severity == DiagnosticSeverity.Error))
+        if (allDiags.Any(d => d.Severity == DiagnosticSeverity.Error))
         {
             return new EraCompileResult(false, ast, "", new EraSourceMap(filePath), allDiags, ptEntries, typeResult);
         }
 
-        var (luaCode, sourceMap) = LuaEmitter.Emit(ast, typeResult, opts);
+        var (luaCode, sourceMap) = LuaEmitter.Emit(ast, typeResult, opts, baseConfigEntries: baseEntries);
         var ok = new EraCompileResult(true, ast, luaCode, sourceMap, allDiags, ptEntries, typeResult);
 
         if (canCache)

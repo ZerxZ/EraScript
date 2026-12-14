@@ -16,17 +16,6 @@ public sealed partial class EraWorkspace
     private static bool HasResetInheritedDefaults(EraScriptFile ast) =>
         ast.Declarations.Any(d => d is DefaultsDecl { ResetInherited: true });
 
-    private static void AppendDefaultsEntries(List<ConfigEntry> target, DefaultsDecl def)
-    {
-        if (def.ResetInherited) target.Clear();
-        foreach (var e in def.Entries)
-        {
-            target.Add(def.TargetKind is not null && e.TargetKind is null
-                ? e with { TargetKind = def.TargetKind }
-                : e);
-        }
-    }
-
     /// <summary>
     /// 按由外向内（根目录 → 祖先目录 → 当前目录）顺序查找适用于 <paramref name="virtualPath"/> 的约定默认文件
     /// （<c>_defaults.erc</c> / <c>defaults.erc</c>）。若当前文件本身就是默认文件，则只继承严格更外层的祖先目录默认文件，天然无环。
@@ -134,50 +123,6 @@ public sealed partial class EraWorkspace
         return map;
     }
 
-    private static List<ConfigEntry> ResolveEntityExtendsEntries(
-        (string Kind, string Key) target,
-        Dictionary<(string Kind, string Key), (ConfigDecl Decl, string Path, List<ConfigEntry> Defaults)> allEntities,
-        Dictionary<string, List<EraDiagnostic>> diagsByPath)
-    {
-        var result = new List<ConfigEntry>();
-        var visited = new HashSet<(string Kind, string Key)> { target };
-        var cur = allEntities[target];
-
-        while (true)
-        {
-            var extEntry = cur.Decl.Entries.LastOrDefault(e => e.Key == "extends" && e.Value is StringLiteralExpr);
-            if (extEntry?.Value is not StringLiteralExpr baseKeyLit) break;
-
-            var baseKey = (target.Kind, baseKeyLit.Value);
-            if (!visited.Add(baseKey))
-            {
-                AddWorkspaceDiag(diagsByPath, cur.Path, new EraDiagnostic(
-                    "ERA229",
-                    DiagnosticSeverity.Error,
-                    $"配置实体 {target.Kind}(\"{target.Key}\") 检测到循环继承 extends(\"{baseKeyLit.Value}\")。",
-                    extEntry.Span));
-                break;
-            }
-
-            if (!allEntities.TryGetValue(baseKey, out var baseInfo))
-            {
-                AddWorkspaceDiag(diagsByPath, cur.Path, new EraDiagnostic(
-                    "ERA229",
-                    DiagnosticSeverity.Error,
-                    $"配置实体 {target.Kind}(\"{target.Key}\") 继承了不存在的基类 {target.Kind}(\"{baseKeyLit.Value}\")。",
-                    extEntry.Span));
-                break;
-            }
-
-            // 基类条目插在前面，使子类条目优先覆盖基类
-            var baseOwn = baseInfo.Decl.Entries.Where(e => e.Key != "extends").ToList();
-            result.InsertRange(0, baseOwn);
-            cur = baseInfo;
-        }
-
-        return result;
-    }
-
     private static void ValidateWorkspaceConfigIntegrity(
         List<int> orderedIndices,
         List<(BuildInput Input, EraScriptFile? Ast, IReadOnlyList<EraDiagnostic> ParseDiags)> parsedNodes,
@@ -229,7 +174,7 @@ public sealed partial class EraWorkspace
                         var knownOfKind = catalog.GetConfigKeys(kindLower);
                         if (!knownOfKind.Contains(baseLit.Value))
                         {
-                            // 仅在 ResolveEntityExtendsEntries 未报过该精确 Span 时补报（例如重复键实体上的悬空 extends）
+                            // 仅在 EraConfigInheritance 未报过该精确 Span 时补报（例如重复键实体上的悬空 extends）
                             bool alreadyReported = diagsByPath.TryGetValue(input.VirtualPath, out var existing) &&
                                 existing.Any(d => d.Code == "ERA229" && d.Span == entry.Span);
                             if (!alreadyReported)

@@ -1,39 +1,23 @@
 ---
 name: era-game-architecture
 description: >
-  Design modern Era / SLG / character-driven game systems in EraScript (.erc / .ers / .erk)
-  using object-first typed data models, 3-mode talents (bool / graded / enum), declarative
-  6-kind .erc configs, and text-first .erk kojo scripts. Explicitly rejects legacy EraBasic /
-  ERB / Emuera ork-tech patterns (numeric CSV arrays, RESULT/RESULTS globals, TRYCALLFORM,
-  GOTO). Use when designing game data schemas, character state models, turn/time loops, or
-  kojo systems in EraScript.
+  Design EraScript game data, character state, talent schemas, turn loops and dialogue hooks.
+  Use when splitting a game into .erc, .ers and .erk files or migrating numeric EraBasic tables.
 ---
 
-# Modern Era Game Architecture (Anti-Ork-Tech)
+# Character-driven games in EraScript
 
-Architectural guide for building Era-genre character & simulation games on EraScript without
-inheriting legacy EraBasic / Emuera technical debt.
+## Plan data and behavior separately
 
-## Non-Negotiable Anti-Ork-Tech Rules
-
-1. **Zero EraBasic/ERB legacy patterns**: never model or imitate `RESULT`/`RESULTS` global return
-   registers, `TRYCALLFORM` dynamic string-concatenated function dispatch, `FULLRESET` global
-   filter buckets, `GOTO`/`$LABEL` spaghetti jumps, or `#DIM` flat global scratchpads.
-2. **Zero parallel multi-dimensional CSV arrays**: legacy Era games had no objects and simulated
-   entities with 20 parallel numeric index tables (`Base`/`Abl`/`Exp`/`Palam`/`Source`/`Juel`/
-   `Mark`/`Equip`/`Tequip`/`FLAG`/`CFLAG`/`TFLAG`/`TCVAR`/`CSTR`). **Never clone those 20 CSV
-   tables as `.erc` keywords.** Use typed objects, structs/records, and nested maps instead.
-3. **Strictly English built-in keywords**: `.ers`, `.erc`, and `.erk` keywords and schema field
-   keys are strictly English ASCII; display text, names, labels, and dialogue support any Unicode
-   language.
-4. **Use `talent`, never `trait`**: the Era character quality/素質 concept is named `talent`
-   (`talent` block, `talents`, `add_talents`, `remove_talents`) to avoid colliding with the
-   programming-language `trait` concept.
+1. Choose stable entity keys. Map old numeric IDs to keys at the migration boundary. Keep one definition per entity and use typed objects for state. Return values directly instead of sharing `RESULT` registers.
+2. Split configuration by domain, such as `data/items.erc` and `data/locations.erc`, and by character under `data/chara/`. Share initial values in `_defaults.erc`. Put shared calculations in `scripts/` and dialogue under `kojo/<character-key>/`.
+3. Identify which state persists across sessions and which resets per scene. Keep static configuration, mutable character instances and serialized save data distinct. Use `[EraSerializable]` for supported host DTOs. Supply the in-game objects to the runtime before invoking their hooks.
+4. Use the built-in `talent` scope for character qualities. Built-in names use English spellings. Display text and registered aliases can use Unicode.
 
 ## Lean 6-Kind Object-First `.erc` Core
 
 Built-in `.erc` config blocks are intentionally restricted to **6 orthogonal kinds** (hosts can
-register additional domain-specific kinds via `HostTypeCatalog.RegisterConfigKind`):
+register additional domain-specific kinds via `[EraConfig]` and the generated `RegisterToCatalog`):
 
 | Kind | Role | Key Modern Fields |
 | :--- | :--- | :--- |
@@ -48,33 +32,22 @@ register additional domain-specific kinds via `HostTypeCatalog.RegisterConfigKin
 
 1. **`bool` (default)**: presence/absence quality (`"barista_ace"`, `"gentle"`). Declared in
    `chara` via `add_talents("barista_ace")` or `set_talent("barista_ace", true)`.
-2. **`graded`**: bounded integer spectrum (`kind: "graded"`, `min`, `max`, `default`, `labels`).
+2. **`graded`**: bounded integer spectrum (`set_kind(graded)`, `min`, `max`, `default`, `labels`).
    Example: `bravery` with `set_range(-1, 1)` (`-1`: 怯懦, `0`: 普通, `1`: 坚毅). Out-of-range
    values fail at compile time with `ERA222`.
-3. **`enum`**: closed string set (`kind: "enum"`, `values`, `labels`). Example: `element` with
+3. **`enum`**: closed string set (`set_kind("enum")`, `values`, `labels`). Example: `element` with
    `set_values("light", "dark", "earth", "water", "fire", "wind")`. Unknown values fail with `ERA222`.
 
 In `.ers` and `.erk`, `chara.talents.<key>` is statically typed according to its `talent` block
 (`bool`, `int`, or `string`).
 
-## 6 Modern Era System Pillars
+## Wire a scene
 
-1. **Object-First Entity Graph**: Characters, locations, and items are typed records/host objects,
-   not numeric index offsets into global arrays.
-2. **Explicit Save-State Lifetimes**: Separate persistent save state (`global` / `chara` flags),
-   per-day/session transient state, and per-scene local variables — never dump everything into
-   numbered `FLAG[102]` / `CFLAG:50`.
-3. **Structured Command & Hook Registry**: Register commands and narrative hooks declaratively
-   (`@Talk`, `@Event`, `@Command`, or host-registered hooks) with typed priority/conditions instead
-   of `TRYCALLFORM COM_ABLE{X}`.
-4. **Text-First `.erk` Kojo Separation**: Keep character dialogue and branching choices in `.erk`
-   (`@TALK`, `@KOJO`, `@IF`, `@CHOICE`, `@DO`, `@RETURN`), delegating non-trivial calculations to
-   `.ers` system modules.
-5. **Typed Schedule & Time-Slot Loop**: Model daily routines with named time slots (`morning`,
-   `afternoon`, `evening`) and location keys (`"counter"`, `"terrace"`), not opaque integer ticks.
-6. **Built-in Localization & Visual Tooling**: Every player-facing string in `.erc` (`name`, `desc`,
-   `bio`) and `.erk` dialogue flows automatically into ParaTranz JSON / PO / Godot CSV and
-   `EraScript.Studio`.
+- Define referenced characters, locations and talents in the same workspace. Use `set_relation(leo, 45)` and `set_schedule_slot(morning, counter)` for individual map entries. Check duplicate keys or numeric IDs (`ERA228`) and dangling references (`ERA229`).
+- In strict projects, place `@TALK(PRIORITY: 250, ONCE: true)` on the line above `@KOJO opening` in `.erk`. Use `@IF`, `@CHOICE` and `@DO` for local decisions. Keep reusable calculations in `.ers`. Use `@IMPORT` for script dependencies.
+- Decide whether the host should invoke every handler or stop at the first `true` return using `stopOnHandled: true`. Exercise both an eligible and a locked choice. The host implements `ask`, character dialogue and stage functions.
+- Extend the game with `[EraKojoHook]` for new events and `[EraKojoLibrary]` plus `[EraKojoCommand]` for actions. Register descriptors in each consuming catalog and install executable commands on the selected VM.
+- Check extracted `ParaTranzEntries` for dialogue, choice labels and translatable config fields. Mark custom text actions with `Localized = true`. Preserve placeholders and pacing tags in translations.
 
 ## References
 

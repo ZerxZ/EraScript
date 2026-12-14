@@ -48,7 +48,6 @@ public static partial class EraCliRunner
                 "fmt" or "format" => await RunFormatAsync(rest, stdout, stderr, ct),
                 "pack" => await RunPackAsync(rest, stdout, stderr, ct),
                 "dap" => await RunDapAsync(rest, stdout, stderr, ct),
-                "studio" => await RunStudioAsync(rest, stdout, stderr, ct),
                 _ => UnknownCommand(command, stderr),
             };
         }
@@ -94,8 +93,6 @@ public static partial class EraCliRunner
               ers dap [--port 4711]
                   启动 Debug Adapter Protocol (DAP) 调试适配器（省略 --port 时使用 Stdio）。
 
-              ers studio [dir] [--port 5270]
-                  启动本地可视化工作台 EraScript.Studio。
             """);
     }
 

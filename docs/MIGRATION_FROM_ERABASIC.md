@@ -45,7 +45,33 @@ content/
 
 ---
 
-## 3. 口上（`.ERB` → `.erk`）改写范式
+## 3. 分批迁移数据
+
+先建立可引用的实体，再迁移读取它们的脚本。下面三个作用域可放在不同文件中，一起交给工作台检查。
+
+```erc
+// data/talents.erc
+talent("lover")
+    set_kind(bool)
+    set_name("恋慕")
+
+// data/chara/_defaults.erc
+defaults("chara")
+    set_favor(0)
+    set_expressions(smile, happy)
+
+// data/chara/aria.erc
+chara("aria")
+    set_id(1)
+    set_name("艾莉娅")
+    add_talents(lover)
+```
+
+处理旧工程时，把块头改为 `chara("aria")`，字段改为 `set_name("艾莉娅")` 等调用。继承父实体用 `extends("key")`，共享默认值用 `_defaults.erc` 或 `includes("template.erc")`。旧式关键字加花括号的配置块已移除。`set_labels({ light: "光" })` 中的花括号属于对象值。
+
+布尔素質用 `add_talents`，分级和枚举素質用 `set_talent(key, value)`。`ERA207` 优先检查定义是否进入当前工作台，`ERA222` 检查取值，`ERA228` 检查重复键或 ID，`ERA229` 检查引用目标。
+
+## 4. 口上（`.ERB` → `.erk`）改写范式
 
 **旧 `.ERB`**：
 ```erb
@@ -79,4 +105,10 @@ ENDSELECT
         @DO self.favor += 5
 ```
 
-改写后可直接运行 `ers check content --strict` 与 `ers studio content` 实时校验并预览舞台效果。
+将口上放在 `kojo/aria/daily_greet.erk`，使目录名与角色键一致。宿主装载配置后提供角色实例、台词及 `ask` 处理器。`{player}` 是留给宿主替换的占位符，`${self.favor}` 才是脚本求值。按规范名 `Talk` 触发钩子。
+
+## 5. 迁移专属指令与验证
+
+- 游戏专属数据表用 `[EraConfig]` 定义字段和动词。专属事件用 `[EraKojoHook]`，演出函数用 `[EraKojoLibrary]` 与 `[EraKojoCommand]`。在工作台与宿主分别注册，见[生成器指南](GENERATORS_AND_LOCALIZATION.md)。
+- 先运行 `ers check content/data --strict`。如果内容依赖宿主 API，用同一套目录构建完整工程，再触发口上验证两个选项的好感变化。带构建脚本的示例可运行 `dotnet run --project example/EraScript.Example.csproj`。
+- 导出词条后用 `ers i18n validate translated.po source.po` 校验占位符和标签。

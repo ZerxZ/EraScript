@@ -1,89 +1,33 @@
 ---
 name: erascript
 description: >
-  Write EraScript (.ers / .erc / .erk) scripts, integrate EraScript with C# (.NET 10) hosts using
-  Roslyn source generators ([EraModule], [EraGlobal], [EraHostType], [EraSerializable], [EraConfig],
-  [EraKojoHook], [EraKojoLibrary]), configure EraRuntime / EraEngine across 6 Lua targets
-  (Lua51/LuaJIT/Lua52/Lua53/Lua54/Luau) and 4 sandboxed Lua VMs (LuaCSharp / NuLua / NLua / MoonSharp),
-  orchestrate EraWorkspace / Xmake-style build.ers metaprogramming, export/validate multi-format
-  localization (ParaTranz JSON, PO, CSV, TSV, Godot CSV), and fix ERA001-ERA401 diagnostics. Use
-  whenever creating or editing .ers / .erc / .erk files, binding C# APIs, custom .erc config schemas,
-  or custom .erk kojo hooks/commands to EraScript, or running EraWorkspace builds. Not for modifying
-  the EraScript compiler internals themselves (`erascript-dev`).
+  Write EraScript .ers, .erc and .erk content, bind C# hosts, add custom config and kojo
+  descriptors, build with EraWorkspace and diagnose compilation or localization issues.
+  Use for games and integrations that consume EraScript.
 ---
 
-# EraScript (`.ers` / `.erc` / `.erk`) — Modern EraBasic Language
+# EraScript authoring and host integration
 
-`EraScript` is a **Modern EraBasic** language family written in pure C# 14 / .NET 10 that
-compiles three cleanly separated file roles to **zero-Lua-stdlib** Lua across 6 Lua dialects
-and 4 pluggable VM backends:
+Start with the project's build script, neighboring content and host registrations. Check which catalog and VM the project uses before introducing new names.
 
-- **`.ers` (`EraFileKind.Script`) — Standalone Typed Lua Superset (Readability-First)**: Replaces legacy `.ERB`
-  system/logic scripts and works completely standalone via `EraRuntime.CreateStandalone()` /
-  `HostTypeCatalog.CreateStandalone()` with gradual type inference, intuitive `enum`/`record`/`partial class`/`interface`/`T[]`/`T?`/`Map<K, V>`/`Result<T, E>`,
-  Jai features, and Xmake-style `build.ers` metaprogramming. **User-defined `<T>` generic gymnastics and low-level
-  metatable/type-reflection ops (`setmetatable`/`getmetatable`/`rawget`/`rawset`/`rawequal`/`rawlen`/`typeof`/`keyof`)
-  are forbidden (`ERA223`)** to preserve immersive game-script readability. Native Lua syntax (`local`,
-  `then...end`, `for ... do ... end`, `repeat...until`, `obj:m()`, `..`, `#`, `--`) is **valid/legal**
-  for migration compatibility but **discouraged** (`ERA401` Info hint). Optional `StrictFileSeparation` enforces `ERA219`.
-- **`.erc` (`EraFileKind.Config`) — Pure Xmake-Style Declarative Character & Static Config**: Replaces legacy EraBasic
-  `*.csv` files with a lean, object-first **6-kind English-only core** (`game`, `chara`, `talent`,
-  `item`, `location`, `flag`) plus `mod` (`mod.erc`), `defaults(...)`, `no_auto_defaults()`, `includes(...)`,
-  `extends(...)`, `enum`, `const`, `#assert` (domain-specific kinds can be registered externally via
-  `HostTypeCatalog.RegisterConfigKind`). **Exclusively uses Xmake-style function-call declarative DSL**
-  (`chara("aria")`, `set_name("艾莉娅")`, `add_talents(gentle)`, `set_talent(bravery, 1)`, `extends("base_key")` —
-  **legacy brace config blocks like `chara "aria" { ... }`, `defaults { ... }`, and `include "..."` are abolished**,
-  and `.erc` introduces **zero lexer keywords**). Enforces 3-mode `talent` checking (`bool` / `graded` / `enum`
-  via `ERA222`), workspace duplicate/dangling-reference checks (`ERA228`/`ERA229`), and rejects top-level runtime logic (`ERA217`).
-- **`.erk` (`EraFileKind.Kojo`) — Modern EraBasic Text-First Kojo**: Replaces legacy
-  `PRINTFORMW`/`PRINTBUTTON`/`INPUT` boilerplate with unified **`@`-prefixed ALL-CAPS English directives**:
-  `//` and `/* */` comments, `@TALK(...)`/`@EVENT(...)` + `@KOJO name`, `@IMPORT`, plain narration lines (`>` escape),
-  `speaker.expr: text` & `.expr: text`, `${expr}` interpolation, `@IF`/`@ELSEIF`/`@ELSE`, `@MATCH`/`@CASE`,
-  `@RANDOM` (`[WEIGHT: n]`), `@WHILE`/`@BREAK`/`@CONTINUE`, `@CALL`/`@JUMP`, `@CHOICE ["id"] label [WHEN:/LOCK:/REASON:]`,
-  `@DO stmt` / `@DO { ... }`, and `@RETURN`. Compiles to canonical hook names (`Talk`/`Event`/`Command` or
-  host-registered hooks via `HostTypeCatalog.RegisterHookAttribute`), with full `ERA206`/`ERA207`/`ERA218`/`ERA228`
-  checking and automatic `kojo.<chara_key>.*` localization extraction.
+## Choose a file
 
-Type annotations are **always optional** (gradual inference + intuitive named types + built-in `Map<K, V>` & `Result<T, E>`),
-so scripts stay readable and immersive with zero generic gymnastics (`ERA223`).
+| File | Use | Important boundary |
+| --- | --- | --- |
+| `.erc` | Xmake-style configuration calls such as `chara("aria")` and `set_name("艾莉娅")` | Six built-in kinds, plus manifest or host descriptors. Top-level runtime logic triggers `ERA217` |
+| `.ers` | Reusable logic, modules and `build.ers` | `StrictFileSeparation` rejects configuration scopes and kojo hooks here (`ERA219`) |
+| `.erk` | Indented dialogue, choices, hooks and actions | Keep configuration in `.erc` (`ERA218`). Place character scenes under `kojo/<key>/` |
 
-Available sandboxed VM backends (`IEraLuaBackend`): `LuaCSharpBackend` (pure C# Lua 5.2, async),
-**`NuLuaBackend`** (`nuskey8/NuLua` 0.2.0 — native Lua 5.4 & Luau, async), `NLuaBackend` (native C Lua 5.4),
-and `MoonSharpBackend` (pure C# Lua 5.2/5.1).
+- Read [syntax and examples](references/syntax-and-generics.md) for inference, arrays, maps, results, defaults and dialogue. Use zero-based array indices and preserve map keys. Prefer `obj.method()`. Native Lua migration syntax may produce `ERA401`. Avoid custom generic declarations and metatable operations (`ERA223`).
+- Read [C# bindings and backends](references/csharp-interop-and-backends.md) for the analyzer reference, generated method names, runtime installation and Lua targets. `EraRuntime.CreateStandalone()` is for isolated logic. Use `new EraRuntime()` for game content or `EraEngine` for a pluggable VM. Keep Lua libraries disabled. Opt into the C# `Math`, `Str` and `Rng` modules with `UseCoreStd()`.
+- Read [workspace, localization and diagnostics](references/workspace-i18n-diagnostics.md) for build options, `build.ers`, output formats and diagnostic codes. Load all relevant config files before checking dependent scripts.
 
-## Workflow
+## Extend the host
 
-1. **Choose the right runtime entry point in C#:**
-   - Need **zero-`await` async suspension** in `.ers` (e.g. waiting on UI choices, animations,
-     duels) or Roslyn `[EraModule]` / `Workspace` metaprogramming → use `EraRuntime`
-     (`EraScript.Runtime`, backed by pure C# `LuaCSharp`, Lua 5.2).
-   - Need **native C Lua 5.4** speed or **cross-VM portability** (`NLuaBackend`,
-     `MoonSharpBackend`, `LuaCSharpBackend`, or custom `IEraLuaBackend`) → use `EraEngine`
-     (`EraScript.Runtime.Abstractions`).
-2. **Expose C# APIs with zero reflection (never hand-write boilerplate glue):**
-   - Add `<ProjectReference Include="...\EraScript.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />`.
-   - Put `[EraModule]`, `[EraGlobal]`, `[EraHostType]`, `[EraSerializable]`, or `[EraConfig]` on a `partial class` / `partial record`.
-   - For host APIs/objects (`[EraModule]` / `[EraGlobal]` / `[EraHostType]`), every script-compatible `public` method/property is automatically exported in `.ers` `snake_case` (stripping `Async` suffixes and `Era`/`Module` affixes). Use `[EraName("...")]` only for overrides and `[EraIgnore]` to opt out.
-   - For custom `.erc` schemas (`[EraConfig("recipe", RegistryName = "Recipes")]`), call `RecipeConfig.RegisterToCatalog(catalog)` so `.erc` Xmake desugaring, typed `.ers` `Recipes.<key>` schema export, `FromConfigDecl` hydration, and LSP completions/hover share one generated descriptor.
-   - Always call **both** `InstallToLua(rt.State)` (or `ToLuaTable()`) **and**
-     `RegisterToCatalog(rt.Compiler.Catalog)` so runtime and static type checking share one source of truth.
-3. **Write `.ers` scripts cleanly:**
-   - Prefer concise inferred code (`let x = 10`, `function wrap(x) { return { item: x } }`,
-     `{ best_score, tier }` shorthand properties); add explicit concrete types, `interface`,
-     `Map<K, V>`, or `Result<T, E>` where public APIs or contracts benefit from them (never
-     write user-defined `<T>` generics — `ERA223`).
-   - Use **double-quoted strings `"..."` + `{placeholder}`** for player-facing dialogue/UI so
-     `ParaTranzExtractor` captures them cleanly; reserve backtick templates `` `...${x}` `` for
-     debug logs / non-localized keys (avoiding `ERA301`).
-   - Use **0-based indexing** (`arr[0]`, `arr[^1]`, `arr[1..4]`); never shift indices manually for Lua.
-   - Use **dot calls `.`** everywhere (`obj.method(x)`, `dmg.smile("...")`); never write Lua `:` calls.
-   - Never call Lua built-ins (`os`, `io`, `debug`, `package`, `string`, `table`, `math`); they are
-     stripped by the sandbox. Use C# Opt-In `Math.*`, UTF-8 Rune-safe `Str.*`, and seedable `Rng.*`
-     via `.UseCoreStd()`.
-4. **Verify before finishing:**
-   - Run `dotnet test` on the host/test project (or `EraScript.Tests` if inside `EraScript`).
-   - Check `EraCompileResult.Diagnostics` (errors block emit; warnings like `ERA214` / `ERA301` /
-     `ERA302` / `ERA303` surface typos and broken i18n tags early).
+1. Reference `EraScript.Generators` as an analyzer. Use `partial` C# declarations. Prefer `[EraModule]`, `[EraGlobal]` or `[EraHostType]` for regular APIs and `[EraSerializable]` for save data.
+2. For a new `.erc` scope, use `[EraConfig("recipe", RegistryName = "Recipes")]`, `[EraConfigKey]` and field descriptors. For a new `.erk` event use `[EraKojoHook]`. For an action use `[EraKojoLibrary]` plus `[EraKojoCommand]`. Use `Localized = true` for a player-facing command's text.
+3. To combine several types, use `[EraRegistry]` on a top-level static partial class. For one domain use `[EraRegistry("Content")]` with `[EraRegistryGroup("Content")]` on participating types. Apply each generated `RegisterToCatalog` to the compiler, workspace and embedded LSP catalogs that parse this content. Install executable modules and command libraries into the actual VM with `InstallToLua` or `InstallToBackend`. A schema-only command needs a separate implementation. A custom context type also needs a registered type and a runtime value.
+4. Verify the feature through the project's real host. Check `compiled.Diagnostics` and `compiled.ParaTranzEntries`. Run `ers check <data-directory>` for self-contained configs. That command cannot reproduce project-specific registrations or execute `build.ers`.
 
 ## Core Patterns
 
@@ -117,7 +61,11 @@ public sealed partial class PlayerProfile
     public int LevelUp(int gain = 1) => Level += gain; // profile.level_up
 }
 
-// Registration
+```
+
+In the host async entry point, import `EraScript.Runtime` and register the two types.
+
+```csharp
 using var rt = new EraRuntime().UseCoreStd(rngSeed: 42);
 var api = new DuelApiModule();
 api.InstallToLua(rt.State);
@@ -129,7 +77,25 @@ rt.SetGlobal("profile", profile.ToLuaTable());
 rt.Compiler.Catalog.RegisterGlobal("profile", rt.Compiler.Catalog.NamedTypes["PlayerProfile"]);
 ```
 
-### 2. Idiomatic `.ers` Script (Gradual Inference + Jai + Narrative)
+### 2. Hooks and dialogue
+
+In a strict project, put the hook in `kojo/aria/opening.erk`. This example assumes the host installed `bgm`, `ask`, the dialogue handler and the character instance.
+
+```erk
+@TALK(PRIORITY: 250, ONCE: true)
+@KOJO opening
+    @BGM "morning_bossa"
+    .smile: 欢迎回来，{player}！
+    @CHOICE "latte" 点一杯拿铁
+        @DO aria.favor += 8
+    @CHOICE "later" 稍后再来
+        @RETURN false
+    @RETURN true
+```
+
+`@BGM "morning_bossa"` calls `bgm("morning_bossa")`. The host supplies `{player}`. Use `${aria.favor}` for an expression evaluated by the script. Keep translatable script text in quoted strings with placeholders. A backtick template in a localized call may trigger `ERA301`.
+
+With strict separation disabled, a hook can also be expressed as an `.ers` function. The following example additionally needs a `camera_zoom` binding and a registered character.
 
 ```ers
 enum DuelPhase { Draw, Standby, Main1, Battle, Main2, End }
@@ -193,7 +159,9 @@ ws.Define("MASTER_LP", 8000L);
 ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.ParaTranzJson);
 ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.GettextPo);
 ws.Options.ExportLocalizationFormats.Add(LocalizationFormat.GodotCsv);
-ws.AddBuildDirectory("scripts");
+ws.AddDataDirectory("data");
+ws.AddScriptDirectory("scripts");
+ws.AddKojoDirectory("kojo");
 var report = await ws.BuildAsync();
 ```
 
@@ -215,16 +183,3 @@ var report = await ws.BuildAsync();
 - **Forgetting a member in `switch #complete`** → compile error `ERA212` listing missing enum cases.
 - **Using `Map<int, T>` vs `T[]`** → `T[]` is 0-based (emitter shifts `+1` for Lua arrays);
   `Map<K, V>` preserves exact integer keys without `+1` shift.
-
-## References
-
-Load these only when you need detailed tables or examples:
-- `references/syntax-and-generics.md` — full `.ers` syntax, gradual inference, Jai features
-  (`defer`, `using`, `for`, `#assert`, `#run`, `#complete`, `#through`), and `.erc` config blocks.
-- `references/csharp-interop-and-backends.md` — Roslyn generator naming/type mapping, `EraRuntime`
-  vs `EraEngine`, `LuaTarget` matrix, `NuLuaBackend`/`LuaCSharpBackend`/`NLuaBackend`/`MoonSharpBackend`.
-- `references/workspace-i18n-diagnostics.md` — `EraWorkspace` & Xmake-style `build.ers` API,
-  5 localization formats (`LocalizationCodec`), and complete `ERA001`–`ERA401` diagnostic reference.
-- Related sibling skills: `xmake-dsl-design` (Xmake-style `build.ers` & pure Xmake `.erc` patterns),
-  `era-game-architecture` (modern anti-ork-tech Era game schemas & 3-mode `talent` design), and
-  `erascript-modding-and-tooling` (community Mods `mod.erc`/`mod.json`, VFS sandbox, `ers` CLI, LSP/DAP, `EraBundle`, Lua interop).

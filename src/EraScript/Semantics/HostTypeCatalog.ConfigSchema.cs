@@ -2,6 +2,7 @@ namespace EraScript.Semantics;
 
 public sealed partial class HostTypeCatalog
 {
+    /// <summary>
     /// 从 <c>.erc</c> 配置块 AST 自动推导并注册强类型 Schema 符号（<c>Flags</c> / <c>Items</c> / <c>Locations</c> /
     /// <c>Charas</c> / <c>Talents</c> / <c>Game</c>），合并继承的 <c>defaults</c>、实体 <c>extends</c> 与文件级 <c>const</c>，
     /// 并将 <c>flag</c> 同步至 <c>FlagBag</c>、将角色专属 <c>expressions</c> 同步至该角色表情白名单。
@@ -25,8 +26,9 @@ public sealed partial class HostTypeCatalog
 
         mergedEntries.AddRange(cfg.Entries);
 
-        var entryShape = InferConfigBlockShape(mergedEntries, cfg.Methods, constTypes);
         string kindLower = cfg.Kind.ToLowerInvariant();
+        _configDesugarCatalog.TryGetDescriptor(kindLower, out var descriptor);
+        var entryShape = InferConfigBlockShape(mergedEntries, cfg.Methods, constTypes, descriptor);
 
         // game 块无论是否带键名（如 game("starlight_cafe") 或 game { ... }）均统一注册到全局 Game
         if (kindLower == "game")
@@ -77,10 +79,8 @@ public sealed partial class HostTypeCatalog
             _globals[cfg.Key] = BuildCharacterTypeWithExpressions(cfg.Key, charaType, mergedEntries);
         }
 
-        string? registryName = _configDesugarCatalog.TryGetDescriptor(kindLower, out var desc) &&
-                               !string.IsNullOrEmpty(desc.RegistryName) &&
-                               !string.Equals(kindLower, "game", StringComparison.Ordinal)
-            ? desc.RegistryName
+        string? registryName = !string.IsNullOrEmpty(descriptor?.RegistryName)
+            ? descriptor.RegistryName
             : MapConfigKindToRegistryName(kindLower);
         if (registryName is not null)
         {
@@ -152,7 +152,8 @@ public sealed partial class HostTypeCatalog
     private static ObjectShapeType InferConfigBlockShape(
         IReadOnlyList<Ast.ConfigEntry> entries,
         IReadOnlyList<Ast.FunctionDecl> methods,
-        IReadOnlyDictionary<string, EraType>? constTypes)
+        IReadOnlyDictionary<string, EraType>? constTypes,
+        Config.EraConfigKindDescriptor? descriptor)
     {
         var fields = new Dictionary<string, EraType>(StringComparer.Ordinal);
         foreach (var entry in entries)
@@ -164,7 +165,11 @@ public sealed partial class HostTypeCatalog
                 fieldKey = fieldKey[(uIdx + 1)..];
             }
 
-            fields[fieldKey] = InferStaticConfigExprType(entry.Value, constTypes);
+            // 空数组没有首项可供推断，浮点列表的第一项也可能恰好写成整数。
+            fields[fieldKey] = descriptor is not null && descriptor.Fields.TryGetValue(fieldKey, out var field)
+                && field.IsArray && !field.IsMap && field.ValueType != EraType.Any
+                ? new ArrayType(field.ValueType)
+                : InferStaticConfigExprType(entry.Value, constTypes);
         }
 
         foreach (var method in methods)
@@ -219,28 +224,6 @@ public sealed partial class HostTypeCatalog
     public static EraTalentDefinition ParseTalentDefinitionFromConfig(Ast.ConfigDecl cfg) =>
         Config.EraTalentConfig.FromConfigDecl(cfg).ToTalentDefinition();
 
-    internal static bool TryReadConstInt(Ast.EraExpr expr, out int value)
-    {
-        if (expr is Ast.IntLiteralExpr il)
-        {
-            value = (int)il.Value;
-            return true;
-        }
-
-        if (expr is Ast.UnaryExpr { Operator: "-", Operand: Ast.IntLiteralExpr neg })
-        {
-            value = (int)-neg.Value;
-            return true;
-        }
-
-        if (expr is Ast.UnaryExpr { Operator: "+", Operand: Ast.IntLiteralExpr pos })
-        {
-            value = (int)pos.Value;
-            return true;
-        }
-
-        value = 0;
-        return false;
-    }
-
+    internal static bool TryReadConstInt(Ast.EraExpr expr, out int value) =>
+        Config.EraConfigAstReader.TryReadInt(expr, out value);
 }

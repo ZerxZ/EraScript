@@ -213,38 +213,3 @@ public sealed class ErcFieldItem
     public List<string>? ArrayValues { get; set; }
     public string? RawExpr { get; set; }
 }
-
-// ==================== 工作区全局元数据（供下拉补全与预览联动） ====================
-
-public sealed class StudioProjectMetadata
-{
-    public List<StudioCharacterSummary> Characters { get; set; } = [];
-    public List<StudioNamedEntry> Talents { get; set; } = [];
-    public List<StudioNamedEntry> Locations { get; set; } = [];
-    public List<StudioNamedEntry> Items { get; set; } = [];
-    public List<StudioNamedEntry> Flags { get; set; } = [];
-    public List<string> Expressions { get; set; } = [];
-}
-
-public sealed class StudioCharacterSummary
-{
-    public string Key { get; set; } = "";
-    public string Name { get; set; } = "";
-    public string CallName { get; set; } = "";
-    public string Bio { get; set; } = "";
-    public double Favor { get; set; }
-    public List<string> Talents { get; set; } = [];
-    public string FilePath { get; set; } = "";
-}
-
-public sealed class StudioNamedEntry
-{
-    public string Key { get; set; } = "";
-    public string Name { get; set; } = "";
-    public string Desc { get; set; } = "";
-    public string? Kind { get; set; }
-    public int? Min { get; set; }
-    public int? Max { get; set; }
-    public List<string>? Values { get; set; }
-    public Dictionary<string, string>? Labels { get; set; }
-}

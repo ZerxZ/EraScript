@@ -150,14 +150,9 @@ internal static class Program
 
         // A. 安装 Roslyn 源生成器零反射生成的 C# 模块、全局函数与宿主类型
         var cafeApi = new CafeApiModule();
-        cafeApi.InstallToLua(rt.State);
-        CafeApiModule.RegisterToCatalog(rt.Compiler.Catalog);
-
         var stage = new CafeStageGlobals();
-        stage.InstallToLua(rt.State);
-        CafeStageGlobals.RegisterToCatalog(rt.Compiler.Catalog);
-
-        GuestProfile.RegisterToCatalog(rt.Compiler.Catalog);
+        CafeRegistry.RegisterToCatalog(rt.Compiler.Catalog);
+        CafeRegistry.InstallToLua(rt.State, cafeApi, stage);
         var guest = new GuestProfile { Name = "星野", Coins = 300, Reputation = 10 };
         rt.SetGlobal("guest", guest.ToLuaTable());
         rt.Compiler.Catalog.RegisterGlobal("guest", rt.Compiler.Catalog.NamedTypes["GuestProfile"]);
@@ -468,14 +463,9 @@ internal static class Program
 
         // 安装宿主绑定（与本体一致）
         var cafeApi = new CafeApiModule();
-        cafeApi.InstallToLua(rt.State);
-        CafeApiModule.RegisterToCatalog(rt.Compiler.Catalog);
-
         var stage = new CafeStageGlobals();
-        stage.InstallToLua(rt.State);
-        CafeStageGlobals.RegisterToCatalog(rt.Compiler.Catalog);
-
-        GuestProfile.RegisterToCatalog(rt.Compiler.Catalog);
+        CafeRegistry.RegisterToCatalog(rt.Compiler.Catalog);
+        CafeRegistry.InstallToLua(rt.State, cafeApi, stage);
         var guest = new GuestProfile { Name = "星野", Coins = 300, Reputation = 10 };
         rt.SetGlobal("guest", guest.ToLuaTable());
         rt.Compiler.Catalog.RegisterGlobal("guest", rt.Compiler.Catalog.NamedTypes["GuestProfile"]);

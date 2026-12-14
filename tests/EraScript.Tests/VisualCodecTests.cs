@@ -4,7 +4,7 @@ using Xunit;
 
 namespace EraScript.Tests;
 
-public sealed class VisualStudioCodecTests
+public sealed class VisualCodecTests
 {
     [Fact]
     public void ErkVisualCodec_RoundTripsSource_BuildsFlowGraph_And_ComputesStageSnapshot()

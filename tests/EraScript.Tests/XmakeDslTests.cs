@@ -680,7 +680,7 @@ public sealed class XmakeDslTests
         // 4. EraLspFeatures 自动共享同一份 [EraConfig] 描述符（顶层块补全、块内动词补全、悬停文档、参数签名提示）
         var lspWs = new EraLspWorkspace { ConfigureCatalog = RecipeTestConfig.RegisterToCatalog };
         var lsp = new EraLspFeatures(lspWs);
-        string uri = EraLspWorkspace.FilePathToUri(Path.Combine(Path.GetTempPath(), "lsp_recipes.erc"));
+        string uri = EraLspWorkspace.FilePathToUri(Path.Combine(Path.GetTempPath(), "EraScript-" + Guid.NewGuid().ToString("N"), "lsp_recipes.erc"));
         const string lspSrc = """
             recipe("latte")
                 set_temp_range(65, 85)

@@ -1,6 +1,5 @@
 using System.Globalization;
 using EraScript.Ast;
-using EraScript.Semantics;
 
 namespace EraScript.Config;
 
@@ -9,6 +8,10 @@ namespace EraScript.Config;
 /// </summary>
 public static class EraConfigAstReader
 {
+    internal static bool IsScalarLiteral(EraExpr expr) =>
+        expr is StringLiteralExpr or IntLiteralExpr or FloatLiteralExpr or BoolLiteralExpr
+            or UnaryExpr { Operator: "-" or "+", Operand: IntLiteralExpr or FloatLiteralExpr };
+
     public static bool TryReadString(EraExpr expr, out string value)
     {
         switch (expr)
@@ -25,8 +28,26 @@ public static class EraConfigAstReader
         }
     }
 
-    public static bool TryReadInt(EraExpr expr, out int value) =>
-        HostTypeCatalog.TryReadConstInt(expr, out value);
+    public static bool TryReadInt(EraExpr expr, out int value)
+    {
+        bool ok = TryReadLong(expr, out long number) && number is >= int.MinValue and <= int.MaxValue;
+        value = ok ? (int)number : 0;
+        return ok;
+    }
+
+    public static bool TryReadUInt(EraExpr expr, out uint value)
+    {
+        bool ok = TryReadLong(expr, out long number) && number is >= 0 and <= uint.MaxValue;
+        value = ok ? (uint)number : 0;
+        return ok;
+    }
+
+    public static bool TryReadUShort(EraExpr expr, out ushort value)
+    {
+        bool ok = TryReadLong(expr, out long number) && number is >= 0 and <= ushort.MaxValue;
+        value = ok ? (ushort)number : (ushort)0;
+        return ok;
+    }
 
     public static bool TryReadLong(EraExpr expr, out long value)
     {
@@ -35,7 +56,7 @@ public static class EraConfigAstReader
             case IntLiteralExpr i:
                 value = i.Value;
                 return true;
-            case UnaryExpr { Operator: "-", Operand: IntLiteralExpr neg }:
+            case UnaryExpr { Operator: "-", Operand: IntLiteralExpr neg } when neg.Value != long.MinValue:
                 value = -neg.Value;
                 return true;
             case UnaryExpr { Operator: "+", Operand: IntLiteralExpr pos }:
@@ -49,9 +70,9 @@ public static class EraConfigAstReader
 
     public static bool TryReadUlong(EraExpr expr, out ulong value)
     {
-        if (expr is IntLiteralExpr { Value: >= 0 } iv)
+        if (TryReadLong(expr, out long number) && number >= 0)
         {
-            value = (ulong)iv.Value;
+            value = (ulong)number;
             return true;
         }
 
@@ -67,24 +88,30 @@ public static class EraConfigAstReader
 
     public static bool TryReadDouble(EraExpr expr, out double value)
     {
-        switch (expr)
+        if (TryReadLong(expr, out long number))
         {
-            case FloatLiteralExpr f:
-                value = f.Value;
-                return true;
-            case IntLiteralExpr i:
-                value = i.Value;
-                return true;
-            case UnaryExpr { Operator: "-", Operand: FloatLiteralExpr nf }:
-                value = -nf.Value;
-                return true;
-            case UnaryExpr { Operator: "-", Operand: IntLiteralExpr ni }:
-                value = -ni.Value;
-                return true;
-            default:
-                value = 0;
-                return false;
+            value = number;
+            return true;
         }
+
+        value = expr switch
+        {
+            FloatLiteralExpr f => f.Value,
+            UnaryExpr { Operator: "-", Operand: FloatLiteralExpr f } => -f.Value,
+            UnaryExpr { Operator: "+", Operand: FloatLiteralExpr f } => f.Value,
+            _ => double.NaN,
+        };
+        if (double.IsFinite(value)) return true;
+
+        value = 0;
+        return false;
+    }
+
+    public static bool TryReadSingle(EraExpr expr, out float value)
+    {
+        bool ok = TryReadDouble(expr, out double number) && float.IsFinite((float)number);
+        value = ok ? (float)number : 0;
+        return ok;
     }
 
     public static bool TryReadBool(EraExpr expr, out bool value)
@@ -113,9 +140,15 @@ public static class EraConfigAstReader
             return true;
         }
 
-        if (expr is FloatLiteralExpr fv)
+        if (TryReadLong(expr, out long wide))
         {
-            value = fv.Value;
+            value = wide;
+            return true;
+        }
+
+        if (TryReadDouble(expr, out double number))
+        {
+            value = number;
             return true;
         }
 
@@ -141,117 +174,99 @@ public static class EraConfigAstReader
         return false;
     }
 
-    public static IReadOnlyList<string> ReadStringList(EraExpr expr)
-    {
-        if (TryReadString(expr, out string single))
-        {
-            return [single];
-        }
+    public delegate bool LiteralReader<T>(EraExpr expr, out T value);
 
-        if (expr is ArrayLiteralExpr arr)
+    /// <summary>按源码顺序读取单值或数组。遇到无法静态读取的元素时不返回残缺的列表。</summary>
+    public static bool TryReadList<T>(EraExpr expr, LiteralReader<T> read, out List<T> items)
+    {
+        if (expr is ArrayLiteralExpr array)
         {
-            var list = new List<string>(arr.Elements.Count);
-            foreach (var el in arr.Elements)
+            items = new List<T>(array.Elements.Count);
+            foreach (var element in array.Elements)
             {
-                if (!el.IsSpread && TryReadString(el.Expression, out string item))
+                if (element.IsSpread || !read(element.Expression, out T item))
                 {
-                    list.Add(item);
+                    items.Clear();
+                    return false;
                 }
+                items.Add(item);
             }
-
-            return list;
+            return true;
         }
 
-        return [];
+        bool ok = read(expr, out T single);
+        items = ok ? [single] : [];
+        return ok;
     }
 
-    public static void ApplyStringCollection(ICollection<string> target, CollectionOp op, EraExpr expr)
+    public static void ApplyCollection<T>(ICollection<T> target, CollectionOp op, EraExpr expr, LiteralReader<T> read)
     {
-        var items = ReadStringList(expr);
-        switch (op)
+        if (!TryReadList(expr, read, out var items)) return;
+
+        if (op == CollectionOp.Remove)
         {
-            case CollectionOp.Set:
-                target.Clear();
-                foreach (string s in items) target.Add(s);
-                break;
-            case CollectionOp.Add:
-                foreach (string s in items) target.Add(s);
-                break;
-            case CollectionOp.Remove:
-                foreach (string s in items) target.Remove(s);
-                break;
+            // 与 Lua 发射端一致，移除所有匹配项，其余项保留原顺序和重数。
+            if (target is List<T> list)
+            {
+                var removed = items.ToHashSet();
+                list.RemoveAll(removed.Contains);
+            }
+            else
+            {
+                foreach (T item in items)
+                    while (target.Remove(item)) { }
+            }
+            return;
         }
+
+        if (op == CollectionOp.Set) target.Clear();
+        foreach (T item in items) target.Add(item);
     }
 
-    public static string[] ApplyStringArray(string[]? current, CollectionOp op, EraExpr expr)
+    public static T[] ApplyArray<T>(T[]? current, CollectionOp op, EraExpr expr, LiteralReader<T> read)
     {
-        var list = current is { Length: > 0 } ? new List<string>(current) : [];
-        ApplyStringCollection(list, op, expr);
+        if (op == CollectionOp.Set)
+            return TryReadList(expr, read, out var items) ? items.ToArray() : current ?? [];
+
+        var list = current is { Length: > 0 } ? new List<T>(current) : [];
+        ApplyCollection(list, op, expr, read);
         return list.ToArray();
     }
 
-    public static void ApplyStringMap(IDictionary<string, string> target, CollectionOp op, EraExpr expr)
+    public static IReadOnlyList<string> ReadStringList(EraExpr expr) =>
+        TryReadList<string>(expr, TryReadString, out var items) ? items : [];
+
+    public static void ApplyStringCollection(ICollection<string> target, CollectionOp op, EraExpr expr) =>
+        ApplyCollection(target, op, expr, TryReadString);
+
+    public static string[] ApplyStringArray(string[]? current, CollectionOp op, EraExpr expr) =>
+        ApplyArray(current, op, expr, TryReadString);
+
+    public static void ApplyMap<T>(IDictionary<string, T> target, CollectionOp op, EraExpr expr, LiteralReader<T> read)
     {
-        if (op == CollectionOp.Set) target.Clear();
         if (op == CollectionOp.Remove)
         {
-            foreach (string k in ReadStringList(expr)) target.Remove(k);
+            foreach (string key in ReadStringList(expr)) target.Remove(key);
             return;
         }
 
-        if (expr is ObjectLiteralExpr obj)
-        {
-            foreach (var entry in obj.Entries)
-            {
-                if (!entry.IsSpread && !string.IsNullOrEmpty(entry.Key) && TryReadString(entry.Value, out string val))
-                {
-                    target[entry.Key!] = val;
-                }
-            }
-        }
-    }
-
-    public static void ApplyIntMap(IDictionary<string, int> target, CollectionOp op, EraExpr expr)
-    {
+        if (expr is not ObjectLiteralExpr obj) return;
         if (op == CollectionOp.Set) target.Clear();
-        if (op == CollectionOp.Remove)
+        foreach (var entry in obj.Entries)
         {
-            foreach (string k in ReadStringList(expr)) target.Remove(k);
-            return;
-        }
-
-        if (expr is ObjectLiteralExpr obj)
-        {
-            foreach (var entry in obj.Entries)
-            {
-                if (!entry.IsSpread && !string.IsNullOrEmpty(entry.Key) && TryReadInt(entry.Value, out int val))
-                {
-                    target[entry.Key!] = val;
-                }
-            }
+            if (!entry.IsSpread && !string.IsNullOrEmpty(entry.Key) && read(entry.Value, out T value))
+                target[entry.Key] = value;
         }
     }
 
-    public static void ApplyDoubleMap(IDictionary<string, double> target, CollectionOp op, EraExpr expr)
-    {
-        if (op == CollectionOp.Set) target.Clear();
-        if (op == CollectionOp.Remove)
-        {
-            foreach (string k in ReadStringList(expr)) target.Remove(k);
-            return;
-        }
+    public static void ApplyStringMap(IDictionary<string, string> target, CollectionOp op, EraExpr expr) =>
+        ApplyMap(target, op, expr, TryReadString);
 
-        if (expr is ObjectLiteralExpr obj)
-        {
-            foreach (var entry in obj.Entries)
-            {
-                if (!entry.IsSpread && !string.IsNullOrEmpty(entry.Key) && TryReadDouble(entry.Value, out double val))
-                {
-                    target[entry.Key!] = val;
-                }
-            }
-        }
-    }
+    public static void ApplyIntMap(IDictionary<string, int> target, CollectionOp op, EraExpr expr) =>
+        ApplyMap(target, op, expr, TryReadInt);
+
+    public static void ApplyDoubleMap(IDictionary<string, double> target, CollectionOp op, EraExpr expr) =>
+        ApplyMap(target, op, expr, TryReadDouble);
 
     public static void ApplyObjectMap(IDictionary<string, object?> target, CollectionOp op, EraExpr expr)
     {

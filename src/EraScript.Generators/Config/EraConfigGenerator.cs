@@ -1,8 +1,8 @@
+using static EraScript.Generators.GeneratorSymbols;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
-using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -43,25 +43,13 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
     private enum FieldHydrationKind
     {
         None,
-        String,
-        Int,
-        NullableInt,
-        Long,
-        NullableLong,
-        Ulong,
-        NullableUlong,
-        Double,
-        NullableDouble,
-        Bool,
-        NullableBool,
+        Scalar,
         ScalarObject,
         Enum,
-        StringCollection,
-        StringArray,
+        Collection,
+        Array,
         StringConstructibleCollection,
-        StringMap,
-        IntMap,
-        DoubleMap,
+        Map,
         ObjectMap,
     }
 
@@ -121,6 +109,8 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
         public string FieldKey = "";
         public string CsType = "";
         public string ElemCsType = "";
+        public string Reader = "";
+        public string Constraints = "";
         public string EraTypeExpr = "global::EraScript.Semantics.EraType.Any";
         public FieldHydrationKind Hydration = FieldHydrationKind.None;
         public bool HasSetter;
@@ -141,6 +131,8 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
                    FieldKey == other.FieldKey &&
                    CsType == other.CsType &&
                    ElemCsType == other.ElemCsType &&
+                   Reader == other.Reader &&
+                   Constraints == other.Constraints &&
                    EraTypeExpr == other.EraTypeExpr &&
                    Hydration == other.Hydration &&
                    HasSetter == other.HasSetter &&
@@ -210,7 +202,7 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol typeSymbol) return null;
         if (typeSymbol.IsAbstract || typeSymbol.IsStatic || typeSymbol.IsGenericType) return null;
-        if (typeSymbol.ContainingType is not null) return null;
+        if (typeSymbol.ContainingType is not null || !GeneratorSymbols.IsPartial(typeSymbol)) return null;
 
         var cfgAttr = ctx.Attributes.FirstOrDefault();
         if (cfgAttr is null) return null;
@@ -311,7 +303,7 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
             }
 
             var fieldAttr = GetAttribute(prop, EraConfigFieldAttr);
-            var (hydration, eraTypeExpr, isCollectionArray, isMap, mapValEraTypeExpr, elemCsType) = ClassifyFieldType(prop.Type);
+            var (hydration, eraTypeExpr, isCollectionArray, isMap, mapValEraTypeExpr, elemCsType, reader) = ClassifyFieldType(prop.Type);
 
             bool isArray = isCollectionArray || (fieldAttr is not null && GetNamedBool(fieldAttr, "IsArray", false));
             bool isSymbolic = fieldAttr is not null && GetNamedBool(fieldAttr, "Symbolic", false);
@@ -320,9 +312,23 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
             string fieldDesc = (fieldAttr is not null ? GetNamedString(fieldAttr, "Description") : null)
                                ?? ExtractXmlSummary(prop)
                                ?? $"设置 {fieldKey}。";
+            var constraints = new List<string>();
+            if (FindAttribute(prop, "Required") is not null)
+            {
+                constraints.Add("Required = true");
+                fieldDesc += " 必填。";
+            }
+            foreach (var (rule, label) in new[] { ("Range", "范围"), ("Length", "长度"), ("ElementRange", "元素范围") })
+            {
+                if (FindAttribute(prop, rule) is not { ConstructorArguments.Length: 2 } bounds) continue;
+                string min = bounds.ConstructorArguments[0].ToCSharpString();
+                string max = bounds.ConstructorArguments[1].ToCSharpString();
+                constraints.Add($"{rule} = ({min}, {max})");
+                fieldDesc += $" {label} [{min}, {max}]。";
+            }
             string[] fieldAliases = fieldAttr is not null ? GetNamedStringArray(fieldAttr, "Aliases") : Array.Empty<string>();
             string setSnippet = (fieldAttr is not null ? GetNamedString(fieldAttr, "Snippet") : null)
-                                ?? BuildDefaultSetSnippet(fieldKey, hydration, isArray, isMap, isSymbolic);
+                                ?? BuildDefaultSetSnippet(fieldKey, eraTypeExpr, isArray, isMap, isSymbolic);
 
             var fieldModel = new FieldModel
             {
@@ -330,6 +336,8 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
                 FieldKey = fieldKey,
                 CsType = prop.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 ElemCsType = elemCsType,
+                Reader = reader,
+                Constraints = string.Join(", ", constraints),
                 EraTypeExpr = eraTypeExpr,
                 Hydration = hydration,
                 HasSetter = hasSetter,
@@ -380,106 +388,80 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
         return model;
     }
 
-    private static (FieldHydrationKind Hydration, string EraTypeExpr, bool IsArray, bool IsMap, string MapValEraTypeExpr, string ElemCsType) ClassifyFieldType(ITypeSymbol type)
+    private const string EraInt = "global::EraScript.Semantics.EraType.Int";
+    private const string EraFloat = "global::EraScript.Semantics.EraType.Float";
+    private const string EraBool = "global::EraScript.Semantics.EraType.Bool";
+    private const string EraString = "global::EraScript.Semantics.EraType.String";
+    private const string EraAny = "global::EraScript.Semantics.EraType.Any";
+    private const string AstReader = "global::EraScript.Config.EraConfigAstReader.";
+
+    // 标量、数组元素、映射值共用这一份类型映射，校验和水合也调用同一个读取器。
+    private static (string EraType, string Reader) ClassifyScalar(ITypeSymbol type) => type.SpecialType switch
     {
-        const string EraInt = "global::EraScript.Semantics.EraType.Int";
-        const string EraFloat = "global::EraScript.Semantics.EraType.Float";
-        const string EraBool = "global::EraScript.Semantics.EraType.Bool";
-        const string EraString = "global::EraScript.Semantics.EraType.String";
-        const string EraAny = "global::EraScript.Semantics.EraType.Any";
+        SpecialType.System_String => (EraString, "TryReadString"),
+        SpecialType.System_Int32 => (EraInt, "TryReadInt"),
+        SpecialType.System_UInt16 => (EraInt, "TryReadUShort"),
+        SpecialType.System_UInt32 => (EraInt, "TryReadUInt"),
+        SpecialType.System_Int64 => (EraInt, "TryReadLong"),
+        SpecialType.System_UInt64 => (EraInt, "TryReadUlong"),
+        SpecialType.System_Single => (EraFloat, "TryReadSingle"),
+        SpecialType.System_Double => (EraFloat, "TryReadDouble"),
+        SpecialType.System_Boolean => (EraBool, "TryReadBool"),
+        _ => (EraAny, ""),
+    };
 
-        if (type is INamedTypeSymbol nullable &&
-            nullable.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
-            nullable.TypeArguments.Length == 1)
+    private static (FieldHydrationKind Hydration, string EraTypeExpr, bool IsArray, bool IsMap,
+        string MapValEraTypeExpr, string ElemCsType, string Reader) ClassifyFieldType(ITypeSymbol type)
+    {
+        var named = type as INamedTypeSymbol;
+        bool nullable = named?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+        var scalar = nullable ? named!.TypeArguments[0] : type;
+        var (eraType, reader) = ClassifyScalar(scalar);
+        if (reader.Length > 0)
+            return (FieldHydrationKind.Scalar, eraType, false, false, EraAny, "", reader);
+        if (scalar.SpecialType == SpecialType.System_Object)
+            return (FieldHydrationKind.ScalarObject, EraAny, false, false, EraAny, "", "");
+        if (scalar.TypeKind == TypeKind.Enum)
+            return (nullable ? FieldHydrationKind.None : FieldHydrationKind.Enum, EraString, false, false, EraAny, "", "");
+
+        string? defName = named?.ConstructedFrom.ToDisplayString();
+        bool isCollection = defName is "System.Collections.Generic.List<T>" or "System.Collections.Generic.HashSet<T>"
+            or "System.Collections.Generic.ICollection<T>" or "System.Collections.Generic.IList<T>";
+        bool isMap = defName is ("System.Collections.Generic.Dictionary<TKey, TValue>" or "System.Collections.Generic.IDictionary<TKey, TValue>")
+            && named!.TypeArguments[0].SpecialType == SpecialType.System_String;
+
+        ITypeSymbol? element = type is IArrayTypeSymbol { Rank: 1 } array ? array.ElementType
+            : isCollection ? named!.TypeArguments[0]
+            : isMap ? named!.TypeArguments[1] : null;
+        if (element is not null)
         {
-            var inner = nullable.TypeArguments[0];
-            return inner.SpecialType switch
+            string elemName = element.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            var (elementType, elementReader) = ClassifyScalar(element);
+            if (isMap)
             {
-                SpecialType.System_Int32 => (FieldHydrationKind.NullableInt, EraInt, false, false, EraAny, ""),
-                SpecialType.System_Int64 => (FieldHydrationKind.NullableLong, EraInt, false, false, EraAny, ""),
-                SpecialType.System_UInt64 => (FieldHydrationKind.NullableUlong, EraInt, false, false, EraAny, ""),
-                SpecialType.System_Double or SpecialType.System_Single => (FieldHydrationKind.NullableDouble, EraFloat, false, false, EraAny, ""),
-                SpecialType.System_Boolean => (FieldHydrationKind.NullableBool, EraBool, false, false, EraAny, ""),
-                _ when inner.TypeKind == TypeKind.Enum => (FieldHydrationKind.None, EraString, false, false, EraAny, ""),
-                _ => (FieldHydrationKind.None, EraAny, false, false, EraAny, ""),
-            };
-        }
-
-        switch (type.SpecialType)
-        {
-            case SpecialType.System_String:
-                return (FieldHydrationKind.String, EraString, false, false, EraAny, "");
-            case SpecialType.System_Int32:
-                return (FieldHydrationKind.Int, EraInt, false, false, EraAny, "");
-            case SpecialType.System_Int64:
-                return (FieldHydrationKind.Long, EraInt, false, false, EraAny, "");
-            case SpecialType.System_UInt64:
-                return (FieldHydrationKind.Ulong, EraInt, false, false, EraAny, "");
-            case SpecialType.System_Double:
-            case SpecialType.System_Single:
-                return (FieldHydrationKind.Double, EraFloat, false, false, EraAny, "");
-            case SpecialType.System_Boolean:
-                return (FieldHydrationKind.Bool, EraBool, false, false, EraAny, "");
-            case SpecialType.System_Object:
-                return (FieldHydrationKind.ScalarObject, EraAny, false, false, EraAny, "");
-        }
-
-        if (type.TypeKind == TypeKind.Enum)
-        {
-            return (FieldHydrationKind.Enum, EraString, false, false, EraAny, "");
-        }
-
-        if (type is IArrayTypeSymbol arrSym && arrSym.ElementType.SpecialType == SpecialType.System_String)
-        {
-            return (FieldHydrationKind.StringArray, EraString, true, false, EraAny, "");
-        }
-
-        if (type is INamedTypeSymbol named && named.IsGenericType)
-        {
-            string defName = named.ConstructedFrom.ToDisplayString();
-            bool isListLike = defName == "System.Collections.Generic.List<T>" ||
-                              defName == "System.Collections.Generic.HashSet<T>" ||
-                              defName == "System.Collections.Generic.ICollection<T>" ||
-                              defName == "System.Collections.Generic.IList<T>";
-
-            if (named.TypeArguments.Length == 1 && isListLike)
-            {
-                var elemArg = named.TypeArguments[0];
-                if (elemArg.SpecialType == SpecialType.System_String)
-                {
-                    return (FieldHydrationKind.StringCollection, EraString, true, false, EraAny, "");
-                }
-
-                if (elemArg is INamedTypeSymbol elemNamed &&
-                    elemNamed.InstanceConstructors.Any(c =>
-                        c.DeclaredAccessibility == Accessibility.Public &&
-                        c.Parameters.Length >= 1 &&
-                        c.Parameters[0].Type.SpecialType == SpecialType.System_String &&
-                        c.Parameters.Skip(1).All(p => p.IsOptional)))
-                {
-                    string elemFull = elemNamed.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                    return (FieldHydrationKind.StringConstructibleCollection, EraString, true, false, EraAny, elemFull);
-                }
+                var kind = element.SpecialType == SpecialType.System_Object ? FieldHydrationKind.ObjectMap
+                    : elementReader.Length == 0 ? FieldHydrationKind.None : FieldHydrationKind.Map;
+                return (kind, EraAny, false, true, elementType, elemName, elementReader);
             }
 
-            if (named.TypeArguments.Length == 2 &&
-                named.TypeArguments[0].SpecialType == SpecialType.System_String &&
-                (defName == "System.Collections.Generic.Dictionary<TKey, TValue>" ||
-                 defName == "System.Collections.Generic.IDictionary<TKey, TValue>"))
+            if (elementReader.Length > 0)
             {
-                var valArg = named.TypeArguments[1];
-                return valArg.SpecialType switch
-                {
-                    SpecialType.System_String => (FieldHydrationKind.StringMap, EraAny, false, true, EraString, ""),
-                    SpecialType.System_Int32 => (FieldHydrationKind.IntMap, EraAny, false, true, EraInt, ""),
-                    SpecialType.System_Double => (FieldHydrationKind.DoubleMap, EraAny, false, true, EraFloat, ""),
-                    SpecialType.System_Object => (FieldHydrationKind.ObjectMap, EraAny, false, true, EraAny, ""),
-                    _ => (FieldHydrationKind.None, EraAny, false, true, EraAny, ""),
-                };
+                var kind = isCollection ? FieldHydrationKind.Collection : FieldHydrationKind.Array;
+                return (kind, elementType, true, false, EraAny, elemName, elementReader);
+            }
+
+            if (isCollection && element is INamedTypeSymbol elemNamed &&
+                elemNamed.InstanceConstructors.Any(c =>
+                    c.DeclaredAccessibility == Accessibility.Public &&
+                    c.Parameters.Length >= 1 &&
+                    c.Parameters[0].Type.SpecialType == SpecialType.System_String &&
+                    c.Parameters.Skip(1).All(p => p.IsOptional)))
+            {
+                return (FieldHydrationKind.StringConstructibleCollection, EraString, true, false, EraAny, elemName, "");
             }
         }
 
-        return (FieldHydrationKind.None, EraAny, false, false, EraAny, "");
+        return (FieldHydrationKind.None, EraAny, false, false, EraAny, "", "");
     }
 
     private static void EmitConfigTarget(SourceProductionContext spc, ConfigTargetModel model)
@@ -574,11 +556,10 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
                 if (!allKeys.Contains(alias)) allKeys.Add(alias);
             }
 
-            if (f.Hydration is FieldHydrationKind.StringCollection or FieldHydrationKind.StringArray or
-                FieldHydrationKind.StringConstructibleCollection or
-                FieldHydrationKind.StringMap or FieldHydrationKind.IntMap or FieldHydrationKind.DoubleMap or FieldHydrationKind.ObjectMap)
+            if (f.Hydration is FieldHydrationKind.Collection or FieldHydrationKind.Array or
+                FieldHydrationKind.StringConstructibleCollection or FieldHydrationKind.Map or FieldHydrationKind.ObjectMap)
             {
-                if (f.Hydration == FieldHydrationKind.StringArray && !f.HasSetter) continue;
+                if (f.Hydration == FieldHydrationKind.Array && !f.HasSetter) continue;
 
                 EmitCollectionCases(sb, f, allKeys, "Set", prefix: "");
                 EmitCollectionCases(sb, f, allKeys, "Add", prefix: "add_");
@@ -596,33 +577,9 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
             string varName = "__v_" + f.FieldKey;
             switch (f.Hydration)
             {
-                case FieldHydrationKind.String:
-                    sb.Append("                    if (global::EraScript.Config.EraConfigAstReader.TryReadString(entry.Value, out string ").Append(varName).AppendLine("))");
-                    sb.Append("                        this.").Append(f.CsName).Append(" = ").Append(varName).AppendLine(";");
-                    break;
-                case FieldHydrationKind.Int:
-                case FieldHydrationKind.NullableInt:
-                    sb.Append("                    if (global::EraScript.Config.EraConfigAstReader.TryReadInt(entry.Value, out int ").Append(varName).AppendLine("))");
-                    sb.Append("                        this.").Append(f.CsName).Append(" = ").Append(varName).AppendLine(";");
-                    break;
-                case FieldHydrationKind.Long:
-                case FieldHydrationKind.NullableLong:
-                    sb.Append("                    if (global::EraScript.Config.EraConfigAstReader.TryReadLong(entry.Value, out long ").Append(varName).AppendLine("))");
-                    sb.Append("                        this.").Append(f.CsName).Append(" = ").Append(varName).AppendLine(";");
-                    break;
-                case FieldHydrationKind.Ulong:
-                case FieldHydrationKind.NullableUlong:
-                    sb.Append("                    if (global::EraScript.Config.EraConfigAstReader.TryReadUlong(entry.Value, out ulong ").Append(varName).AppendLine("))");
-                    sb.Append("                        this.").Append(f.CsName).Append(" = ").Append(varName).AppendLine(";");
-                    break;
-                case FieldHydrationKind.Double:
-                case FieldHydrationKind.NullableDouble:
-                    sb.Append("                    if (global::EraScript.Config.EraConfigAstReader.TryReadDouble(entry.Value, out double ").Append(varName).AppendLine("))");
-                    sb.Append("                        this.").Append(f.CsName).Append(" = ").Append(varName).AppendLine(";");
-                    break;
-                case FieldHydrationKind.Bool:
-                case FieldHydrationKind.NullableBool:
-                    sb.Append("                    if (global::EraScript.Config.EraConfigAstReader.TryReadBool(entry.Value, out bool ").Append(varName).AppendLine("))");
+                case FieldHydrationKind.Scalar:
+                    sb.Append("                    if (").Append(AstReader).Append(f.Reader)
+                        .Append("(entry.Value, out var ").Append(varName).AppendLine("))");
                     sb.Append("                        this.").Append(f.CsName).Append(" = ").Append(varName).AppendLine(";");
                     break;
                 case FieldHydrationKind.ScalarObject:
@@ -638,6 +595,7 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
             sb.AppendLine("                    break;");
         }
 
+        sb.AppendLine("                default: break;");
         sb.AppendLine("            }");
         sb.AppendLine("        }");
         sb.AppendLine("    }");
@@ -653,11 +611,15 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
         string opExpr = $"global::EraScript.Config.CollectionOp.{opName}";
         switch (f.Hydration)
         {
-            case FieldHydrationKind.StringCollection:
-                sb.Append("                    global::EraScript.Config.EraConfigAstReader.ApplyStringCollection(this.").Append(f.CsName).Append(", ").Append(opExpr).AppendLine(", entry.Value);");
-                break;
-            case FieldHydrationKind.StringArray:
-                sb.Append("                    this.").Append(f.CsName).Append(" = global::EraScript.Config.EraConfigAstReader.ApplyStringArray(this.").Append(f.CsName).Append(", ").Append(opExpr).AppendLine(", entry.Value);");
+            case FieldHydrationKind.Collection:
+            case FieldHydrationKind.Array:
+            case FieldHydrationKind.Map:
+                sb.Append("                    ");
+                if (f.Hydration == FieldHydrationKind.Array)
+                    sb.Append("this.").Append(f.CsName).Append(" = ");
+                sb.Append(AstReader).Append("Apply").Append(f.Hydration).Append("<").Append(f.ElemCsType)
+                    .Append(">(this.").Append(f.CsName).Append(", ").Append(opExpr)
+                    .Append(", entry.Value, ").Append(AstReader).Append(f.Reader).AppendLine(");");
                 break;
             case FieldHydrationKind.StringConstructibleCollection:
                 if (opName == "Set")
@@ -670,15 +632,6 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
                     sb.AppendLine("                    foreach (string __item in global::EraScript.Config.EraConfigAstReader.ReadStringList(entry.Value))");
                     sb.Append("                        this.").Append(f.CsName).Append(".Add(new ").Append(f.ElemCsType).AppendLine("(__item));");
                 }
-                break;
-            case FieldHydrationKind.StringMap:
-                sb.Append("                    global::EraScript.Config.EraConfigAstReader.ApplyStringMap(this.").Append(f.CsName).Append(", ").Append(opExpr).AppendLine(", entry.Value);");
-                break;
-            case FieldHydrationKind.IntMap:
-                sb.Append("                    global::EraScript.Config.EraConfigAstReader.ApplyIntMap(this.").Append(f.CsName).Append(", ").Append(opExpr).AppendLine(", entry.Value);");
-                break;
-            case FieldHydrationKind.DoubleMap:
-                sb.Append("                    global::EraScript.Config.EraConfigAstReader.ApplyDoubleMap(this.").Append(f.CsName).Append(", ").Append(opExpr).AppendLine(", entry.Value);");
                 break;
             case FieldHydrationKind.ObjectMap:
                 sb.Append("                    global::EraScript.Config.EraConfigAstReader.ApplyObjectMap(this.").Append(f.CsName).Append(", ").Append(opExpr).AppendLine(", entry.Value);");
@@ -723,7 +676,14 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
                 .Append(BoolLit(f.IsSymbolic)).Append(", ")
                 .Append(BoolLit(f.RecurseSymbolicObject)).Append(", ")
                 .Append(BoolLit(f.AllowRemoveVerb)).Append(", ")
-                .Append(Quote(f.Description)).AppendLine(");");
+                .Append(Quote(f.Description)).Append(")");
+            var initializers = new List<string>();
+            if (f.Constraints.Length > 0) initializers.Add(f.Constraints);
+            // 字符串标量允许数字版本号等已有写法。
+            if (f.Reader.Length > 0 && (f.Hydration != FieldHydrationKind.Scalar || f.EraTypeExpr != EraString))
+                initializers.Add($"AcceptsLiteral = static value => {AstReader}{f.Reader}(value, out _)");
+            if (initializers.Count > 0) sb.Append(" { ").Append(string.Join(", ", initializers)).Append(" }");
+            sb.AppendLine(";");
 
             // set_<field>
             string setName = "set_" + f.FieldKey;
@@ -738,10 +698,10 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
             {
                 string addName = "add_" + f.FieldKey;
                 string addDetail = $"追加 {f.FieldKey} 列表项";
-                string addSnippet = f.IsSymbolic ? $"{addName}(${{1:item}})" : $"{addName}(\"${{1:item}}\")";
+                string addSnippet = BuildListSnippet(addName, f.EraTypeExpr, f.IsSymbolic);
                 sb.AppendLine("        verbs.Add(new global::EraScript.Config.EraConfigVerbDescriptor(");
                 sb.Append("            ").Append(Quote(addName)).AppendLine(",");
-                sb.Append("            new global::EraScript.Semantics.FunctionType(new (string, global::EraScript.Semantics.EraType, bool)[] { (").Append(Quote(f.FieldKey)).AppendLine(", global::EraScript.Semantics.EraType.String, false) }, global::EraScript.Semantics.EraType.Void),");
+                sb.Append("            new global::EraScript.Semantics.FunctionType(new (string, global::EraScript.Semantics.EraType, bool)[] { (").Append(Quote(f.FieldKey)).Append(", ").Append(f.IsMap ? EraString : f.EraTypeExpr).AppendLine(", false) }, global::EraScript.Semantics.EraType.Void),");
                 sb.Append("            ").Append(Quote(addDetail)).AppendLine(",");
                 sb.Append("            ").Append(Quote($"【.erc {model.Kind}】{addDetail}。")).AppendLine(",");
                 sb.Append("            ").Append(Quote(addSnippet)).AppendLine("));");
@@ -750,14 +710,22 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
                 {
                     string remName = "remove_" + f.FieldKey;
                     string remDetail = $"移除继承的 {f.FieldKey} 列表项";
-                    string remSnippet = f.IsSymbolic ? $"{remName}(${{1:item}})" : $"{remName}(\"${{1:item}}\")";
+                    string remSnippet = BuildListSnippet(remName, f.EraTypeExpr, f.IsSymbolic);
                     sb.AppendLine("        verbs.Add(new global::EraScript.Config.EraConfigVerbDescriptor(");
                     sb.Append("            ").Append(Quote(remName)).AppendLine(",");
-                    sb.Append("            new global::EraScript.Semantics.FunctionType(new (string, global::EraScript.Semantics.EraType, bool)[] { (").Append(Quote(f.FieldKey)).AppendLine(", global::EraScript.Semantics.EraType.String, false) }, global::EraScript.Semantics.EraType.Void),");
+                    sb.Append("            new global::EraScript.Semantics.FunctionType(new (string, global::EraScript.Semantics.EraType, bool)[] { (").Append(Quote(f.FieldKey)).Append(", ").Append(f.IsMap ? EraString : f.EraTypeExpr).AppendLine(", false) }, global::EraScript.Semantics.EraType.Void),");
                     sb.Append("            ").Append(Quote(remDetail)).AppendLine(",");
                     sb.Append("            ").Append(Quote($"【.erc {model.Kind}】{remDetail}。")).AppendLine(",");
                     sb.Append("            ").Append(Quote(remSnippet)).AppendLine("));");
                 }
+            }
+
+            foreach (string alias in f.Aliases)
+            {
+                sb.AppendLine($"        fields[{Quote(alias)}] = fields[{Quote(f.FieldKey)}];");
+                EmitAliasVerb(sb, "set_", f.FieldKey, alias);
+                if (f.IsArray) EmitAliasVerb(sb, "add_", f.FieldKey, alias);
+                if (f.IsArray && f.AllowRemoveVerb) EmitAliasVerb(sb, "remove_", f.FieldKey, alias);
             }
 
             foreach (var mv in f.MapVerbs)
@@ -849,30 +817,35 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
         return $"{model.Kind}(\"${{1:{model.Kind}_key}}\")\n    $0";
     }
 
-    private static string BuildDefaultSetSnippet(string fieldKey, FieldHydrationKind hydration, bool isArray, bool isMap, bool isSymbolic)
+    private static void EmitAliasVerb(StringBuilder sb, string prefix, string field, string alias)
+    {
+        string name = Quote(prefix + field);
+        string aliasName = Quote(prefix + alias);
+        // 仅替换动词拼写，复用主字段的参数签名、约束说明与自定义片段。
+        sb.AppendLine("        {");
+        sb.AppendLine($"            var original = verbs.Find(v => v.Name == {name})!;");
+        sb.AppendLine($"            verbs.Add(original with {{ Name = {aliasName}, Snippet = original.Snippet.Replace({name}, {aliasName}) }});");
+        sb.AppendLine("        }");
+    }
+
+    private static string BuildListSnippet(string verb, string type, bool symbolic) => type switch
+    {
+        EraInt => $"{verb}(${{1:0}})",
+        EraFloat => $"{verb}(${{1:0.0}})",
+        EraBool => $"{verb}(${{1:false}})",
+        _ => symbolic ? $"{verb}(${{1:item}})" : $"{verb}(\"${{1:item}}\")",
+    };
+
+    private static string BuildDefaultSetSnippet(string fieldKey, string eraType, bool isArray, bool isMap, bool isSymbolic)
     {
         string verb = "set_" + fieldKey;
         if (isMap && !isArray)
-        {
             return $"{verb}({{ ${{1:key}}: ${{2:value}} }})";
-        }
-
-        if (isArray)
-        {
-            return isSymbolic ? $"{verb}(${{1:item}})" : $"{verb}(\"${{1:item}}\")";
-        }
-
-        return hydration switch
-        {
-            FieldHydrationKind.Bool or FieldHydrationKind.NullableBool => $"{verb}(${{1:false}})",
-            FieldHydrationKind.Int or FieldHydrationKind.NullableInt or
-            FieldHydrationKind.Long or FieldHydrationKind.NullableLong or
-            FieldHydrationKind.Ulong or FieldHydrationKind.NullableUlong => $"{verb}(${{1:0}})",
-            FieldHydrationKind.Double or FieldHydrationKind.NullableDouble => $"{verb}(${{1:0.0}})",
-            FieldHydrationKind.String or FieldHydrationKind.Enum =>
-                isSymbolic ? $"{verb}(${{1:{fieldKey}}})" : $"{verb}(\"${{1:{fieldKey}}}\")",
-            _ => $"{verb}(${{1:value}})",
-        };
+        if (isArray || eraType is EraInt or EraFloat or EraBool)
+            return BuildListSnippet(verb, eraType, isSymbolic);
+        if (eraType == EraString)
+            return isSymbolic ? $"{verb}(${{1:{fieldKey}}})" : $"{verb}(\"${{1:{fieldKey}}}\")";
+        return $"{verb}(${{1:value}})";
     }
 
     private static string BuildCompositeSnippet(string verbName, string[] targetFields)
@@ -884,66 +857,6 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
         }
 
         return $"{verbName}({string.Join(", ", parts)})";
-    }
-
-    private static string DeriveConfigKind(string typeName)
-    {
-        string name = typeName;
-        if (name.StartsWith("Era", StringComparison.Ordinal) && name.Length > 3 && char.IsUpper(name[3]))
-        {
-            name = name.Substring(3);
-        }
-
-        string[] suffixes = { "ConfigSchema", "Config", "Schema", "Manifest" };
-        foreach (string suffix in suffixes)
-        {
-            if (name.EndsWith(suffix, StringComparison.Ordinal) && name.Length > suffix.Length)
-            {
-                name = name.Substring(0, name.Length - suffix.Length);
-                break;
-            }
-        }
-
-        return ToSnakeCase(name);
-    }
-
-    private static string ToSnakeCase(string pascal)
-    {
-        if (string.IsNullOrEmpty(pascal)) return pascal;
-        var sb = new StringBuilder(pascal.Length + 4);
-        for (int i = 0; i < pascal.Length; i++)
-        {
-            char c = pascal[i];
-            if (char.IsUpper(c))
-            {
-                if (i > 0 && (char.IsLower(pascal[i - 1]) || char.IsDigit(pascal[i - 1]) ||
-                              (i + 1 < pascal.Length && char.IsLower(pascal[i + 1]))))
-                {
-                    sb.Append('_');
-                }
-
-                sb.Append(char.ToLowerInvariant(c));
-            }
-            else
-            {
-                sb.Append(c);
-            }
-        }
-
-        return sb.ToString();
-    }
-
-    private static bool HasAttribute(ISymbol symbol, string fullAttrName) =>
-        GetAttribute(symbol, fullAttrName) is not null;
-
-    private static AttributeData? GetAttribute(ISymbol symbol, string fullAttrName)
-    {
-        foreach (var a in symbol.GetAttributes())
-        {
-            if (a.AttributeClass?.ToDisplayString() == fullAttrName) return a;
-        }
-
-        return null;
     }
 
     private static string? GetAttrCtorString(ISymbol symbol, string fullAttrName)
@@ -1000,33 +913,7 @@ public sealed class EraConfigGenerator : IIncrementalGenerator
         return Array.Empty<string>();
     }
 
-    private static string? ExtractXmlSummary(ISymbol symbol)
-    {
-        string? xml = symbol.GetDocumentationCommentXml();
-        if (string.IsNullOrWhiteSpace(xml)) return null;
-        try
-        {
-            var doc = XDocument.Parse(xml!);
-            var summary = doc.Descendants("summary").FirstOrDefault();
-            if (summary is null) return null;
-            string text = string.Join(" ", summary.Value
-                .Split(new[] { '\r', '\n', '\t', ' ' }, StringSplitOptions.RemoveEmptyEntries))
-                .Trim();
-            return string.IsNullOrEmpty(text) ? null : text;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
     private static string BoolLit(bool v) => v ? "true" : "false";
 
-    private static string Quote(string s) =>
-        "\"" + s
-            .Replace("\\", "\\\\")
-            .Replace("\"", "\\\"")
-            .Replace("\r", "")
-            .Replace("\n", "\\n")
-            .Replace("\t", "\\t") + "\"";
+    private static string Quote(string s) => SymbolDisplay.FormatLiteral(s, true);
 }

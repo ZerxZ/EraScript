@@ -1,4 +1,5 @@
 using EraScript.Ast;
+using EraScript.Config;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
 using EraScript.Parsing;
@@ -7,6 +8,55 @@ namespace EraScript.Semantics;
 
 public sealed partial class EraTypeChecker
 {
+    private void CheckConfigEntries(string? kind, IReadOnlyList<ConfigEntry> entries, Scope scope)
+    {
+        _catalog.ConfigDesugarCatalog.TryGetDescriptor(kind, out var descriptor);
+        foreach (var entry in entries)
+        {
+            CheckExpr(entry.Value, scope);
+            // 仅按当前作用域的描述符校验。未指定类型的默认值和仅注册名称的块仍可动态扩展。
+            if (descriptor is null) continue;
+            bool remove = entry.Key.StartsWith("remove_", StringComparison.Ordinal);
+            string key = remove ? entry.Key[7..] :
+                entry.Key.StartsWith("add_", StringComparison.Ordinal) ? entry.Key[4..] : entry.Key;
+            if (!descriptor.Fields.TryGetValue(key, out var field) || field.AcceptsLiteral is not { } accepts)
+                continue;
+
+            void CheckLiteral(EraExpr value, bool expectObject = false)
+            {
+                // 常量引用和计算表达式由原有类型检查及运行时求值，不能按字面量拒绝。
+                if (!EraConfigAstReader.IsScalarLiteral(value) && value is not (ArrayLiteralExpr or ObjectLiteralExpr or NullLiteralExpr))
+                    return;
+                if (value is NullLiteralExpr && !field.IsArray && !field.IsMap) return;
+                bool valid = expectObject ? value is ObjectLiteralExpr : accepts(value);
+                if (!valid)
+                    Report("ERA222", DiagnosticSeverity.Error,
+                        $"配置字段 '{kind}.{key}' 的字面量类型不匹配或数值超出范围。", value.Span);
+            }
+
+            if (field.IsMap)
+            {
+                // remove_* 操作接收映射键，不检查为映射值。
+                if (remove) continue;
+                if (entry.Value is ObjectLiteralExpr obj)
+                {
+                    foreach (var pair in obj.Entries)
+                        if (!pair.IsSpread) CheckLiteral(pair.Value);
+                }
+                else CheckLiteral(entry.Value, expectObject: true);
+            }
+            else if (field.IsArray && entry.Value is ArrayLiteralExpr array)
+            {
+                foreach (var element in array.Elements)
+                    if (!element.IsSpread) CheckLiteral(element.Expression);
+            }
+            else
+            {
+                CheckLiteral(entry.Value);
+            }
+        }
+    }
+
     private bool TryResolveTalent(string key, out EraTalentDefinition def)
     {
         if (_localTalents.TryGetValue(key, out def!)) return true;

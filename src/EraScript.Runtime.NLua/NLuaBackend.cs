@@ -294,6 +294,8 @@ public sealed class NLuaBackend : IEraLuaBackend
     private static object? NormalizeFromLua(object? val) => val switch
     {
         null => null,
+        // Lua 5.4 以整数存储的标识符超出 double 安全整数范围时，保留原始精度。
+        long l when l is < -9_007_199_254_740_991L or > 9_007_199_254_740_991L => l,
         long l => (double)l,
         int i => (double)i,
         float f => (double)f,

@@ -12,7 +12,6 @@ using EraScript.Packaging;
 using EraScript.Runtime;
 using EraScript.Runtime.Abstractions;
 using EraScript.Runtime.NLua;
-using EraScript.Studio;
 using EraScript.Workspace;
 using Xunit;
 
@@ -256,41 +255,5 @@ public sealed class RoadmapV04ToV10Tests
         using var engine = new EraEngine(new NLuaBackend(LuaTarget.Lua54)).UseCoreStd();
         await engine.LoadBundleAsync(unpacked);
         Assert.Equal(42.0, Convert.ToDouble(engine.Backend.GetGlobal("global_calc")));
-    }
-
-    [Fact]
-    public async Task StudioWorkbench_S2ToS4_PlaytestWithStateDiff_I18n_Coverage_And_References()
-    {
-        string exampleContent = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "example", "content"));
-        Assert.True(Directory.Exists(exampleContent), $"找不到示例目录: {exampleContent}");
-
-        var wb = new StudioWorkbenchService(exampleContent);
-
-        // 1. S3 真 EraRuntime 沙箱试玩（选择 "special" 星尘手冲，自动捕获台词、选项与变量 Diff）
-        var play = await wb.RunPlaytestAsync(
-            kojoRelativePath: "kojo/aria/opening.erk",
-            hookName: "Talk",
-            choicePicks: ["special"],
-            favorOverrides: new Dictionary<string, double> { ["aria"] = 60 });
-        Assert.True(play.Success, string.Join("\n", play.Errors));
-        Assert.NotEmpty(play.Dialogues);
-        Assert.NotEmpty(play.LastChoices);
-        Assert.NotEmpty(play.StateDiffs); // 选择 special 后好感/DP 发生变化
-
-        // 2. S3 双语翻译台提取与校验
-        var i18n = await wb.LoadTranslationsAsync();
-        Assert.True(i18n.TotalEntries > 20);
-        Assert.Empty(i18n.ValidationWarnings);
-
-        // 3. S3 角色-口上覆盖率矩阵（aria 有 2 段 TALK 口上，leo 为 0 段）
-        var coverage = await wb.BuildCoverageMatrixAsync();
-        var ariaCov = Assert.Single(coverage, c => c.CharaKey == "aria");
-        var leoCov = Assert.Single(coverage, c => c.CharaKey == "leo");
-        Assert.Equal(2, ariaCov.TalkCount);
-        Assert.Equal(0, leoCov.TotalSections);
-
-        // 4. S3 全局符号引用反查
-        var refs = wb.FindReferences("barista_ace");
-        Assert.True(refs.Count >= 2); // talents.erc 定义 + aria.erc / cafe_logic.ers 引用
     }
 }
