@@ -42,6 +42,7 @@ public static class EraLspServer
                 {
                     services.AddSingleton(ws);
                     services.AddSingleton(features);
+                    services.AddSingleton<EraDiagnosticPublisher>();
                 })
                 .WithHandler<EraTextDocumentSyncHandler>()
                 .WithHandler<EraCompletionHandler>()

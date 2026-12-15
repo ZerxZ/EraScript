@@ -104,6 +104,23 @@ export function run_quest(bonus: int = 50): BattleSummary {
 
 ## 3. C# 主动加载 `.erc`、调用 `.ers` 函数、触发钩子与读取返回值
 
+### 不播放剧情时读取界面台词
+
+下面读取[开店文件](../example/content/kojo/aria/opening.erk)中的 `@TEXT greeting`。`compiler` 使用游戏现有的宿主目录。若已经构建工作台，可直接取 `unit.CompileResult`。
+
+```csharp
+var result = compiler.Compile(source, "kojo/aria/opening.erk", strictFileSeparation: true);
+if (!result.Success) throw new InvalidDataException(string.Join("\n", result.Diagnostics));
+var texts = result.KojoTexts.ToDictionary(t => t.Key, t => t.Text, StringComparer.Ordinal);
+string greeting = texts["greeting"];
+```
+
+`KojoTexts` 也保留每个段头的 `Span`。同一键可在多位角色的不同文件中复用。若宿主要合并为全局键表，合并时检查冲突。只接收静态正文的入口可检查 `result.Ast!.Declarations.All(d => d is KojoTextDecl)`，类型位于 `EraScript.Ast`。混合场景若已执行 `ExecuteAsync`，使用返回的 `CompileResult` 即可。
+
+### 执行脚本并接收对白
+
+当一行只写 `mei.smile:` 时，每个缩进的台词行独立触发一次发言回调。标题行不产生空台词。`.happy: 台词` 只覆盖当前行的表情，`>` 旁白继续交给 `nar`。宿主可以沿用单句台词的接收逻辑。
+
 ```csharp
 // 1) 拦截角色台词演出（可异步等待前端文字演出播完再继续跑下一句！）
 var dialogueLog = new List<string>();
@@ -166,6 +183,54 @@ var calcRes = await engine.Backend.CallAsync(exports["calc"]!, [6.0, 7.0]);
 int answer = Convert.ToInt32(calcRes[0]); // 1043
 ```
 
+### 按步骤呈现一条台词
+
+在配置完指令目录后创建 `EraDialoguePlayer`。下面是一个可以直接运行的控制台检查，使用 `EraScript.Kojo`、`EraScript.Runtime` 和 `Lua`。它打印各步骤，实际游戏可把步骤转交文字框、语音和输入组件。
+
+```csharp
+using var rt = new EraRuntime();
+rt.SetCharacter("mei", new LuaTable());
+var player = new EraDialoguePlayer(rt.Backend, rt.Compiler.Catalog.KojoCatalog);
+rt.UseSayHandler((request, ct) =>
+{
+    var plan = player.Plan(request.Text, request.Options);
+    return plan.PlayAsync((step, token) =>
+    {
+        Console.WriteLine($"{plan.Id} {plan.Speed}x {step.Kind} {step.Value} {step.Seconds}");
+        return ValueTask.CompletedTask;
+    }, ct);
+});
+await rt.LoadKojoAsync("mei: 等等[WAIT 0.4]，给你。 [ID: ticket]", "station.erk");
+```
+
+`Plan` 在回调中读完 VM 选项，返回的 `EraDialoguePlan` 只含普通 .NET 数据。`Voice` 给出候选语音键，宿主应按场景区分文件内 ID，并自行处理资源不存在的情况。`Text` 追加文字，显示速度取 `plan.Speed`。`Delay` 与 `Confirm` 分别等待秒数和确认，`Clear` 清屏，`Tag` 交给宿主扩展。`PlayAsync` 顺序等待每个回调并传递取消令牌，正在等待的回调应响应令牌。翻译后再分段，分段后再替换玩家输入的占位符。
+
+`request.Text` 保留整句中的标签。历史面板、列表、决斗短句等只需显示正文的界面可以读取 `plan.VisibleText`，它按顺序拼接所有文字片段，保留换行和转义后的字面内容。`先等[-]再走。[>]` 的可见正文是「先等再走。」。播放时只在「先等」后等待确认。宿主按步骤推进即可，无需再补句尾确认。
+
+使用 `EraEngine` 时传入 `engine.Backend` 和 `engine.Compiler.Catalog.KojoCatalog`。同步 VM 可以在回调里仅构建并排队计划，立即返回 `ValueTask.CompletedTask`，在游戏主循环中播放。没有接入播放器的宿主仍会收到含节奏标签的整句 `Text`。参见[控制台接入](../example/CafeDialogue.cs)和[跨后端测试](../tests/EraScript.Tests/KojoDialoguePlaybackTests.cs)。
+
+
+### 按组件安装演出能力
+
+`EraRuntime.Backend` 与 `rt.State` 共享同一裸机。`EraEngine` 也公开 `Backend`。对每个需要的组件调用一次生成的 `InstallToBackend`，由运行时统一释放后端。以下代码使用 `EraScript.Kojo` 和 `EraScript.Runtime`。
+
+```csharp
+using var rt = new EraRuntime();
+new Captions().InstallToBackend(rt.Backend);
+await rt.LoadKojoAsync("@CAPTION 三天后，旧车站。", "station.erk");
+
+sealed class Captions : EraCaptionCommands
+{
+    public override void Title(string text) => Console.WriteLine(text);
+    public override void Caption(string text) => Console.WriteLine(text);
+    public override void Clear() => Console.WriteLine();
+}
+```
+
+`EraPacingCommands.WaitAsync` 和 `PauseAsync` 返回 `ValueTask` 并接收 `CancellationToken`。在支持异步宿主回调的 VM 上，可以等待计时器或玩家确认后再继续。同步后端请记录事件到时间线并同步返回 `ValueTask.CompletedTask`，由播放器执行等待。示例见[暂停与跨后端测试](../tests/EraScript.Tests/KojoStageTests.cs)。
+
+启用 `stopOnHandled: true` 时，`@KOJO` 的自然段尾与 `@RETURN` 都会停止本轮分发。希望继续时写 `@RETURN false`，或让宿主使用默认的全量分发。
+
 ## 5. 为宿主扩展配置和口上
 
 | 需求 | 注册和读取方式 |
@@ -178,4 +243,4 @@ int answer = Convert.ToInt32(calcRes[0]); // 1043
 | 自定义事件 | `[EraKojoHook]` 定义拼写、规范名与上下文类型名。用 `FromAttribute` 读取参数，调用 `Hooks.InvokeAsync` 或 `InvokeHooksAsync` 时传入规范名和上下文对象 |
 | 自定义演出 | 用 `[EraKojoLibrary]` 和 `[EraKojoCommand]` 标注命令。在编译目录注册后，调用实例的 `InstallToLua(rt.State)` 或 `InstallToBackend(engine.Backend)` |
 
-若编辑器能补全 `@BGM` 而运行时报 `bgm` 为空，检查当前 VM 的函数安装步骤。内置舞台声明采用 `SchemaOnly = true`。示例宿主在 [HostBindings.cs](../example/HostBindings.cs) 用 `[EraGlobal]` 实现音效等函数。新增免括号动作、别名和本地化文本时可直接使用[生成器指南](GENERATORS_AND_LOCALIZATION.md)中的命令库写法。
+若编辑器能补全 `@BGM` 而运行时报 `bgm` 为空，检查当前 VM 的函数安装步骤。`EraCommonStageCommands` 中的 `@BGM` 等声明采用 `SchemaOnly = true`。人物、字幕、节奏、声音组件则从抽象方法生成安装入口。示例宿主在 [HostBindings.cs](../example/HostBindings.cs) 用 `[EraGlobal]` 实现音效等函数。新增免括号动作、别名和本地化文本时可直接使用[生成器指南](GENERATORS_AND_LOCALIZATION.md)中的命令库写法。

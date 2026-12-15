@@ -45,6 +45,7 @@ internal static class ErcXmakeDesugarer
         IReadOnlyList<EraDecl> decls,
         EraConfigDesugarCatalog? desugarCatalog,
         IReadOnlySet<string>? customConfigKinds,
+        IReadOnlyDictionary<string, string>? kindAliases,
         List<EraDiagnostic> diagnostics)
     {
         var rules = desugarCatalog ?? EraBuiltInConfigs.DefaultDesugarCatalog;
@@ -68,6 +69,7 @@ internal static class ErcXmakeDesugarer
 
         string? openKind = null;
         string? openKey = null;
+        SourceSpan? openKeySpan = null;
         SourceSpan? openStartSpan = null;
         SourceSpan? openEndSpan = null;
         List<ConfigEntry>? openEntries = null;
@@ -128,11 +130,12 @@ internal static class ErcXmakeDesugarer
             }
             else
             {
-                output.Add(new ConfigDecl(openKind, openKey, openEntries.ToArray(), [], span));
+                output.Add(new ConfigDecl(openKind, openKey, openEntries.ToArray(), [], span) { KeySpan = openKeySpan });
             }
 
             openKind = null;
             openKey = null;
+            openKeySpan = null;
             openStartSpan = null;
             openEndSpan = null;
             openEntries = null;
@@ -228,7 +231,8 @@ internal static class ErcXmakeDesugarer
                     {
                         targetKind = call.Arguments[0].Value switch
                         {
-                            StringLiteralExpr s => s.Value,
+                            // 裸标识符已由词法分析器归一化。只在 defaults 的类型位置解析字符串别名。
+                            StringLiteralExpr s => kindAliases?.GetValueOrDefault(s.Value) ?? s.Value,
                             IdentExpr id => id.Name,
                             _ => null,
                         };
@@ -294,6 +298,7 @@ internal static class ErcXmakeDesugarer
                         diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, $"{name} 需要非空的实体键。", call.Span));
                     openKind = name;
                     openKey = key;
+                    openKeySpan = key is null ? null : call.Arguments[0].Span;
                     openStartSpan = call.Span;
                     openEndSpan = call.Span;
                     openEntries = [];

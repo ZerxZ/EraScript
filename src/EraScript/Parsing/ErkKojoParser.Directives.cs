@@ -328,6 +328,27 @@ public static partial class ErkKojoParser
         return condExpr is null ? null : new WhileStmt(condExpr, new BlockStmt(body, span), span);
     }
 
+    private static ReturnStmt CompletedSection(SourceSpan span) => new(new BoolLiteralExpr(true, span), span);
+
+    private static bool EndsSection(EraStmt stmt) => stmt switch
+    {
+        ReturnStmt => true,
+        BlockStmt block => block.Statements.Any(EndsSection),
+        IfStmt { ElseBranch: { } other } branch => EndsSection(branch.ThenBranch) && EndsSection(other),
+        _ => false,
+    };
+
+    private static EraStmt? ParseSectionReturn(ParserState state, SourceLine line, string expression)
+    {
+        if (expression.Length == 0) return CompletedSection(state.LineSpan(line));
+
+        var (stmt, diagnostics) = EraParser.ParseStatementSnippet(
+            "return " + expression, state.FilePath, line.LineNumber);
+        state.Diagnostics.AddRange(diagnostics);
+        // 尾随注释没有提供返回值。
+        return stmt is ReturnStmt { Value: null } ? CompletedSection(state.LineSpan(line)) : stmt;
+    }
+
     private static EraStmt? ParseCallOrJump(ParserState state, string targetRest, bool isJump)
     {
         var line = state.Current;
@@ -512,18 +533,37 @@ public static partial class ErkKojoParser
         var line = state.Current;
         state.Index++;
 
-        string callSnippet = string.IsNullOrWhiteSpace(argsRest)
-            ? $"{cmd.FunctionName}()"
-            : parenthesized
-                ? $"{cmd.FunctionName}{argsRest}"
-                : $"{cmd.FunctionName}({argsRest})";
+        var span = state.LineSpan(line);
+        EraStmt? statement;
 
-        var (stmt, diags) = EraParser.ParseStatementSnippet(
-            callSnippet,
-            state.FilePath,
-            line.LineNumber);
-        state.Diagnostics.AddRange(diags);
-        return stmt;
+        if (!parenthesized && cmd.ArgumentStyle != EraKojoArgumentStyle.Script)
+        {
+            // 台词和资源名直接构造字面量，正文中的引号和代码片段不会进入脚本解析器。
+            var args = cmd.ReadLiteralArguments(argsRest)
+                .Select(value => new EraCallArg(null, new StringLiteralExpr(value, span), span)).ToArray();
+            statement = new ExprStmt(new CallExpr(new IdentExpr(cmd.FunctionName, span), args, false, span), span);
+        }
+        else
+        {
+            string arguments = parenthesized ? argsRest : $"({argsRest})";
+            var (parsed, diagnostics) = EraParser.ParseStatementSnippet(
+                cmd.FunctionName + arguments, state.FilePath, line.LineNumber);
+            state.Diagnostics.AddRange(diagnostics);
+            statement = parsed;
+        }
+
+        if (statement is ExprStmt { Expression: CallExpr call })
+        {
+            var parameters = cmd.Signature.Parameters;
+            int supplied = call.Arguments.Count;
+            if (supplied < parameters.Count(p => !p.Optional) ||
+                (!cmd.Signature.IsVariadic && supplied > parameters.Count))
+            {
+                state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
+                    $"@{cmd.DirectiveName} 的参数数量不正确，收到 {supplied} 个。{cmd.Signature}", span));
+            }
+        }
+        return statement;
     }
 
     private static List<EraStmt> ParseDoAction(ParserState state, string afterDo)
@@ -607,170 +647,15 @@ public static partial class ErkKojoParser
             return [];
         }
 
-        string normalizedStmt = NormalizeReturnPrefix(state.KojoRules, afterDo);
+        if (TryStripReturnLine(state.KojoRules, afterDo, out string expression))
+            return ParseSectionReturn(state, line, expression) is { } result ? [result] : [];
+
         var (stmt, stmtDiags) = EraParser.ParseStatementSnippet(
-            normalizedStmt,
+            afterDo,
             state.FilePath,
             line.LineNumber);
         state.Diagnostics.AddRange(stmtDiags);
         return stmt is not null ? [stmt] : [];
-    }
-
-    private static EraStmt ParseDialogueOrNarrationLine(SourceLine line, SourceSpan span, ParserState state)
-    {
-        string text = line.Trimmed;
-
-        // 0. 显式旁白转义前缀：> 任意文本（彻底避免 "时间: 下午三点" 或 "@文本" 被误判为说话人或指令）
-        if (text.StartsWith('>'))
-        {
-            string escapedNar = TrimLeadingSingleSpace(text[1..]);
-            return new ExprStmt(
-                new CallExpr(
-                    new IdentExpr("nar", span),
-                    [new EraCallArg(null, BuildErkTextExpr(escapedNar, span, state), span)],
-                    false,
-                    span),
-                span);
-        }
-
-        // 1. 省略角色名的表情直呼：.smile: 台词 / .smile：台词 -> self.smile("台词")
-        if (text.StartsWith('.'))
-        {
-            int pos = 1;
-            while (pos < text.Length && IsIdentChar(text[pos])) pos++;
-            if (pos > 1)
-            {
-                string exprName = text[1..pos];
-                if (IsSimpleIdent(exprName))
-                {
-                    int afterExpr = SkipSpaces(text, pos);
-                    if (afterExpr < text.Length && (text[afterExpr] == ':' || text[afterExpr] == '：'))
-                    {
-                        string dialogue = TrimLeadingSingleSpace(text[(afterExpr + 1)..]);
-                        return MakeSayStmt("self", exprName, dialogue, span, state);
-                    }
-                }
-            }
-        }
-
-        // 2. 剧本式角色+表情：alice.surprised: 台词 / alice.surprised：台词
-        //    以及角色默认表情：alice: 台词 / alice：台词
-        if (text.Length > 0 && IsIdentStart(text[0]))
-        {
-            int pos = 1;
-            while (pos < text.Length && IsIdentChar(text[pos])) pos++;
-            string speaker = text[..pos];
-
-            if (pos < text.Length && text[pos] == '.')
-            {
-                int exprStart = pos + 1;
-                int exprEnd = exprStart;
-                while (exprEnd < text.Length && IsIdentChar(text[exprEnd])) exprEnd++;
-                if (exprEnd > exprStart)
-                {
-                    string exprName = text[exprStart..exprEnd];
-                    if (IsSimpleIdent(exprName))
-                    {
-                        int afterExpr = SkipSpaces(text, exprEnd);
-                        if (afterExpr < text.Length && (text[afterExpr] == ':' || text[afterExpr] == '：'))
-                        {
-                            bool isUrlScheme = text[afterExpr] == ':' &&
-                                               afterExpr + 2 < text.Length &&
-                                               text[afterExpr + 1] == '/' &&
-                                               text[afterExpr + 2] == '/';
-                            if (!isUrlScheme)
-                            {
-                                string dialogue = TrimLeadingSingleSpace(text[(afterExpr + 1)..]);
-                                return MakeSayStmt(speaker, exprName, dialogue, span, state);
-                            }
-                        }
-                    }
-                }
-            }
-            else
-            {
-                int afterIdent = SkipSpaces(text, pos);
-                if (afterIdent < text.Length && (text[afterIdent] == ':' || text[afterIdent] == '：'))
-                {
-                    bool isUrlScheme = text[afterIdent] == ':' &&
-                                       afterIdent + 2 < text.Length &&
-                                       text[afterIdent + 1] == '/' &&
-                                       text[afterIdent + 2] == '/';
-                    if (!isUrlScheme)
-                    {
-                        string dialogue = TrimLeadingSingleSpace(text[(afterIdent + 1)..]);
-                        return MakeSayStmt(speaker, "normal", dialogue, span, state);
-                    }
-                }
-            }
-        }
-
-        // 3. 纯文本旁白行 -> nar("..." 或 `...${expr}...`)
-        return new ExprStmt(
-            new CallExpr(
-                new IdentExpr("nar", span),
-                [new EraCallArg(null, BuildErkTextExpr(text, span, state), span)],
-                false,
-                span),
-            span);
-    }
-
-    private static EraExpr BuildErkTextExpr(string text, SourceSpan span, ParserState state)
-    {
-        if (!text.Contains("${", StringComparison.Ordinal))
-        {
-            return new StringLiteralExpr(text, span);
-        }
-
-        var parts = new List<TemplatePart>();
-        int pos = 0;
-        while (pos < text.Length)
-        {
-            int idx = text.IndexOf("${", pos, StringComparison.Ordinal);
-            if (idx < 0)
-            {
-                if (pos < text.Length) parts.Add(new TemplatePart(false, text[pos..], null));
-                break;
-            }
-
-            if (idx > pos) parts.Add(new TemplatePart(false, text[pos..idx], null));
-
-            int depth = 1;
-            int cursor = idx + 2;
-            bool inQuotes = false;
-            char quoteChar = '\0';
-            while (cursor < text.Length && depth > 0)
-            {
-                char c = text[cursor];
-                if (inQuotes)
-                {
-                    if (c == quoteChar && text[cursor - 1] != '\\') inQuotes = false;
-                }
-                else
-                {
-                    if (c is '"' or '\'') { inQuotes = true; quoteChar = c; }
-                    else if (c == '{') depth++;
-                    else if (c == '}') depth--;
-                }
-
-                cursor++;
-            }
-
-            if (depth != 0)
-            {
-                state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, "口上台词中的 '${...}' 插值缺少闭合 '}'。", span));
-                parts.Add(new TemplatePart(false, text[idx..], null));
-                break;
-            }
-
-            string exprSrc = text[(idx + 2)..(cursor - 1)].Trim();
-            var (expr, exprDiags) = EraParser.ParseExpressionSnippet(exprSrc, state.FilePath, span.Line);
-            state.Diagnostics.AddRange(exprDiags);
-            parts.Add(new TemplatePart(true, exprSrc, expr ?? new StringLiteralExpr($"${{{exprSrc}}}", span)));
-            pos = cursor;
-        }
-
-        return new TemplateStringExpr(parts, span);
     }
 
     private static (IReadOnlyList<EraAttribute>? Attributes, IReadOnlyList<EraDiagnostic> Diagnostics) ParseNormalizedAttributes(
@@ -799,17 +684,6 @@ public static partial class ErkKojoParser
         }
 
         return (mapped, diags);
-    }
-
-    private static EraStmt MakeSayStmt(string speaker, string exprName, string dialogue, SourceSpan span, ParserState state)
-    {
-        return new ExprStmt(
-            new CallExpr(
-                new MemberExpr(new IdentExpr(speaker, span), exprName, false, span),
-                [new EraCallArg(null, BuildErkTextExpr(dialogue, span, state), span)],
-                false,
-                span),
-            span);
     }
 
     private static List<EraStmt> ParseIndentedBody(ParserState state, int parentIndent)

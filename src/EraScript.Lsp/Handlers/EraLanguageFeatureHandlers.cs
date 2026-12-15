@@ -285,7 +285,7 @@ internal sealed class EraSemanticTokensHandler(
     };
 }
 
-internal sealed class EraDidChangeConfigurationHandler(EraLspWorkspace workspace) : DidChangeConfigurationHandlerBase
+internal sealed class EraDidChangeConfigurationHandler(EraLspWorkspace workspace, EraDiagnosticPublisher diagnostics) : DidChangeConfigurationHandlerBase
 {
     public override Task<Unit> Handle(DidChangeConfigurationParams request, CancellationToken cancellationToken)
     {
@@ -293,6 +293,7 @@ internal sealed class EraDidChangeConfigurationHandler(EraLspWorkspace workspace
         {
             var section = root["erascript"] as JObject ?? root;
             ApplySettingsFromJObject(workspace, section);
+            diagnostics.Refresh(workspace.OpenEraFiles());
         }
 
         return Unit.Task;
@@ -327,7 +328,7 @@ internal sealed class EraDidChangeConfigurationHandler(EraLspWorkspace workspace
     }
 }
 
-internal sealed class EraDidChangeWorkspaceFoldersHandler(EraLspWorkspace workspace) : DidChangeWorkspaceFoldersHandlerBase
+internal sealed class EraDidChangeWorkspaceFoldersHandler(EraLspWorkspace workspace, EraDiagnosticPublisher diagnostics) : DidChangeWorkspaceFoldersHandlerBase
 {
     public override Task<Unit> Handle(DidChangeWorkspaceFoldersParams request, CancellationToken cancellationToken)
     {
@@ -344,6 +345,7 @@ internal sealed class EraDidChangeWorkspaceFoldersHandler(EraLspWorkspace worksp
         }
 
         workspace.SetWorkspaceRoots(current);
+        diagnostics.Refresh(workspace.OpenEraFiles());
         return Unit.Task;
     }
 
@@ -351,15 +353,12 @@ internal sealed class EraDidChangeWorkspaceFoldersHandler(EraLspWorkspace worksp
         ClientCapabilities clientCapabilities) => new();
 }
 
-internal sealed class EraDidChangeWatchedFilesHandler(EraLspWorkspace workspace) : DidChangeWatchedFilesHandlerBase
+internal sealed class EraDidChangeWatchedFilesHandler(EraLspWorkspace workspace, EraDiagnosticPublisher diagnostics) : DidChangeWatchedFilesHandlerBase
 {
     public override Task<Unit> Handle(DidChangeWatchedFilesParams request, CancellationToken cancellationToken)
     {
-        foreach (var change in request.Changes)
-        {
-            workspace.OnFileChangedOnDisk(change.Uri.ToNormalizedUriString());
-        }
-
+        var uris = request.Changes.Select(change => change.Uri.ToNormalizedUriString());
+        diagnostics.Refresh(workspace.ApplyDiskChanges(uris));
         return Unit.Task;
     }
 
@@ -370,7 +369,7 @@ internal sealed class EraDidChangeWatchedFilesHandler(EraLspWorkspace workspace)
         Watchers = new Container<OmniSharp.Extensions.LanguageServer.Protocol.Models.FileSystemWatcher>(
             new OmniSharp.Extensions.LanguageServer.Protocol.Models.FileSystemWatcher
             {
-                GlobPattern = new GlobPattern("**/*.{ers,erc,erk,lua,luarc.json,meta.lua,mod.json}"),
+                GlobPattern = new GlobPattern("**/*.{ers,erc,erk,lua,luarc.json,mod.json}"),
                 Kind = WatchKind.Create | WatchKind.Change | WatchKind.Delete,
             }),
     };

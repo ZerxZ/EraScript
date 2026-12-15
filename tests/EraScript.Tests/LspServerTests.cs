@@ -316,7 +316,7 @@ public sealed class LspServerTests
 
         string erkPath = Path.Combine(exampleRoot, "content", "kojo", "aria", "opening.erk");
         var erkUri = DocumentUri.FromFileSystemPath(erkPath);
-        string erkText = File.ReadAllText(erkPath) + "\n    @\n    aria.\n    欢迎光临，{\n";
+        string erkText = File.ReadAllText(erkPath) + "\n@TALK(PRIORITY: 50)\n    @\n    aria.\n    欢迎光临，{\n";
         client.TextDocument.DidOpenTextDocument(new DidOpenTextDocumentParams
         {
             TextDocument = new TextDocumentItem
@@ -329,6 +329,15 @@ public sealed class LspServerTests
         });
 
         int erkLinesCount = EraLspWorkspace.SplitLines(erkText).Length;
+        var signature = await client.TextDocument.RequestSignatureHelp(new SignatureHelpParams
+        {
+            TextDocument = new TextDocumentIdentifier(erkUri),
+            Position = new Position(erkLinesCount - 5, 16),
+        });
+        var talk = Assert.Single(signature!.Signatures);
+        Assert.StartsWith("@TALK(", talk.Label);
+        Assert.Contains("口上触发优先级", talk.Parameters!.First().Documentation?.MarkupContent?.Value);
+
         var erkAtComp = await client.TextDocument.RequestCompletion(new CompletionParams
         {
             TextDocument = new TextDocumentIdentifier(erkUri),

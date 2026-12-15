@@ -136,8 +136,36 @@ chara("aria")
 - **Inheritance & composition**: `_defaults.erc` / `defaults.erc` auto-inherit outer-to-inner; `defaults("chara")` scopes defaults by entity kind; `no_auto_defaults()` opts out; `includes("...")` imports custom-named templates; `extends("base_key")` inherits a sibling entity of the same kind.
 
 ### `.erk` — Modern EraBasic Text-First Kojo (`EraFileKind.Kojo`)
+
+Use an indented speaker block for repeated lines. The speaker and expression are scoped to that block, including nested choices and conditions.
+
+```erk
+@TALK
+@KOJO station
+    mei.smile:
+        终于等到你了。 [ID: station.greet]
+        .happy: 看，[WAIT 0.3]车来了！ [VOICE: mei/train, SPEED: 1.3]
+        > 汽笛响了。
+        走吧。[>] [ID: station.leave]
+    雨停了。
+    joe: 等等我！
+```
+
+An empty header needs an indented body. `mei:` defaults to `normal`. `.happy:` can also have its own indented block. Dedent to restore the previous expression or change speakers. Inside a block a colon in text remains literal. Outside it `.happy:` refers to `self`. Both ASCII and full-width colons work.
+
+Separate one trailing option group from spoken text with whitespace. Use literal `ID`, `VOICE`, positive numeric `SPEED` or boolean `AUTO`. An ID is unique within the file. The optional player uses `VOICE` first, then `ID`. `AUTO: true` skips the default end confirmation. `[PAUSE]` still requests confirmation and `[WAIT 0.3]` delays the next fragment. Check the host before using timing tags. Unprocessed tags remain in the text.
+
+With the optional player, write `\[PAUSE\]` to display the tag literally. Use `[-]` for an explicit confirmation. A final `[>]` before the option group suppresses the default prompt. In `等我[-]一下。[>]` the player clicks once after the first fragment. A mid-line `[>]` has no effect and is hidden. To migrate old scripts and translations, first replace the old `[-]` with `[WAIT 0.25]`, then replace the old `[>]` with `[-]` or `[PAUSE]`.
+
+
+Use `@TEXT greeting` or `@TEXT letter.note` at column zero with a nonempty indented body. Keys are case-sensitive dotted identifiers, unique per file. Blank lines and comments are skipped. Write a single `>` for a blank line or `> @name` for a literal leading at sign. Colons, `{name}` and `${expr}` stay literal. Speaker cues, expressions, choices and commands belong in playable `@KOJO` sections. Missing text, duplicate keys and nested headers produce `ERA100`.
+
 ```erk
 // kojo/aria/daily_talk.erk
+@TEXT letter.note
+    明早九点见。
+    我会留一把伞。
+
 @TALK(PRIORITY: 250, ONCE: true)
 @KOJO first_meet
     @TRANS "fade", { time: 1.5, bg: "night_street" }
@@ -145,7 +173,7 @@ chara("aria")
 
     夜色降临，街道外下起了细雨。
     > 时间: 晚上九点，街灯刚刚亮起。
-    aria.surprised: 咦？[-]你这么晚还在这里吗？
+    aria.surprised: 咦？[WAIT 0.25]你这么晚还在这里吗？
     leo.smirk：哼，[shake]别浪费时间了。
     .smile: 一起加油吧，{player}！
 
@@ -161,10 +189,12 @@ chara("aria")
         const bonus = Math.floor(aria.favor / 5)
         world.dp += bonus
     }
-
-    @RETURN true
 ```
+
 - Built-in `.erk` directives use **`@` and uppercase names** (`@KOJO`, `@TALK`/`@EVENT`/`@COMMAND`/`@DAILY`, `@IMPORT`, `@IF`/`@ELSEIF`/`@ELSE`, `@MATCH`/`@CASE`, `@RANDOM`, `@WHILE`/`@BREAK`/`@CONTINUE`, `@CALL`/`@JUMP`, `@CHOICE`, `@DO`, `@RETURN`), while dialogue text supports any language.
+- Finish a section after the last line. Both natural completion and `@RETURN` return `true`. Use `@RETURN false` for an unhandled result. An `@IF` or `@CHOICE` branch rejoins the enclosing section unless it exits explicitly.
+- Use only the components installed by the host. Cast accepts `@SHOW aria smile left` (expression and position optional), `@HIDE aria` and `@HIDE_ALL`. Captions accept `@TITLE First day`, `@CAPTION The café opens.` and `@CLEAR`. Pacing accepts `@WAIT 0.5` in seconds and `@PAUSE` for confirmation. Audio accepts `@VOICE aria_01`, `@STOP_VOICE` and `@STOP_BGM`.
+- `@SHOW`, `@HIDE` and `@VOICE` take whitespace-separated literal names. `@TITLE` and `@CAPTION` take one translatable literal line, including internal spaces. Attach parentheses directly for expressions, as in `@SHOW("aria", mood, "left")`. The space in `@CAPTION (closing)` keeps the parentheses as text. Older script-style commands such as `@BGM "night"` still take expressions.
 - Files under `kojo/<chara_key>/*.erk` automatically bind `self` and `<chara_key>` to `Chara` (including per-character `expressions` whitelists) and extract `kojo.<chara_key>.*` localization keys.
 
 - Prefer named placeholders such as `{player}` in translatable lines. Runtime interpolation such as `${aria.favor}` can trigger `ERA301` and fail `ers check --strict`.

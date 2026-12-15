@@ -1,225 +1,27 @@
-using System.Text;
 using System.Text.RegularExpressions;
 using EraScript.Ast;
 using EraScript.Diagnostics;
 using EraScript.Lexing;
 using EraScript.Lsp.Protocol;
 using EraScript.Semantics;
+using static EraScript.Lsp.Services.Scripting.ScriptSyntax;
 
 namespace EraScript.Lsp.Services;
 
 public sealed partial class EraLspFeatures
 {
-    // =========================================================================
-    // 3. Hover
-    // =========================================================================
-
-    public LspHover? GetHover(AnalyzedDocument doc, LspPosition pos)
-    {
-        string line = GetLine(doc.Lines, pos.Line);
-        if (string.IsNullOrEmpty(line)) return null;
-
-        // 字符串内若命中 .erc 实体键（如 add_talents("barista_ace")）直接展示实体卡片
-        if (TryGetStringLiteralAt(line, pos.Character, out string strVal) &&
-            TryFindErcEntity(strVal, out var ercFromStr) && ercFromStr is not null)
-        {
-            string md = $"```eraconfig\n{ercFromStr.Kind}(\"{ercFromStr.Key}\")\n```\n\n{FormatErcEntityDoc(ercFromStr)}";
-            return new LspHover(new LspMarkupContent("markdown", md));
-        }
-
-        if (!TryGetWordRangeAt(line, pos.Character, out string word, out int startCol, out int endCol))
-        {
-            return null;
-        }
-
-        var hoverRange = new LspRange(new LspPosition(pos.Line, startCol), new LspPosition(pos.Line, endCol));
-
-        // 0. .erk 角色表情悬停：aria.surprised: 或 .smile:
-        if (doc.FileKind == EraFileKind.Kojo &&
-            startCol > 0 && line[startCol - 1] == '.' &&
-            doc.Catalog.DefaultExpressions.Contains(word))
-        {
-            return new LspHover(
-                new LspMarkupContent("markdown", $"```erakojo\n(expression) {word}\n```\n\n已注册的角色立绘表情。"),
-                hoverRange);
-        }
-
-        // 1. 成员访问悬停（支持多行链式调用）
-        string beforeWord = line[..startCol].TrimEnd();
-        if (beforeWord.EndsWith('.') || beforeWord.EndsWith("?.", StringComparison.Ordinal))
-        {
-            if (TryExtractMemberAccessReceiverMultiline(doc.Lines, pos.Line, beforeWord, out string receiverExpr))
-            {
-                var recvType = ResolveExpressionTypeForCursor(doc, pos.Line, receiverExpr);
-                if (recvType is not null)
-                {
-                    var unwrapped = recvType.UnwrapNullable();
-                    var memberType = ResolveMemberType(unwrapped, word, doc);
-                    if (memberType is not null)
-                    {
-                        string ownerName = unwrapped switch
-                        {
-                            ClassType c => c.Name,
-                            RecordType r => r.Name,
-                            InterfaceType i => i.Name,
-                            EnumType e => e.Name,
-                            HostObjectType h => h.Name,
-                            _ => unwrapped.ToString(),
-                        };
-                        string? extraDoc = BuiltInDocs.GetValueOrDefault($"{ownerName}.{word}");
-                        if (extraDoc is null && ownerName == "TalentBag" && _workspace.Talents.TryGetValue(word, out var tInfo))
-                        {
-                            extraDoc = FormatErcEntityDoc(tInfo);
-                        }
-                        else if (extraDoc is null && ownerName == "FlagBag" && _workspace.Flags.TryGetValue(word, out var fInfo))
-                        {
-                            extraDoc = FormatErcEntityDoc(fInfo);
-                        }
-
-                        string md = $"```erascript\n({ownerName}) {word}: {memberType}\n```";
-                        if (!string.IsNullOrWhiteSpace(extraDoc)) md += $"\n\n{extraDoc}";
-                        return new LspHover(new LspMarkupContent("markdown", md), hoverRange);
-                    }
-                }
-            }
-        }
-
-        // 2. .erc 动词签名与文档悬停（由 [EraConfig] 源生成元数据表驱动 + 任意自定义 set_<key>/add_<key>/remove_<key>）
-        if (doc.FileKind == EraFileKind.Config)
-        {
-            if (TryResolveErcVerbInfo(doc, pos.Line, word, out var ercSig, out var eDoc))
-            {
-                string md = $"```eraconfig\n{word}{ercSig}\n```";
-                if (!string.IsNullOrWhiteSpace(eDoc)) md += $"\n\n{eDoc}";
-                return new LspHover(new LspMarkupContent("markdown", md), hoverRange);
-            }
-
-            if (word.StartsWith("set_", StringComparison.Ordinal) && word.Length > 4)
-            {
-                string field = word[4..];
-                return new LspHover(new LspMarkupContent("markdown", $"```eraconfig\n{word}(value: any) => void\n```\n\n【.erc Xmake 动词】设置当前配置块字段 `{field}`（覆写语义）。"), hoverRange);
-            }
-
-            if (word.StartsWith("add_", StringComparison.Ordinal) && word.Length > 4)
-            {
-                string field = word[4..];
-                return new LspHover(new LspMarkupContent("markdown", $"```eraconfig\n{word}(...items: any) => void\n```\n\n【.erc Xmake 动词】向当前配置块集合字段 `{field}` 追加元素。"), hoverRange);
-            }
-
-            if (word.StartsWith("remove_", StringComparison.Ordinal) && word.Length > 7)
-            {
-                string field = word[7..];
-                return new LspHover(new LspMarkupContent("markdown", $"```eraconfig\n{word}(...items: any) => void\n```\n\n【.erc Xmake 动词】从继承的集合字段 `{field}` 中移除指定元素。"), hoverRange);
-            }
-        }
-
-        // 2.5 .erk 指令、钩子、演出动作与元数据键悬停（由 [EraKojoLibrary] / [EraKojoHook] 源生成表驱动）
-        if (startCol > 0 && line[startCol - 1] == '@')
-        {
-            if (TryResolveKojoDirectiveHover(doc, word, out string kojoMd))
-            {
-                var atHoverRange = new LspRange(new LspPosition(pos.Line, startCol - 1), hoverRange.End);
-                return new LspHover(new LspMarkupContent("markdown", kojoMd), atHoverRange);
-            }
-        }
-        else if (doc.FileKind == EraFileKind.Kojo)
-        {
-            string afterWord = line[hoverRange.End.Character..].TrimStart();
-            if (afterWord.StartsWith(':'))
-            {
-                if (doc.Catalog.KojoCatalog.MetaKeysByName.TryGetValue(word, out var metaDesc))
-                {
-                    string md = $"```erakojo\n[{metaDesc.Name}: ...]\n```\n\n{metaDesc.Documentation}";
-                    return new LspHover(new LspMarkupContent("markdown", md), hoverRange);
-                }
-
-                if (doc.Catalog.KojoCatalog.GlobalHookParams.TryGetValue(word, out var hpDesc))
-                {
-                    string md = $"```erakojo\n{hpDesc.DirectiveKey}: {hpDesc.ValueType}\n```\n\n{hpDesc.Documentation}";
-                    return new LspHover(new LspMarkupContent("markdown", md), hoverRange);
-                }
-            }
-        }
-
-        // 3. 作用域变量 / 参数 / it / this
-        var scopeSymbols = CollectScopeSymbols(doc, pos.Line);
-        if (scopeSymbols.TryGetValue(word, out var sym))
-        {
-            string md = $"```erascript\n{word}: {sym.Type}\n```";
-            if (!string.IsNullOrWhiteSpace(sym.Doc)) md += $"\n\n{sym.Doc}";
-            return new LspHover(new LspMarkupContent("markdown", md), hoverRange);
-        }
-
-        // 4. 文件级函数 / 类型 / 顶层符号（含导入自 .ers 与 .lua 的符号）
-        if (doc.CompileResult.TypeInfo is { } typeInfo)
-        {
-            if (typeInfo.Functions.TryGetValue(word, out var fnType))
-            {
-                return new LspHover(new LspMarkupContent("markdown", $"```erascript\nfunction {word}{fnType}\n```"), hoverRange);
-            }
-
-            if (typeInfo.Classes.TryGetValue(word, out var clsType))
-            {
-                string md = $"```erascript\nclass {clsType}\n```";
-                if (BuiltInDocs.TryGetValue(word, out var cDoc)) md += $"\n\n{cDoc}";
-                return new LspHover(new LspMarkupContent("markdown", md), hoverRange);
-            }
-
-            if (typeInfo.Records.TryGetValue(word, out var recType))
-            {
-                string fields = string.Join(", ", recType.Fields.Select(kv => $"{kv.Key}: {kv.Value}"));
-                return new LspHover(new LspMarkupContent("markdown", $"```erascript\nrecord {recType}({fields})\n```"), hoverRange);
-            }
-
-            if (typeInfo.TopLevelSymbols.TryGetValue(word, out var topType))
-            {
-                return new LspHover(new LspMarkupContent("markdown", $"```erascript\n{word}: {topType}\n```"), hoverRange);
-            }
-        }
-
-        // 5. .erc 实体（角色 / 素質 / 标志 / 道具 / 地点）
-        if (TryFindErcEntity(word, out var ercInfo) && ercInfo is not null)
-        {
-            string md = $"```eraconfig\n{ercInfo.Kind}(\"{ercInfo.Key}\")\n```\n\n{FormatErcEntityDoc(ercInfo)}";
-            return new LspHover(new LspMarkupContent("markdown", md), hoverRange);
-        }
-
-        // 6. HostTypeCatalog 全局符号与命名类型
-        if (doc.Catalog.Globals.TryGetValue(word, out var gType))
-        {
-            string md = $"```erascript\n(global) {word}: {gType}\n```";
-            if (ResolveSymbolDocumentation(doc.Catalog, word) is { } gDoc && !string.IsNullOrWhiteSpace(gDoc)) md += $"\n\n{gDoc}";
-            return new LspHover(new LspMarkupContent("markdown", md), hoverRange);
-        }
-
-        if (doc.Catalog.NamedTypes.TryGetValue(word, out var nType))
-        {
-            string md = $"```erascript\n(type) {nType}\n```";
-            if (ResolveSymbolDocumentation(doc.Catalog, word) is { } nDoc && !string.IsNullOrWhiteSpace(nDoc)) md += $"\n\n{nDoc}";
-            return new LspHover(new LspMarkupContent("markdown", md), hoverRange);
-        }
-
-        if (ResolveSymbolDocumentation(doc.Catalog, word) is { } fallbackDoc && !string.IsNullOrWhiteSpace(fallbackDoc))
-        {
-            return new LspHover(new LspMarkupContent("markdown", $"**`{word}`**\n\n{fallbackDoc}"), hoverRange);
-        }
-
-        return null;
-    }
-
-    // =========================================================================
-    // 4. Go to Definition
-    // =========================================================================
-
     public LspLocation? GetDefinition(AnalyzedDocument doc, LspPosition pos)
     {
         string line = GetLine(doc.Lines, pos.Line);
         if (string.IsNullOrEmpty(line)) return null;
 
+        var entities = _workspace.Entities;
+        if (entities.At(doc.FilePath, pos) is { } key) return entities.Definition(key);
+
         // 1. 字符串路径跳转：import ... from "./models.ers" / "../lua/plain_utils.lua" / includes("../base_defaults.erc")
         if (TryGetStringLiteralAt(line, pos.Character, out string strVal))
         {
-            string? resolved = EraLspWorkspace.ResolveRelativeModulePath(Path.GetDirectoryName(doc.FilePath), strVal);
+            string? resolved = _workspace.ResolvePath(doc, strVal);
             if (resolved is not null)
             {
                 return new LspLocation(
@@ -244,7 +46,7 @@ public sealed partial class EraLspFeatures
         {
             if (TryExtractMemberAccessReceiverMultiline(doc.Lines, pos.Line, beforeWord, out string receiverExpr))
             {
-                var recvType = ResolveExpressionTypeForCursor(doc, pos.Line, receiverExpr)?.UnwrapNullable();
+                var recvType = _types.ResolveExpressionTypeForCursor(doc, pos.Line, receiverExpr)?.UnwrapNullable();
                 if (recvType is HostObjectType { Name: "TalentBag" } && _workspace.Talents.TryGetValue(word, out var tInfo))
                 {
                     return ToLocation(tInfo.FilePath, tInfo.Span);
@@ -300,149 +102,6 @@ public sealed partial class EraLspFeatures
         return null;
     }
 
-    // =========================================================================
-    // 5. Signature Help
-    // =========================================================================
-
-    public LspSignatureHelp? GetSignatureHelp(AnalyzedDocument doc, LspPosition pos)
-    {
-        string line = GetLine(doc.Lines, pos.Line);
-        int col = Math.Clamp(pos.Character, 0, line.Length);
-        string prefix = line[..col];
-
-        FunctionType? fnType = null;
-        string displayName;
-        int activeParam;
-
-        if (!TryExtractCallContext(prefix, out string calleeExpr, out activeParam))
-        {
-            // .erk 免括号动作指令签名提示（例如 `@CUTIN "ace", ` / `@TRANS "fade", `）
-            string trimmedPrefix = prefix.TrimStart();
-            if (doc.FileKind == EraFileKind.Kojo &&
-                doc.Catalog.KojoCatalog.TryMatchActionDirective(trimmedPrefix, out var unparenAct, out string unparenArgs, out bool isParen) &&
-                !isParen &&
-                (trimmedPrefix.Contains(' ') || prefix.EndsWith(' ')))
-            {
-                fnType = unparenAct.Signature;
-                displayName = "@" + (unparenAct.DirectiveName ?? unparenAct.FunctionName.ToUpperInvariant());
-                calleeExpr = unparenAct.FunctionName;
-                activeParam = CountTopLevelCommas(unparenArgs);
-            }
-            else
-            {
-                return null;
-            }
-        }
-        else
-        {
-            displayName = calleeExpr;
-
-            // .erc 动词签名提示（由 [EraConfig] 源生成元数据表驱动）
-            if (doc.FileKind == EraFileKind.Config && TryResolveErcVerbInfo(doc, pos.Line, calleeExpr, out var ercFn, out _))
-            {
-                fnType = ercFn;
-            }
-            // .erk @HOOK(...) / @ACTION(...) 签名提示（由 [EraKojoHook] / [EraKojoCommand] 源生成表驱动）
-            else if (doc.FileKind == EraFileKind.Kojo &&
-                     prefix.TrimStart().StartsWith("@" + calleeExpr, StringComparison.Ordinal) &&
-                     (doc.Catalog.KojoCatalog.HooksByDirectiveOrAlias.TryGetValue(calleeExpr, out var kojoHook)
-                         ? (fnType = kojoHook.Signature) is not null
-                         : doc.Catalog.KojoCatalog.ActionsByDirectiveOrAlias.TryGetValue(calleeExpr, out var kojoAct) &&
-                           (fnType = kojoAct.Signature) is not null))
-            {
-                displayName = "@" + calleeExpr;
-            }
-            else if (Regex.Match(calleeExpr, @"^new\s+([A-Za-z_][A-Za-z0-9_]*)$") is { Success: true } newMatch)
-            {
-                string clsName = newMatch.Groups[1].Value;
-                if (clsName == "StringBuilder")
-                {
-                    fnType = new FunctionType([("initial", EraType.Any, true)], doc.Catalog.NamedTypes["StringBuilder"]);
-                    displayName = "new StringBuilder";
-                }
-                else if (FindClassDeclInDocOrImports(doc, clsName) is { } clsDecl)
-                {
-                    var ps = clsDecl.PrimaryCtorParams.Select(p => (p.Name, p.Type is not null ? (EraType)new PrimitiveType(FormatTypeRef(p.Type)) : EraType.Any, p.DefaultValue is not null)).ToArray();
-                    fnType = new FunctionType(ps, new PrimitiveType(clsName));
-                    displayName = $"new {clsName}";
-                }
-            }
-            else if (calleeExpr.Contains('.'))
-            {
-                int lastDot = calleeExpr.LastIndexOf('.');
-                string recv = calleeExpr[..lastDot].TrimEnd('?');
-                string mem = calleeExpr[(lastDot + 1)..].Trim();
-                if (string.IsNullOrEmpty(recv) &&
-                    TryExtractMemberAccessReceiverMultiline(doc.Lines, pos.Line, prefix[..prefix.LastIndexOf('.')] + ".", out string multiRecv))
-                {
-                    recv = multiRecv;
-                }
-
-                var recvType = ResolveExpressionTypeForCursor(doc, pos.Line, recv);
-                if (recvType is not null && ResolveMemberType(recvType.UnwrapNullable(), mem, doc) is FunctionType mf)
-                {
-                    fnType = mf;
-                    displayName = mem;
-                }
-            }
-            else
-            {
-                var resolved = ResolveExpressionTypeForCursor(doc, pos.Line, calleeExpr);
-                if (resolved is FunctionType f)
-                {
-                    fnType = f;
-                }
-                else if (resolved is RecordType rec)
-                {
-                    fnType = new FunctionType(rec.Fields.Select(kv => (kv.Key, kv.Value, false)).ToArray(), rec);
-                }
-            }
-        }
-
-        if (fnType is null) return null;
-
-        var paramInfos = fnType.Parameters
-            .Select(p => new LspParameterInformation($"{p.Name}{(p.Optional ? "?" : "")}: {p.Type}"))
-            .ToArray();
-        string sigLabel = $"{displayName}({string.Join(", ", paramInfos.Select(p => p.Label))}): {fnType.ReturnType}";
-        string? docText = ResolveSymbolDocumentation(doc.Catalog, calleeExpr)
-                          ?? ResolveSymbolDocumentation(doc.Catalog, displayName.TrimStart('@'));
-
-        var sig = new LspSignatureInformation(sigLabel, MakeDoc(docText), paramInfos);
-        int clampedParam = paramInfos.Length == 0 ? 0 : Math.Min(activeParam, paramInfos.Length - 1);
-        return new LspSignatureHelp([sig], 0, clampedParam);
-    }
-
-    private static int CountTopLevelCommas(string text)
-    {
-        int commas = 0, p = 0, b = 0, c = 0;
-        bool inStr = false;
-        char q = '\0';
-        for (int i = 0; i < text.Length; i++)
-        {
-            char ch = text[i];
-            if (inStr)
-            {
-                if (ch == q && (i == 0 || text[i - 1] != '\\')) inStr = false;
-                continue;
-            }
-            if (ch is '"' or '\'' or '`') { inStr = true; q = ch; continue; }
-            if (ch == '(') p++;
-            else if (ch == ')') p = Math.Max(0, p - 1);
-            else if (ch == '[') b++;
-            else if (ch == ']') b = Math.Max(0, b - 1);
-            else if (ch == '{') c++;
-            else if (ch == '}') c = Math.Max(0, c - 1);
-            else if (ch == ',' && p == 0 && b == 0 && c == 0) commas++;
-        }
-
-        return commas;
-    }
-
-    // =========================================================================
-    // 6. Document Symbols (Outline)
-    // =========================================================================
-
     public IReadOnlyList<LspDocumentSymbol> GetDocumentSymbols(AnalyzedDocument doc)
     {
         var ast = doc.CompileResult.Ast;
@@ -453,6 +112,13 @@ public sealed partial class EraLspFeatures
         {
             switch (decl)
             {
+                case KojoTextDecl text:
+                    var header = SpanToRange(text.Span, doc.Lines);
+                    var keyStart = new LspPosition(header.Start.Line, header.End.Character - text.Key.Length);
+                    symbols.Add(new LspDocumentSymbol(text.Key, "@TEXT", LspSymbolKind.Constant,
+                        header, new LspRange(keyStart, header.End)));
+                    break;
+
                 case FunctionDecl fn:
                     var fnRange = SpanToRange(fn.Span, doc.Lines);
                     string detail = doc.CompileResult.TypeInfo?.Functions.TryGetValue(fn.Name, out var ft) == true
@@ -628,7 +294,7 @@ public sealed partial class EraLspFeatures
         var (tokens, _) = EraLexer.Tokenize(doc.Text, doc.FilePath, customConfigKindAliases: doc.Catalog.CustomConfigKindAliases);
         if (tokens.Count == 0) return new LspSemanticTokens([]);
 
-        var knownTypes = CollectAllKnownTypes(doc);
+        var knownTypes = _types.CollectAllKnownTypes(doc);
         var typeInfo = doc.CompileResult.TypeInfo;
         var ast = doc.CompileResult.Ast;
 

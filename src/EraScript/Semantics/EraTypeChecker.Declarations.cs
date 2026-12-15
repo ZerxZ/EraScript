@@ -432,11 +432,9 @@ public sealed partial class EraTypeChecker
             if (_importedModules.TryGetValue(modulePath, out exports!)) return true;
 
             string normalized = modulePath.Replace('\\', '/');
-            if (_importedModules.TryGetValue(normalized, out exports!)) return true;
-
-            foreach (string ext in new[] { ".ers", ".erc", ".erk" })
+            foreach (string candidate in ImportCandidates.WithExtensions(normalized))
             {
-                if (_importedModules.TryGetValue(normalized + ext, out exports!)) return true;
+                if (_importedModules.TryGetValue(candidate, out exports!)) return true;
             }
         }
 

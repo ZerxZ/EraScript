@@ -81,7 +81,7 @@ async function startClient(context: vscode.ExtensionContext): Promise<void> {
     },
   };
 
-  const fileWatcher = vscode.workspace.createFileSystemWatcher('**/*.{ers,erc,erk,luarc.json,meta.lua}');
+  const fileWatcher = vscode.workspace.createFileSystemWatcher('**/*.{ers,erc,erk,lua,luarc.json,mod.json}');
   context.subscriptions.push(fileWatcher);
 
   const clientOptions: LanguageClientOptions = {
@@ -99,6 +99,7 @@ async function startClient(context: vscode.ExtensionContext): Promise<void> {
     },
     outputChannel,
     initializationOptions: {
+      externalModules: cfg.get<Record<string, string>>('externalModules', {}),
       inlayHints: {
         enable: cfg.get<boolean>('inlayHints.enable', true),
       },

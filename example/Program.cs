@@ -149,13 +149,7 @@ internal static class Program
             .UseSandboxLimits(new EraSandboxLimits(MaxSteps: 100_000, ExecutionTimeout: TimeSpan.FromSeconds(5)));
 
         // A. 安装 Roslyn 源生成器零反射生成的 C# 模块、全局函数与宿主类型
-        var cafeApi = new CafeApiModule();
-        var stage = new CafeStageGlobals();
-        CafeRegistry.RegisterToCatalog(rt.Compiler.Catalog);
-        CafeRegistry.InstallToLua(rt.State, cafeApi, stage);
-        var guest = new GuestProfile { Name = "星野", Coins = 300, Reputation = 10 };
-        rt.SetGlobal("guest", guest.ToLuaTable());
-        rt.Compiler.Catalog.RegisterGlobal("guest", rt.Compiler.Catalog.NamedTypes["GuestProfile"]);
+        var (stage, guest) = CafeRegistry.Install(rt);
 
         // B. 配置脚本模块解析器（支持 ./models.ers 等跨文件模块引用）
         string scriptsDir = Path.Combine(contentRoot, "scripts");
@@ -181,24 +175,6 @@ internal static class Program
         });
 
         // C. 配置演出回调（角色台词 / 旁白 / 过场 / 交互选项）
-        rt.UseSayHandler((req, _) =>
-        {
-            string speaker = req.Speaker.TryRead<LuaTable>(out var tbl) && tbl["call_name"].TryRead<string>(out var cn)
-                ? cn
-                : (tbl is not null && tbl["name"].TryRead<string>(out var n) ? n : "???");
-            string rendered = req.Text.Replace("{player}", guest.Name, StringComparison.Ordinal);
-            if (req.Options is not null)
-            {
-                foreach (var kv in req.Options)
-                {
-                    rendered = rendered.Replace($"{{{kv.Key}}}", kv.Value.ToString(), StringComparison.Ordinal);
-                }
-            }
-
-            Console.WriteLine($"  [{speaker}({req.Expression})] {rendered}");
-            return ValueTask.CompletedTask;
-        });
-
         rt.RegisterFunction("nar", (ctx, _) =>
         {
             Console.WriteLine($"  [旁白] {ctx.GetArgument<string>(0)}");
@@ -303,6 +279,8 @@ internal static class Program
         Console.WriteLine("\n  --- 触发 .erk 角色口上演出 ---");
         foreach (var kojoUnit in liveBuild.Units.Where(u => u.FileKind == EraFileKind.Kojo))
         {
+            foreach (var line in kojoUnit.CompileResult.KojoTexts)
+                Console.WriteLine($"  界面台词 [{line.Key}] {line.Text}");
             await rt.State.DoStringAsync(kojoUnit.CompileResult.LuaCode, kojoUnit.VirtualPath);
         }
 
@@ -462,13 +440,7 @@ internal static class Program
             .UseSandboxLimits(new EraSandboxLimits(MaxSteps: 100_000, ExecutionTimeout: TimeSpan.FromSeconds(5)));
 
         // 安装宿主绑定（与本体一致）
-        var cafeApi = new CafeApiModule();
-        var stage = new CafeStageGlobals();
-        CafeRegistry.RegisterToCatalog(rt.Compiler.Catalog);
-        CafeRegistry.InstallToLua(rt.State, cafeApi, stage);
-        var guest = new GuestProfile { Name = "星野", Coins = 300, Reputation = 10 };
-        rt.SetGlobal("guest", guest.ToLuaTable());
-        rt.Compiler.Catalog.RegisterGlobal("guest", rt.Compiler.Catalog.NamedTypes["GuestProfile"]);
+        var (stage, guest) = CafeRegistry.Install(rt);
 
         // 2. 构建「本体 + Mod 栈」的分层只读沙箱工作台（过滤掉 build.ers / generators / lua_interop）
         var baseFs = new EraPhysicalFileSystem(contentRoot, readOnly: true);
@@ -530,16 +502,6 @@ internal static class Program
 
         // 3. 将分层沙箱 VFS 绑定到运行期，执行 .erc / .ers / .erk 全链路
         rt.UseFileSystem(layeredFs);
-        rt.UseSayHandler((req, _) =>
-        {
-            string speaker = req.Speaker.TryRead<LuaTable>(out var tbl) && tbl["call_name"].TryRead<string>(out var cn)
-                ? cn
-                : (tbl is not null && tbl["name"].TryRead<string>(out var n) ? n : "???");
-            string rendered = req.Text.Replace("{player}", guest.Name, StringComparison.Ordinal);
-            Console.WriteLine($"  [{speaker}({req.Expression})] {rendered}");
-            return ValueTask.CompletedTask;
-        });
-
         rt.RegisterFunction("nar", (ctx, _) =>
         {
             Console.WriteLine($"  [旁白] {ctx.GetArgument<string>(0)}");

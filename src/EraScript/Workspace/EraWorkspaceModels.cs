@@ -137,6 +137,79 @@ public sealed record EraWorkspaceCheckReport(
     IReadOnlyList<string> FailedFilePaths,
     IReadOnlyList<EraDiagnostic> Diagnostics)
 {
+    internal static EraWorkspaceCheckReport FromBuild(EraWorkspaceBuildResult build, long elapsedMs)
+    {
+        int passed = 0, failed = 0, cfgCount = 0, ersCount = 0, erkCount = 0, exportCount = 0;
+        var failedPaths = new List<string>();
+        var configCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var unit in build.Units)
+        {
+            if (unit.CompileResult.Success) passed++;
+            else
+            {
+                failed++;
+                failedPaths.Add(unit.VirtualPath);
+            }
+
+            switch (unit.FileKind)
+            {
+                case EraFileKind.Config: cfgCount++; break;
+                case EraFileKind.Kojo: erkCount++; break;
+                default: ersCount++; break;
+            }
+
+            if (unit.CompileResult.TypeInfo is { } ti)
+            {
+                exportCount += ti.Exports.Values.Count + ti.Exports.NamedTypes.Count;
+            }
+
+            if (unit.CompileResult.Ast is { } ast)
+            {
+                foreach (var d in ast.Declarations)
+                {
+                    if (d is ConfigDecl cfg)
+                    {
+                        configCounts[cfg.Kind] = configCounts.GetValueOrDefault(cfg.Kind) + 1;
+                    }
+                }
+            }
+        }
+
+        int errors = 0, warnings = 0, infos = 0;
+        var byCode = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var diag in build.Diagnostics)
+        {
+            switch (diag.Severity)
+            {
+                case DiagnosticSeverity.Error: errors++; break;
+                case DiagnosticSeverity.Warning: warnings++; break;
+                default: infos++; break;
+            }
+
+            byCode[diag.Code] = byCode.GetValueOrDefault(diag.Code) + 1;
+        }
+
+        return new EraWorkspaceCheckReport(
+            build.WorkspaceName,
+            build.Success,
+            elapsedMs,
+            build.Units.Count,
+            passed,
+            failed,
+            cfgCount,
+            ersCount,
+            erkCount,
+            errors,
+            warnings,
+            infos,
+            exportCount,
+            byCode,
+            configCounts,
+            failedPaths,
+            build.Diagnostics);
+    }
+
     public double PassRate => TotalFiles == 0 ? 1.0 : (double)PassedFiles / TotalFiles;
 
     public string FormatSummary()

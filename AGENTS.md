@@ -9,6 +9,15 @@
 3. **零反射单点真源**：新增宿主模块、类型绑定、`.erc` 配置块或 `.erk` 口上钩子/演出指令优先使用 `EraScript.Generators`（`[EraModule]` / `[EraGlobal]` / `[EraHostType]` / `[EraSerializable]` / `[EraConfig]` / `[EraKojoHook]` / `[EraKojoLibrary]`），禁止手写重复的 LuaFunction 胶水、去糖规则表、LSP 指令表与类型目录副本。
 4. **0 警告 0 错误**：`Directory.Build.props` 全局开启 `<Nullable>enable</Nullable>` 与 `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`，所有改动必须通过 `dotnet test tests/EraScript.Tests/EraScript.Tests.csproj`。
 
+## 设计原则
+
+以单一职责、可读性和模块化为主。先说明一项改动由哪个模块负责，再写实现。
+
+- 按变化原因组织代码。让调用者从入口读出主要步骤，领域规则放在对应模块。示例见[编译、工作台与语言服务职责表](docs/REFACTORING.md)。
+- 优先使用能表达业务含义的名称、明确的参数和顺序直观的控制流。注释说明这样处理的原因及边界条件。
+- 模块通过清晰的输入和结果协作。默认使用程序集内的具体类型，在确实需要独立替换或存在多个实现时提取接口。保持稳定的公开入口。
+- 用行为测试验证边界。行数、文件数和接口数量不作为重构验收指标。示例见[工作台模块测试](tests/EraScript.Tests/WorkspaceModuleTests.cs)。
+
 ## 文档索引
 
 - 完整语言、Jai 特性、工作台与本地化规范：[docs/ERASCRIPT_SPEC.md](docs/ERASCRIPT_SPEC.md)
@@ -25,7 +34,11 @@
 
 - `.erc` 的内置定义见 [EraBuiltInConfigs.cs](src/EraScript/Config/EraBuiltInConfigs.cs)，`mod.erc` 清单见 [EraModSystem.cs](src/EraScript/Modding/EraModSystem.cs)。字段、复合动词和映射动词的端到端用例见 [XmakeDslTests.cs](tests/EraScript.Tests/XmakeDslTests.cs)。
 - `.erk` 的钩子、命令、元数据与节奏标签见 [EraBuiltInKojo.cs](src/EraScript/Kojo/EraBuiltInKojo.cs)。检查 `SchemaOnly`、本地化、别名、命令安装与非默认后端，见 [ErkKojoTests.cs](tests/EraScript.Tests/ErkKojoTests.cs)。
+- 界面和角色台词用 `.erk` 顶层 `@TEXT` 或 `@KOJO` 演出。修改静态文本时检查 [KojoTextTests.cs](tests/EraScript.Tests/KojoTextTests.cs) 的无执行读取、本地化、可视化往返和打包兼容性。
+- 演出按[人物、字幕、节奏、声音](src/EraScript/Kojo/Stage/)拆分，由宿主按需安装。先复用 `ArgumentStyle` 和 `StageEffect`。用 [KojoSectionTests](tests/EraScript.Tests/KojoSectionTests.cs) 验证段尾、提前返回与分发，用 [KojoStageTests](tests/EraScript.Tests/KojoStageTests.cs) 验证参数、绑定与预览。
+- 发言块及行末选项见 [ErkKojoParser.Dialogue](src/EraScript/Parsing/ErkKojoParser.Dialogue.cs) 和 [台词参数](src/EraScript/Parsing/ErkKojoParser.DialogueOptions.cs)。用 [KojoSpeakerTests](tests/EraScript.Tests/KojoSpeakerTests.cs) 和 [KojoDialoguePlaybackTests](tests/EraScript.Tests/KojoDialoguePlaybackTests.cs) 检查缩进、句内节奏、稳定翻译键和跨后端播放。
 - `RegisterToCatalog` 配置静态目录。运行时安装和嵌入式 `EraLspWorkspace.ConfigureCatalog` 分别接入。改动内置高亮元数据后，从仓库根运行 `dotnet run --project src/EraScript.Lsp -- --generate-grammars . --format all` 并检查产物差异。
+- 变更编辑器查询时，检查[描述符用例](tests/EraScript.Tests/LspDescriptorTests.cs)和[客户端协议](tests/EraScript.Tests/LspServerTests.cs)。配置、口上、脚本与 C# 兼容推断的职责见[重构指南](docs/REFACTORING.md)。
 - 示例和工具链分别参考 [星光咖啡馆](example/README.md) 与 [VS Code 扩展](tooling/vscode-erascript/README.md)。
 
 - 内置配置与口上清单由 `[EraRegistry(BuiltInOnly = true)]` 自动收集。按领域划分时使用 `[EraRegistryGroup]`。新增导出需检查 [Roslyn 诊断和增量测试](tests/EraScript.Tests/GeneratorDriverTests.cs) 与[跨后端契约](tests/EraScript.Tests/GeneratedContractsTests.cs)。

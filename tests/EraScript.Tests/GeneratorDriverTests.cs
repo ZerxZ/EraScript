@@ -74,6 +74,59 @@ public sealed class GeneratorDriverTests
     }
 
     [Fact]
+    public void DialogueTypeAndPacingEffectInvalidateTheGeneratedLibrary()
+    {
+        const string input = """
+            [EraKojoLibrary(SchemaOnly = true)]
+            [EraKojoMetaKey("STYLE", "style", Targets = EraKojoMetaTarget.Dialogue,
+                DialogueValue = EraKojoLiteralKind.Text)]
+            [EraKojoPacingTag("[step]", "step", Effect = EraKojoPacingEffect.Host)]
+            public static partial class Cues {}
+            """;
+        var first = Compile(input);
+        var driver = Driver(new EraKojoGenerator()).RunGenerators(first);
+        var before = Assert.Single(driver.GetRunResult().GeneratedTrees).GetText().ToString();
+        var withType = first.ReplaceSyntaxTree(first.SyntaxTrees.Single(),
+            Compile(input.Replace(".Text", ".Identifier")).SyntaxTrees.Single());
+        driver = driver.RunGenerators(withType);
+        var typed = Assert.Single(driver.GetRunResult().GeneratedTrees).GetText().ToString();
+        Assert.NotEqual(before, typed);
+        Assert.Contains("DialogueValue =", typed);
+        var withEffect = withType.ReplaceSyntaxTree(withType.SyntaxTrees.Single(),
+            Compile(input.Replace(".Text", ".Identifier").Replace(".Host", ".Confirm")).SyntaxTrees.Single());
+        driver = driver.RunGeneratorsAndUpdateCompilation(withEffect, out var output, out _);
+        var after = Assert.Single(driver.GetRunResult().GeneratedTrees).GetText().ToString();
+        Assert.NotEqual(typed, after);
+        Assert.Contains("Effect =", after);
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void KojoArgumentStyleChangeUpdatesTheGeneratedDescriptor()
+    {
+        const string input = """
+            [EraKojoLibrary] public static partial class Captions {
+                [EraKojoCommand("SIGN", ArgumentStyle = EraKojoArgumentStyle.Text)]
+                public static void Sign(string value) {}
+                [EraKojoCommand("CAST", ArgumentStyle = EraKojoArgumentStyle.Names)]
+                public static void Cast(string actor, string mood) {}
+            }
+            """;
+        var first = Compile(input);
+        var driver = Driver(new EraKojoGenerator()).RunGenerators(first);
+        var before = Assert.Single(driver.GetRunResult().GeneratedTrees).GetText().ToString();
+        var changed = first.ReplaceSyntaxTree(first.SyntaxTrees.Single(),
+            Compile(input.Replace(".Text", ".Names")).SyntaxTrees.Single());
+        driver = driver.RunGeneratorsAndUpdateCompilation(changed, out var output, out _);
+        var after = Assert.Single(driver.GetRunResult().GeneratedTrees).GetText().ToString();
+        Assert.NotEqual(before, after);
+        Assert.Contains("ArgumentStyle =", after);
+        Assert.Contains("SIGN ${1:value}", before);
+        Assert.Contains("CAST ${1:actor} ${2:mood}", after);
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public void UnrelatedChangesDoNotInvalidateGeneratedSources()
     {
         const string input = """

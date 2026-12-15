@@ -15,10 +15,12 @@ public sealed class VisualDiagnosticDto
 
 public sealed class ErkVisualDocument
 {
+    internal Semantics.HostTypeCatalog? SourceCatalog { get; init; }
     public string FilePath { get; set; } = "";
     public string? BoundCharacter { get; set; }
     public List<string> HeaderComments { get; set; } = [];
     public List<string> Imports { get; set; } = [];
+    public Dictionary<string, string> Texts { get; set; } = new(StringComparer.Ordinal);
     public List<ErkVisualSection> Sections { get; set; } = [];
     public List<VisualDiagnosticDto> Diagnostics { get; set; } = [];
     public VisualFlowGraph FlowGraph { get; set; } = new();
@@ -51,13 +53,18 @@ public sealed class ErkVisualBlock
 {
     public string Id { get; set; } = "";
     /// <summary>
-    /// 块类型：<c>narration</c> | <c>dialogue</c> | <c>action</c> | <c>action_block</c> |
+    /// 块类型：<c>narration</c> | <c>speaker</c> | <c>dialogue</c> | <c>action</c> | <c>action_block</c> |
     /// <c>condition</c> | <c>choice_group</c> | <c>return</c> | <c>comment</c>
     /// </summary>
     public string Kind { get; set; } = "narration";
     public int Line { get; set; }
 
     // narration / dialogue / comment
+    /// <summary>发言块内的台词与指令。子行留空的角色和表情从外层读取。</summary>
+    public List<ErkVisualBlock>? Body { get; set; }
+    /// <summary>行末台词参数的原始内容，不含方括号。</summary>
+    public string? DialogueOptions { get; set; }
+
     public string? Speaker { get; set; }
     public string? Expression { get; set; }
     public string? Text { get; set; }
@@ -134,6 +141,9 @@ public sealed class ErkStageSnapshot
     public string Background { get; set; } = "default_stage";
     public string? Transition { get; set; }
     public string? Bgm { get; set; }
+    public string? Voice { get; set; }
+    public string? Title { get; set; }
+    public string? Caption { get; set; }
     public double CameraZoom { get; set; } = 1.0;
     public List<StageCharacterState> CharactersOnStage { get; set; } = [];
     public string? SpeakerKey { get; set; }
@@ -150,6 +160,7 @@ public sealed class StageCharacterState
     public string Key { get; set; } = "";
     public string DisplayName { get; set; } = "";
     public string Expression { get; set; } = "normal";
+    public string? Position { get; set; }
     public bool IsSpeaking { get; set; }
 }
 

@@ -430,11 +430,8 @@ public sealed class EraModLayeredFileSystem : IEraFileSystem
     public string NormalizePath(string path, string? fromVirtualFile = null) =>
         _composite.NormalizePath(path, fromVirtualFile);
 
-    public string? ResolveImportPath(string specifier, string? fromVirtualFile = null)
-    {
-        string normalized = NormalizePath(specifier, fromVirtualFile);
-        return EraVirtualPath.ResolveImportCandidates(this, normalized, fromVirtualFile);
-    }
+    public string? ResolveImportPath(string specifier, string? fromVirtualFile = null) =>
+        ImportCandidates.ForFileSystem(this, specifier, fromVirtualFile).FirstOrDefault(FileExists);
 
     public bool FileExists(string virtualPath)
     {

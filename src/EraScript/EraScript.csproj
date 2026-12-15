@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="EraScript.Lsp" />
     <PackageReference Include="Pidgin" Version="3.5.1" />
     <ProjectReference Include="..\EraScript.Generators\EraScript.Generators.csproj"
                       OutputItemType="Analyzer"

@@ -38,8 +38,6 @@ public sealed class EraFileSystemOptions
 /// </summary>
 public static class EraVirtualPath
 {
-    private static readonly string[] DefaultImportExtensions = [".ers", ".lua", ".erc", ".erk"];
-
     private static readonly HashSet<string> WindowsReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "CON", "PRN", "AUX", "NUL",
@@ -78,6 +76,14 @@ public static class EraVirtualPath
         alias = candidateAlias;
         innerRelativePath = NormalizeWithinRoot(normalized[(slash + 1)..], fromVirtualFile: null, rawPath);
         return true;
+    }
+
+    internal static string? NormalizeMountedRelativePath(string path, string? from)
+    {
+        if (string.IsNullOrWhiteSpace(from) || !ImportCandidates.IsRelative(path) ||
+            !TryParseExternalModulePath(from, out var alias, out var inner)) return null;
+
+        return $"@{alias}/{NormalizeWithinRoot(path, inner)}";
     }
 
     public static bool IsValidMountAlias(string alias)
@@ -166,42 +172,6 @@ public static class EraVirtualPath
         }
     }
 
-    internal static string? ResolveImportCandidates(
-        IEraFileSystem fs,
-        string normalizedPath,
-        string? fromVirtualFile)
-    {
-        if (string.IsNullOrEmpty(normalizedPath)) return null;
-
-        if (fs.FileExists(normalizedPath)) return normalizedPath;
-        foreach (string ext in DefaultImportExtensions)
-        {
-            string withExt = normalizedPath + ext;
-            if (fs.FileExists(withExt)) return withExt;
-        }
-
-        // 若未带 ./ 或 ../ 前缀且在根目录未命中，尝试相对于当前文件所在目录查找（兼容 `include "base.erc"` / `includes("generators/a.ers")`）
-        if (!string.IsNullOrWhiteSpace(fromVirtualFile) &&
-            !normalizedPath.StartsWith('@'))
-        {
-            string baseFile = fromVirtualFile.Replace('\\', '/').TrimStart('/');
-            int lastSlash = baseFile.LastIndexOf('/');
-            if (lastSlash >= 0)
-            {
-                string dirPrefix = baseFile[..lastSlash];
-                string relCandidate = $"{dirPrefix}/{normalizedPath}";
-                if (fs.FileExists(relCandidate)) return relCandidate;
-                foreach (string ext in DefaultImportExtensions)
-                {
-                    string withExt = relCandidate + ext;
-                    if (fs.FileExists(withExt)) return withExt;
-                }
-            }
-        }
-
-        return null;
-    }
-
     internal static bool MatchesSearchPattern(string fileName, string pattern)
     {
         if (string.IsNullOrWhiteSpace(pattern) || pattern is "*" or "*.*") return true;
@@ -282,11 +252,8 @@ public sealed class EraMemoryFileSystem : IEraFileSystem
     public string NormalizePath(string path, string? fromVirtualFile = null) =>
         EraVirtualPath.NormalizeWithinRoot(path, fromVirtualFile);
 
-    public string? ResolveImportPath(string specifier, string? fromVirtualFile = null)
-    {
-        string normalized = NormalizePath(specifier, fromVirtualFile);
-        return EraVirtualPath.ResolveImportCandidates(this, normalized, fromVirtualFile);
-    }
+    public string? ResolveImportPath(string specifier, string? fromVirtualFile = null) =>
+        ImportCandidates.ForFileSystem(this, specifier, fromVirtualFile).FirstOrDefault(FileExists);
 
     public bool FileExists(string virtualPath)
     {
@@ -400,11 +367,8 @@ public sealed class EraPhysicalFileSystem : IEraFileSystem
     public string NormalizePath(string path, string? fromVirtualFile = null) =>
         EraVirtualPath.NormalizeWithinRoot(path, fromVirtualFile);
 
-    public string? ResolveImportPath(string specifier, string? fromVirtualFile = null)
-    {
-        string normalized = NormalizePath(specifier, fromVirtualFile);
-        return EraVirtualPath.ResolveImportCandidates(this, normalized, fromVirtualFile);
-    }
+    public string? ResolveImportPath(string specifier, string? fromVirtualFile = null) =>
+        ImportCandidates.ForFileSystem(this, specifier, fromVirtualFile).FirstOrDefault(FileExists);
 
     public bool FileExists(string virtualPath)
     {
@@ -688,23 +652,13 @@ public sealed class EraVirtualFileSystem : IEraFileSystem
             return $"@{alias}/{inner}";
         }
 
-        // 若当前文件位于某个外部挂载内（@alias/dir/a.ers）且导入了相对路径 ./b.ers，保持在同一个 @alias 牢笼内！
-        if (!string.IsNullOrWhiteSpace(fromVirtualFile) &&
-            EraVirtualPath.TryParseExternalModulePath(fromVirtualFile, out string fromAlias, out string fromInner) &&
-            (path.StartsWith("./", StringComparison.Ordinal) || path.StartsWith("../", StringComparison.Ordinal)))
-        {
-            string normalizedInner = EraVirtualPath.NormalizeWithinRoot(path, fromInner, path);
-            return $"@{fromAlias}/{normalizedInner}";
-        }
-
-        return _root.NormalizePath(path, fromVirtualFile);
+        // 相对引用保留挂载别名，并在该挂载自己的根目录内解析。
+        return EraVirtualPath.NormalizeMountedRelativePath(path, fromVirtualFile)
+            ?? _root.NormalizePath(path, fromVirtualFile);
     }
 
-    public string? ResolveImportPath(string specifier, string? fromVirtualFile = null)
-    {
-        string normalized = NormalizePath(specifier, fromVirtualFile);
-        return EraVirtualPath.ResolveImportCandidates(this, normalized, fromVirtualFile);
-    }
+    public string? ResolveImportPath(string specifier, string? fromVirtualFile = null) =>
+        ImportCandidates.ForFileSystem(this, specifier, fromVirtualFile).FirstOrDefault(FileExists);
 
     public bool FileExists(string virtualPath)
     {

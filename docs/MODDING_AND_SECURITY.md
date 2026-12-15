@@ -69,7 +69,7 @@ rt.UseFileSystem(layer);
 - `BaseFileFilter` 筛选本体的构建输入，排除 `build.ers`、生成器脚本与独立的 Lua 互操作示例。Mod 的清单由加载器单独处理。
 - `@base/data/items.erc` 始终读取本体原价 120。只有宿主允许覆盖且 Mod 声明 `allowOverrideBaseFiles` 时，同名根路径才会读取覆盖版，示例价格为 100。覆盖以文件为单位。只想派生新角色时可用 `chara("mika")` 和 `extends("aria")`。
 - `@starlight_tea_pack/scripts/tea_recipes.ers` 指向指定包。挂载别名将 ID 里的 `.` 换成 `_`。执行脚本单元时保留 `unit.VirtualPath`，按宿主导入约定用 `RegisterModule` 注册导出值。
-- 钩子调度与文件覆盖分开。示例 `Talk` 按 `500 → 260 → 250 → 200` 降序执行。只有传入 `stopOnHandled: true` 且处理器返回 `true` 才会提前停止。
+- 钩子调度与文件覆盖分开。示例 `Talk` 按 `500 → 260 → 250 → 200` 降序执行。默认调用所有匹配的处理器。传入 `stopOnHandled: true` 后，`@KOJO` 自然结束或遇到单独的 `@RETURN` 都会停止本轮分发。希望继续派发给下一位时写 `@RETURN false`。
 
 ## 3. 四处需要宿主确认的运行边界
 
@@ -80,11 +80,46 @@ rt.UseFileSystem(layer);
 
 ## 4. 增量热重载
 
-[EraHotReloadManager](../src/EraScript/Workspace/EraHotReloadManager.cs) 用 `SetFile` 登记虚拟路径和源码，`BuildInitialAsync` 建立依赖图，随后由宿主将文件变更交给 `ApplyChangeAsync(path, source)`。可选磁盘缓存保存 Lua 与 SourceMap，初始构建可复用缓存。变更时会重编受影响的依赖子图。
+[EraHotReloadManager](../src/EraScript/Workspace/EraHotReloadManager.cs) 维护内存中的虚拟路径。宿主负责监听磁盘并按顺序提交变更。`RemoveFile` 和 `RenameFile` 只修改管理器记录，不操作磁盘。
+
+### 批量更新路径与引用
+
+```csharp
+var project = new EraHotReloadManager()
+    .SetFile("data/items.erc", "item(\"coffee\")\n    set_price(30)")
+    .SetFile("prices.ers", "export const price = Items.coffee.price")
+    .SetFile("app.ers", "import { price } from \"./prices\"\nreturn price");
+var initial = await project.BuildInitialAsync();
+
+var moved = await project.RenameFile("prices.ers", "shop/prices.ers")
+    .SetFile("app.ers", "import { price } from \"./shop/prices\"\nreturn price")
+    .ApplyChangesAsync();
+
+var removed = await project.RemoveFile("app.ers").ApplyChangesAsync();
+```
+
+- 单文件可直接调用 `ApplyChangeAsync(path, source)`。批量操作用 `SetFile`、`RemoveFile` 和 `RenameFile` 暂存，最后调用一次 `ApplyChangesAsync()`。重命名保留源码，引用文本由宿主更新。目标已被其他文件占用时抛出 `InvalidOperationException`，原路径保持不变。
+- `RemovedFiles` 列出本轮撤销的已发布路径。上例的 `moved.RemovedFiles` 包含 `prices.ers`，新路径的结果在 `moved.UpdatedUnits` 中。重复删除无副作用。在同一批删除再恢复同一路径按更新处理。路径匹配忽略大小写，仅改变大小写的重命名仍会撤销原始路径。
+- 相对导入 `./` 和 `../` 需要登记对应模块。缺失时报告 `ERA221`。删除后补回模块、目录默认文件或基类时，管理器沿新旧依赖图更新引用方。把文件移入另一目录可能改变继承的默认值。
+
+### 配置、宿主与缓存
+
+- 项目配置从当前有效源码重新收集。删除实体、清空文件或发生解析错误时，旧配置声明会退出项目视图。宿主通过目录 API 注册的声明会保留，包括被项目覆盖的同名值。建议每个独立项目使用自己的编译器和宿主目录。
+- 即使没有 `import`，`Items.coffee`、`world.flags.night`、角色和素質也能形成依赖。按注册表或集合追踪时，修改其中一个键可能使该表的其他读取方一起重编。只编辑普通脚本时会复用已有的配置索引。
+- 修改 `Compiler.Catalog` 的注册内容或 `Compiler.DiagnosticOptions` 后直接调用 `ApplyChangesAsync()`，即可重新检查所有单元。宿主声明通过注册 API 更新，原地修改类型内部集合不会递增目录版本。
+- `CacheHitFiles` 表示初始构建复用了 Lua 与源码映射。命中时仍检查类型、诊断和翻译词条。缓存键包含宿主注册版本及传递依赖源码，旧格式缓存会自动失效。不同宿主目录可能拥有相同的注册版本，请使用各自的缓存目录。
+
+### 卸载与安装
 
 ```csharp
 var reload = new EraHotReloadManager(rt.Compiler, LuaTarget.Lua52,
     diskCacheDirectory: ".era_cache");
+reload.OnUnitRemovedAsync = (path, ct) =>
+{
+    rt.Coroutines.CancelAll(path);
+    rt.Hooks.UnregisterBySourceFile(path);
+    return ValueTask.CompletedTask;
+};
 reload.OnUnitReloadedAsync = async (path, compiled, ct) =>
 {
     rt.Coroutines.CancelAll(path); // 挂起时需要使用相同标签
@@ -93,4 +128,6 @@ reload.OnUnitReloadedAsync = async (path, compiled, ct) =>
 };
 ```
 
-此回调演示重新安装钩子。替换有导出的模块时还需更新模块缓存，避免继续引用旧导出。参见 [热重载测试](../tests/EraScript.Tests/RoadmapV03Tests.cs)和 [VFS 与双 Mod 测试](../tests/EraScript.Tests/VirtualFileSystemAndModTests.cs)。
+先撤销旧路径，再按依赖顺序交付编译成功的单元。卸载回调抛出的异常会传给调用方，未完成的卸载留待下次提交。编译失败的单元跳过安装并保留重试。回调按路径生效，整批变更没有自动回滚。宿主还需清理模块导出缓存并决定如何保留游戏状态。
+
+参见[删除与恢复对照测试](../tests/EraScript.Tests/ReloadConsistencyTests.cs)、 [热重载测试](../tests/EraScript.Tests/RoadmapV03Tests.cs)和 [VFS 与双 Mod 测试](../tests/EraScript.Tests/VirtualFileSystemAndModTests.cs)。

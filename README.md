@@ -16,7 +16,7 @@ EraScript 是用 C# 14 和 .NET 10 编写的脚本编译器与运行时。它将
 | --- | --- | --- |
 | `.erc` | Xmake 风格数据配置。`chara("aria")` 开启作用域，`set_*`、`add_*` 与 `remove_*` 描述字段。按领域和角色拆分文件，`_defaults.erc` 提供目录默认值 | [角色配置](example/content/data/chara/aria.erc) · [素質定义](example/content/data/talents.erc) |
 | `.ers` | 逻辑、模块、类型定义和构建脚本。可通过 `EraRuntime.CreateStandalone()` 独立运行 | [咖啡馆逻辑](example/content/scripts/cafe_logic.ers) · [构建脚本](example/content/build.ers) |
-| `.erk` | 文本优先的口上、分支和演出。`@TALK` 指定钩子，`@KOJO` 声明段落，缩进划分分支 | [开店口上](example/content/kojo/aria/opening.erk) |
+| `.erk` | 角色和界面台词。`@TEXT` 提供可直接读取的正文，`@TALK` 和 `@KOJO` 组织演出与分支 | [开店口上](example/content/kojo/aria/opening.erk) |
 
 `EraWorkspace` 按 `.erc → .ers → .erk` 分层处理输入。内置数据包括 `game`、`chara`、`talent`、`flag`、`item`、`location`。`mod.erc` 由 [Mod 加载器](docs/MODDING_AND_SECURITY.md)单独处理。配置和口上的文件边界始终生效，启用 `StrictFileSeparation` 后，`.ers` 中混写这些声明会报 `ERA219`。
 
@@ -95,6 +95,8 @@ public static partial class DuelMathModule
 
 ### 5. 原生 Lua 生态双向融合（EmmyLua / LuaLS / `.luarc.json`，零 `.d.ers`）
 
+[语言服务](docs/LSP_AND_DEBUGGER.md)支持未保存的 Era 文件参与导入补全和跳转。修改导出时，已打开的引用方会自动更新诊断。 配置动词和口上指令的补全、悬停与签名共用注册目录。自定义配置键可在声明和继承引用之间跳转、重命名。
+
 工作台和语言服务直接使用 LuaLS 元数据。加载类型签名不会在运行时开启 Lua 标准库。
 - **读取并自动推导 `.lua` 与 `.luarc.json`**：通过 `catalog.LoadFromLuaRc(".luarc.json")` / `ws.UseLuaRc(".luarc.json")` 自动识别 `runtime.version`（映射 `LuaTarget`）、`runtime.builtin`（按需加载 `string`/`table`/`math`/`utf8`/`coroutine`/`basic` 等 Lua 内置库签名）、`workspace.library`（自动解析 EmmyLua/LuaLS `---@meta` 注解与纯无注解 `.lua` 模块推导）与 `diagnostics.globals`；
 - **反向输出 EmmyLua / LuaLS 注解**：支持在编译产物 `.lua` 中直接内联 `---@class` / `---@enum` / `---@generic` / `---@param` / `---@return`（`EmitLuaAnnotations = true`），并可一键生成标准 `meta/<name>.meta.lua`（`---@meta`）与 `.luarc.json`。
@@ -160,28 +162,47 @@ chara("aria")
 
 ### 3) `.erk` — 现代 EraBasic 文本优先口上（统一 `@` 大写指令，告别 `PRINTFORMW` / `INPUT`）
 
+问候、题词、回信正文等可与演出写在同一个 `.erk`。宿主编译成功后通过 `result.KojoTexts` 读取，显示界面时无需调用钩子。键在文件内唯一，允许 `letter.note` 这样的点分名称。详见[静态台词与演出](docs/ERASCRIPT_SPEC.md)和 [C# 取值](docs/CSHARP_INTEROP.md)。
+
 ```erk
 // kojo/aria/opening.erk
+@TEXT greeting
+    早安！靠窗的位置给你留着呢。
+
 @TALK(PRIORITY: 250, ONCE: true)
 @KOJO morning_opening
     @TRANS "fade", { time: 1.2, bg: "starlight_counter" }
+    @TITLE 第一幕 开店前的风铃
+    @SHOW aria smile left
     @BGM "morning_bossa"
     风铃轻轻晃动。
-    aria.smile: 欢迎光临，{player}！[>]
+    aria.smile:
+        欢迎光临，{player}！[>] [ID: cafe.welcome]
+        还是老样子吗？[-]靠窗的位置还空着。
 
     @CHOICE "latte" 点一杯焦糖拿铁
         .happy: 好的，立刻为你拉花！
         @DO aria.favor += 8
     @CHOICE "special" 尝试隐藏手冲 [LOCK: aria.favor < 30, REASON: "需要好感 >= 30"]
         @DO aria.favor += 15
-    @RETURN true
 ```
 
 ---
 
+同一角色连续发言时，只写一次 `aria.smile:`，缩进后每行一句。默认表情可以简写为 `aria:`，临时换表情用 `.happy: 台词`。退回原缩进就结束这段发言。见[打烊剧本](example/content/kojo/aria/evening.erk)。
+
+台词末尾的 `ID` 可以在改稿时保留翻译键，并作为默认配音键。正文末尾的 `[>]` 自动继续，`[-]` 或 `[PAUSE]` 等玩家确认。原来用 `[-]` 表示短暂停顿的地方改写为 `[WAIT 0.25]`。宿主按需使用[逐段播放器](src/EraScript/Kojo/Playback/EraDialoguePlayer.cs)，每句只产生一条历史记录。见[咖啡馆接入示例](example/CafeDialogue.cs)和[语法说明](docs/ERASCRIPT_SPEC.md)。
+
+
+剧本写到最后一句就结束。需要提前退场时写 `@RETURN`。两者都返回 `true`。如果宿主按首个处理成功的钩子停止调度，写 `@RETURN false` 可以继续交给下一位。舞台指令按[人物、字幕、节奏、声音](docs/ERASCRIPT_SPEC.md)分别接入，见[示例组件](example/CafeDirections.cs)。
+
 `@BGM "morning_bossa"` 等价于 `@DO bgm("morning_bossa")`。内置舞台描述符提供指令元数据，宿主负责音频、台词、选项和角色实例。完整运行方式见[示例说明](example/README.md)。
 
 ## 项目结构
+
+单文件、工作台和热重载共用[文件分析](src/EraScript/Compilation/FileAnalyzer.cs)和 [Lua 发射](src/EraScript/Compilation/FileAnalysis.cs)。`CheckAsync` 保留内存事件，禁用工作台写盘。热重载从磁盘复用 Lua 时仍执行配置校验并返回类型和翻译词条。
+
+[热重载示例](docs/MODDING_AND_SECURITY.md)展示如何用 `RemoveFile`、`RenameFile` 和 `SetFile` 一起调整路径与引用，再通过 `ApplyChangesAsync()` 提交。配置键变化会更新直接读取注册表的脚本及其引用方。
 
 ```text
 EraScript/
@@ -199,6 +220,7 @@ EraScript/
 │   ├── MIGRATION_FROM_ERABASIC.md        # 传统 EraBasic 迁移至现代 .erc / .erk / .ers 指南
 │   ├── MODDING_AND_SECURITY.md           # 社区 Mod 架构、四层沙箱安全与热重载规范
 │   ├── LSP_AND_DEBUGGER.md               # LSP、统一格式化器、源码级 DAP 调试与 EraBundle
+│   ├── REFACTORING.md                    # 重构顺序、兼容范围和验收测试
 │   └── ROADMAP.md                        # 项目库演进路线图与文档总规划（v0.1 → v1.0）
 ├── skills/                               # 供外部 AI 编程助手与下游项目直接复用的 EraScript Skills 合集
 │   ├── README.md                         # Claude Code / Codex / Cursor / Antigravity 安装指引
@@ -215,7 +237,7 @@ EraScript/
 │   ├── content/                          # 星光咖啡馆完整项目（build.ers、data/**/*.erc、scripts/*.ers、kojo/**/*.erk、lua_interop/）
 │   └── mods/                             # 社区双 Mod 联动示例（mod.json 增量茶饮包 + mod.erc 依赖覆写星夜祭包）
 ├── src/
-│   ├── EraScript/                        # 编译器核心（Lexing / Parsing / Semantics / CodeGen / Workspace / Modding / Debugging / Packaging / Formatting / Visual）
+│   ├── EraScript/                        # 编译器核心（Lexing / Parsing / Compilation / Semantics / CodeGen / Workspace / Modding / Debugging / Packaging / Formatting / Visual）
 │   ├── EraScript.Generators/             # Roslyn 零反射增量源生成器 （绑定、配置、口上及序列化，netstandard2.0）
 │   ├── EraScript.Cli/                    # 独立命令行工具 `ers`（check / build / run / fmt / i18n / pack / dap）
 │   ├── EraScript.Lsp/                    # 纯 C# 语言服务器与三端单源语法生成器（TextMate / CodeMirror / highlight.js）
@@ -285,6 +307,7 @@ var (_, r2) = await moonEngine.ExecuteAsync("const x = 42; return x", "demo.ers"
 - 传统 EraBasic 迁移至现代 `.erc`/`.erk`/`.ers` 指南：[docs/MIGRATION_FROM_ERABASIC.md](docs/MIGRATION_FROM_ERABASIC.md)
 - 社区 Mod 架构、四层沙箱安全与热重载规范：[docs/MODDING_AND_SECURITY.md](docs/MODDING_AND_SECURITY.md)
 - LSP、统一格式化器、源码级 DAP 调试与 `EraBundle` 预编译：[docs/LSP_AND_DEBUGGER.md](docs/LSP_AND_DEBUGGER.md)
+- [重构计划与兼容性验收](docs/REFACTORING.md)
 - 项目库演进路线图与文档总规划（v0.1 → v1.0）：[docs/ROADMAP.md](docs/ROADMAP.md)
 - 可分发的 AI Agent Skills 合集（供其他 AI 与下游仓库直接使用）：[skills/README.md](skills/README.md)
 - 仓库开发规范：[AGENTS.md](AGENTS.md)

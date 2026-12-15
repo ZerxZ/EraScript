@@ -449,8 +449,9 @@ public sealed class LanguageEvolutionTests
             }
             """);
         ws.AddBuildString("kojo/opening.erk", """
-            [TALK(PRIORITY: 100)]
-            欢迎光临！[-]
+            @TALK(PRIORITY: 100)
+            @KOJO opening
+                aria: 欢迎光临！[WAIT 0.25]
             """);
 
         var report = await ws.CheckAsync();

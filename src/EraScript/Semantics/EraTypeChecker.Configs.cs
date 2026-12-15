@@ -231,14 +231,18 @@ public sealed partial class EraTypeChecker
         }
     }
 
+    private bool HasTalentDefinitions()
+    {
+        Reads?.UsesTalents = true;
+        return _catalog.TalentKeys.Count > 0 || _localTalents.Count > 0;
+    }
+
     private void ValidateTalentAssignmentEntries(IReadOnlyList<ConfigEntry> entries)
     {
-        bool enforceWhitelist = _catalog.TalentKeys.Count > 0 || _localTalents.Count > 0;
-        if (!enforceWhitelist) return;
-
         foreach (var entry in entries)
         {
             if (entry.Key is not ("talents" or "add_talents" or "remove_talents")) continue;
+            if (!HasTalentDefinitions()) return;
 
             if (entry.Value is ArrayLiteralExpr arr)
             {

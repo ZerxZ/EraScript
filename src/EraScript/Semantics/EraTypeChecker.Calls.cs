@@ -37,19 +37,7 @@ public sealed partial class EraTypeChecker
         }
 
         if (targetType is ArrayType arr)
-        {
-            return memberName switch
-            {
-                "length" => EraType.Int,
-                "push" => new FunctionType([("item", arr.Element, false)], EraType.Void),
-                "filter" or "sort_by" => new FunctionType([("fn", EraType.Any, false)], arr),
-                "map" => new FunctionType([("fn", EraType.Any, false)], new ArrayType(EraType.Any)),
-                "find" => new FunctionType([("fn", EraType.Any, false)], arr.Element.MakeNullable()),
-                "some" or "every" => new FunctionType([("fn", EraType.Any, false)], EraType.Bool),
-                "count" => new FunctionType([("fn", EraType.Any, true)], EraType.Int),
-                _ => EraType.Any,
-            };
-        }
+            return BuiltInMembers.Resolve(arr, memberName) ?? EraType.Any;
 
         if (targetType is MapType)
         {
@@ -57,20 +45,8 @@ public sealed partial class EraTypeChecker
         }
 
         if (targetType is ResultType resType)
-        {
-            return memberName switch
-            {
-                "is_ok" or "is_err" => EraType.Bool,
-                "value" => resType.OkType.MakeNullable(),
-                "error" => resType.ErrType.MakeNullable(),
-                "unwrap" => new FunctionType([], resType.OkType),
-                "unwrap_or" => new FunctionType([("fallback", resType.OkType, false)], resType.OkType),
-                "map" => new FunctionType([("fn", EraType.Any, false)], new ResultType(EraType.Any, resType.ErrType)),
-                "map_err" => new FunctionType([("fn", EraType.Any, false)], new ResultType(resType.OkType, EraType.Any)),
-                "and_then" => new FunctionType([("fn", EraType.Any, false)], new ResultType(EraType.Any, resType.ErrType)),
-                _ => HandleUnknownResultMember(resType, memberName, span, emitErrors),
-            };
-        }
+            return BuiltInMembers.Resolve(resType, memberName)
+                   ?? HandleUnknownResultMember(resType, memberName, span, emitErrors);
 
         if (targetType == EraType.String && memberName == "length") return EraType.Int;
 
@@ -127,7 +103,7 @@ public sealed partial class EraTypeChecker
         {
             if (host.Members.TryGetValue(memberName, out var mt)) return mt;
 
-            if (host.Name == "TalentBag" && (_catalog.TalentKeys.Count > 0 || _localTalents.Count > 0))
+            if (host.Name == "TalentBag" && HasTalentDefinitions())
             {
                 if (!TryResolveTalent(memberName, out var talentDef))
                 {
@@ -142,9 +118,10 @@ public sealed partial class EraTypeChecker
                 return talentDef.ValueType;
             }
 
-            if (host.Name == "FlagBag" && _catalog.FlagDefinitions.TryGetValue(memberName, out var flagDef))
+            if (host.Name == "FlagBag")
             {
-                return flagDef.ValueType;
+                Reads?.UsesFlags = true;
+                if (_catalog.FlagDefinitions.TryGetValue(memberName, out var flagDef)) return flagDef.ValueType;
             }
 
             if (host.IsCharacter && host.AllowedExpressions is not null)

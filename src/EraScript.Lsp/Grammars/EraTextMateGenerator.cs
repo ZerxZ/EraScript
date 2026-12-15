@@ -350,7 +350,8 @@ public static class EraTextMateGenerator
     private static object BuildEraKojoGrammar()
     {
         var spec = EraGrammarSpec.Capture();
-        string choiceMetaAlt = Alt(spec.KojoChoiceMetaKeys);
+        string dialogueMetaAlt = Alt(spec.KojoDialogueMetaKeys);
+        string choiceMetaAlt = Alt(spec.KojoBranchMetaKeys);
         string scriptTailAlt = string.Join("|", spec.KojoScriptTailDirectives
             .OrderByDescending(s => s.Length)
             .ThenBy(s => s, StringComparer.Ordinal)
@@ -369,6 +370,7 @@ public static class EraTextMateGenerator
             {
                 Include("#comments"),
                 Include("#kojo-header"),
+                Include("#text-block"),
                 Include("#import-directive"),
                 Include("#do-multiline"),
                 Include("#do-singleline"),
@@ -385,6 +387,20 @@ public static class EraTextMateGenerator
                 ["comments"] = Patterns(
                     MatchRule("comment.line.double-slash.erakojo", "^\\s*//.*$"),
                     MatchRule("comment.line.double-dash.erakojo", "^\\s*--.*$")),
+
+                ["text-block"] = Patterns(
+                    new Dictionary<string, object>
+                    {
+                        ["begin"] = $"^(@(?:{Alt(spec.KojoTextDirectives)}))\\s+([\\w.]+)\\s*$",
+                        ["beginCaptures"] = new Dictionary<string, object>
+                        {
+                            ["1"] = new Dictionary<string, object> { ["name"] = "keyword.control.text.erakojo" },
+                            ["2"] = new Dictionary<string, object> { ["name"] = "entity.name.constant.erakojo" },
+                        },
+                        ["end"] = "^(?=\\S)",
+                        ["contentName"] = "string.unquoted.erakojo",
+                        ["patterns"] = new object[] { Include("#comments") },
+                    }),
 
                 ["kojo-header"] = Patterns(
                     new Dictionary<string, object>
@@ -467,6 +483,9 @@ public static class EraTextMateGenerator
                     CaptureRule($"^\\s*(@(?:{bareCtrlAlt}))\\b", ("1", "keyword.control.conditional.erakojo"))),
 
                 ["action-directives"] = Patterns(
+                    CaptureRule($"^\\s*(@(?:{Alt(spec.KojoLiteralActions)}))\\s+(.+)$",
+                        ("1", "support.function.directive.erakojo"),
+                        ("2", "string.unquoted.erakojo")),
                     new Dictionary<string, object>
                     {
                         ["match"] = $"^\\s*(@(?:{actionDirAlt}))(?:\\b(?=\\s*\\()|\\s+)(.+)$",
@@ -581,6 +600,18 @@ public static class EraTextMateGenerator
                     }),
 
                 ["narration-inline"] = Patterns(
+                    new Dictionary<string, object>
+                    {
+                        ["begin"] = $"(?<=\\s)\\[(?=\\s*(?:{dialogueMetaAlt})\\s*:)",
+                        ["end"] = "\\]|$",
+                        ["name"] = "meta.dialogue.options.erakojo",
+                        ["patterns"] = new object[]
+                        {
+                            CaptureRule($"\\b({dialogueMetaAlt})\\s*(:)",
+                                ("1", "variable.parameter.dialogue.erakojo"),
+                                ("2", "punctuation.separator.key-value.erakojo")),
+                        },
+                    },
                     MatchRule("variable.other.placeholder.erakojo", "\\{[A-Za-z_][A-Za-z0-9_.]*\\}"),
                     MatchRule("keyword.operator.pacing.erakojo", $"\\[(?:{pacingAlt})\\]")),
             },

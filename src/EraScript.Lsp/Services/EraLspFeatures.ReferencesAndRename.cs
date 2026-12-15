@@ -30,6 +30,9 @@ public sealed partial class EraLspFeatures
         string line = GetLine(doc.Lines, pos.Line);
         if (string.IsNullOrEmpty(line)) return [];
 
+        var entities = _workspace.Entities;
+        if (entities.At(doc.FilePath, pos) is { } key) return entities.References(key, includeDeclaration);
+
         string? symbol = null;
         if (TryGetStringLiteralAt(line, pos.Character, out string strVal) && !string.IsNullOrWhiteSpace(strVal))
         {
@@ -61,6 +64,8 @@ public sealed partial class EraLspFeatures
             var kind = EraFileKindExtensions.FromFilePath(path);
             foreach (var range in CollectSymbolOccurrences(text, path, kind, symbol))
             {
+                // 自定义配置键只参与本类型的引用查询，避免反向重命名同名脚本变量时覆盖它。
+                if (kind == EraFileKind.Config && entities.At(path, range.Start) is not null) continue;
                 if (defLoc is not null &&
                     string.Equals(defLoc.Uri, uri, StringComparison.OrdinalIgnoreCase) &&
                     defLoc.Range.Start.Line == range.Start.Line &&

@@ -2,7 +2,7 @@
 
 这是一个可直接编译运行的完整 **EraScript（`.erc` / `.ers` / `.erk`）+ .NET 10 宿主**综合示例，零引擎耦合、零 Lua 内置标准库依赖。
 
-[CafeRegistry](HostBindings.cs) 通过 `[EraRegistry]` 收集本程序集的模块、全局函数和宿主类型。[示例程序](Program.cs) 在本体和 Mod 环境中各自注册目录，并把当前的 `CafeApiModule`、`CafeStageGlobals` 实例传给 `InstallToLua`。
+[CafeRegistry](HostBindings.cs) 通过 `[EraRegistry]` 收集本程序集的模块、全局函数和宿主类型。[示例程序](Program.cs) 在本体和 Mod 环境中分别调用 `CafeRegistry.Install(rt)`。每次注册目录、创建独立的舞台和访客实例，并安装同一组演出组件。
 
 ## 快速运行
 
@@ -18,7 +18,7 @@ dotnet run --project example/EraScript.Example.csproj -- --interactive
 
 运行时优先使用构建输出目录中的 `content/` 和 `mods/` 副本。修改源码请编辑 [content/](content/) 和 [mods/](mods/)，再执行上面的命令。默认 Debug 构建的产物通常在 `example/bin/Debug/net10.0/dist/`，以终端打印的“产物目录”为准。
 
-只检查静态配置时，可从仓库根执行 `dotnet run --project src/EraScript.Cli -- check example/content/data --strict`。完整示例还需加载游戏绑定、脚本生成器和两个 Mod。
+只检查静态配置时，可从仓库根执行 `dotnet run --project src/EraScript.Cli -- check example/content/data --strict`。要检查剧本与脚本联动，请运行上面的完整示例。只检查 `kojo/` 会漏掉在配置中声明的 `barista_ace`，直接扫描 `content/` 也不会执行 [构建清单](content/build.ers) 中生成 `OrderTracker.describe()` 的 `era.auto_summary`。
 
 ## 目录结构
 
@@ -26,6 +26,8 @@ dotnet run --project example/EraScript.Example.csproj -- --interactive
 example/
 ├── EraScript.Example.csproj           # .NET 10 控制台宿主项目（含 EraScript.Generators 源生成器）
 ├── HostBindings.cs                    # Roslyn 零反射宿主绑定：[EraModule] / [EraGlobal] / [EraHostType]
+├── CafeDirections.cs                  # 人物与字幕组件，将每条指令写入演出时间线
+├── CafeDialogue.cs                    # 一次发言按节奏分段，语音键与停顿写入时间线
 ├── Program.cs                         # 五段式完整运行演示入口
 ├── content/                           # 标准三文件分层 EraScript 项目源码
 │   ├── build.ers                      # Xmake + Jai 风格元编程构建脚本（EraWorkspace）
@@ -45,8 +47,8 @@ example/
 │   │   └── cafe_logic.ers             # ES import / #run / using / defer / switch #complete / 属性简写 / 零 await 异步调用
 │   ├── kojo/                          # .erk 现代文本优先口上层（统一 @ 前缀 + 全大写英文口上指令）
 │   │   └── aria/
-│   │       ├── opening.erk            # 早间开店口上（@TALK、@KOJO、@IF/@ELSE、@CHOICE、@DO 代码块、@RETURN）
-│   │       └── evening.erk            # 打烊闲聊口上（@IF/@ELSEIF/@ELSE、@CHOICE [LOCK/REASON]、@DO、@RETURN）
+│   │       ├── opening.erk            # 早间开店口上（@TITLE、@SHOW、@CAPTION、@IF/@ELSE、@CHOICE、@DO）
+│   │       └── evening.erk            # 打烊闲聊口上（@IF/@ELSEIF/@ELSE、@CHOICE [LOCK/REASON]、@DO）
 │   └── lua_interop/                   # Lua 与 .ers 完整双向混用子场景
 │       ├── .luarc.json                # 标准 LuaLS/EmmyLua 配置（workspace.library: ["lua"]）
 │       ├── lua/
@@ -82,7 +84,7 @@ example/
    - `[EraModule]` 自动导出 `CafeApi.calc_drink_score` 与异步零 `await` 的 `CafeApi.brew_drink`。
    - `[EraGlobal]` 自动导出 `bgm` / `sfx` / `camera_zoom`。
    - `[EraHostType]` 自动导出 `GuestProfile`，在 `.ers` 中直接修改 `guest.coins` / `guest.visits` 实时写回 C# 实例。
-   - 实时加载并执行 `.erc` 角色/数据、`.ers` 逻辑与两份 `.erk` 口上（`@KOJO`/`@IF`/`@CHOICE`/`@DO`/`@RETURN` 统一编译为标准 `Talk` 钩子）。
+   - 实时加载并执行 `.erc` 角色/数据、`.ers` 逻辑与两份 `.erk` 口上（在 `@TALK` 下用 `@KOJO` 定义段落，最后一句写完即结束）。
 3. **四大沙箱 Lua VM 后端一致执行（`EraEngine`）**
    - 同一份独立 `.ers` 脚本同时在 **LuaCSharp（Lua 5.2）**、**NuLua（Lua 5.4 & Luau）**、**NLua（Lua 5.4 `<const>`）** 与 **MoonSharp（Lua 5.1）** 零标准库沙箱下运行并校验一致结果。
 4. **Lua 与 `.ers` 完整双向混用（`lua_interop/`）**
@@ -96,6 +98,14 @@ example/
    - 展示 `extends("aria")` 无侵入角色继承、`@starlight_tea_pack/...` 与 `@base/...` 跨命名空间强类型联动、`allowOverrideBaseFiles` 受控覆写以及 `Talk` 钩子按 `500 → 260 → 250 → 200` 降序调度。
 
 ## 跟踪一次配置和口上调用
+
+[开店口上](content/kojo/aria/opening.erk)同时提供 `@TEXT greeting` 和 `@TALK`。示例先枚举 `kojoUnit.CompileResult.KojoTexts` 输出问候，再装入 Lua 并触发演出。可只改问候并重新运行，核对问候会变化、钩子次数保持不变。
+
+[人物与字幕组件](CafeDirections.cs)分别把 `@SHOW aria smile left` 和 `@TITLE`、`@CAPTION` 记录到演出时间线。可在[宿主绑定](HostBindings.cs)查看两次 `InstallToBackend` 调用。段落自然结束等同于 `@RETURN true`，提前结束只写 `@RETURN`。
+
+[打烊剧本](content/kojo/aria/evening.erk)里，`aria.smile:` 下面两行都由艾莉娅说。第一行写成 `忙了一整天，[-]终于能一起喝杯热饮了呢。[>]`，在逗号处等一次确认，句尾自动转到第二行。第二行用 `.blush:` 换表情。退回上一级缩进后，`@IF` 分支里的点号表情重新使用文件绑定角色。
+
+[开店剧本](content/kojo/aria/opening.erk)的第一句使用 `[WAIT 0.3]` 和 `[ID: cafe.welcome, SPEED: 1.2]`。[对白处理器](CafeDialogue.cs)把它拆成两段可见文字。运行时可在时间线看到语速、配音键和停顿秒数。`[PAUSE]` 和 `[-]` 都请求玩家确认，正文末尾的 `[>]` 省略默认确认。控制台自动确认，不播放实际音频，也不会等待计时器。
 
 1. 查看 [角色默认值](content/data/chara/_defaults.erc)、[艾莉娅](content/data/chara/aria.erc) 和[素質](content/data/talents.erc)。内置 `[EraConfig]` 描述符定义 `set_talent` 等动词，工作台合并目录默认值并检查跨文件引用。
 2. 查看[早间开店](content/kojo/aria/opening.erk)。`@TALK(PRIORITY: 250, ONCE: true)` 指定触发方式，`@KOJO morning_opening` 定义段落。选择 `latte` 会增加 8 点好感，再按新好感计算奖励。

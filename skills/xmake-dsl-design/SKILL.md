@@ -42,6 +42,8 @@ Choose the input before choosing the verbs. A `build.ers` script runs on the bui
 
 ## Quick Mapping in EraScript
 
+Keep data and scene IDs in `.erc`. Author dialogue in `.erk`, including top-level `@TEXT` blocks for static lines displayed in a menu. Include those files in the build. Bind the file-local key in the host instead of introducing a configuration setter for each line.
+
 ### `build.ers` (Zero-Footer Xmake-Style Build Manifest + Source Generators)
 ```ers
 set_project("starlight_cafe")

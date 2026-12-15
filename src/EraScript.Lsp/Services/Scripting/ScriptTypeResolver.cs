@@ -1,22 +1,17 @@
-using System.Text;
 using System.Text.RegularExpressions;
 using EraScript.Ast;
 using EraScript.Diagnostics;
-using EraScript.Lexing;
 using EraScript.Lsp.Protocol;
 using EraScript.Semantics;
+using static EraScript.Lsp.Services.Scripting.ScriptSyntax;
 
-namespace EraScript.Lsp.Services;
+namespace EraScript.Lsp.Services.Scripting;
 
-public sealed partial class EraLspFeatures
+internal sealed class ScriptTypeResolver(ScriptMembers members)
 {
-    // =========================================================================
-    // Internal Helpers: Type & Scope Resolution
-    // =========================================================================
+    internal sealed record ScopeSymbol(EraType Type, int Kind, string? Doc = null);
 
-    private sealed record ScopeSymbol(EraType Type, int Kind, string? Doc = null);
-
-    private Dictionary<string, ScopeSymbol> CollectScopeSymbols(AnalyzedDocument doc, int cursorLineZeroBased)
+    internal Dictionary<string, ScopeSymbol> CollectScopeSymbols(AnalyzedDocument doc, int cursorLineZeroBased)
     {
         var result = new Dictionary<string, ScopeSymbol>(StringComparer.Ordinal);
         int cursorLine1 = cursorLineZeroBased + 1;
@@ -188,7 +183,7 @@ public sealed partial class EraLspFeatures
                 var srcObjT = typeInfo is not null && typeInfo.ExprTypes.TryGetValue(dobj.Initializer, out var sot) ? sot : EraType.Any;
                 foreach (string n in dobj.Names)
                 {
-                    var ft = ResolveMemberType(srcObjT.UnwrapNullable(), n, doc) ?? EraType.Any;
+                    var ft = members.Resolve(srcObjT.UnwrapNullable(), n, doc) ?? EraType.Any;
                     result[n] = new ScopeSymbol(ft, dobj.IsConst ? LspCompletionItemKind.Constant : LspCompletionItemKind.Variable);
                 }
 
@@ -214,10 +209,9 @@ public sealed partial class EraLspFeatures
                               ?? InferSimpleExprType(u.Target, doc, result);
                 if (targetT is not null)
                 {
-                    foreach (var item in BuildMemberCompletions(targetT, doc))
+                    foreach (var member in members.Visible(targetT, doc))
                     {
-                        var mt = ResolveMemberType(targetT.UnwrapNullable(), item.Label, doc) ?? EraType.Any;
-                        result.TryAdd(item.Label, new ScopeSymbol(mt, item.Kind, $"通过 `using` 引入自 `{targetT}`"));
+                        result.TryAdd(member.Name, new ScopeSymbol(member.Type, member.Kind, $"通过 `using` 引入自 `{targetT}`"));
                     }
                 }
 
@@ -344,7 +338,7 @@ public sealed partial class EraLspFeatures
         }
     }
 
-    private EraType? ResolveExpressionTypeForCursor(AnalyzedDocument doc, int cursorLineZeroBased, string exprText)
+    internal EraType? ResolveExpressionTypeForCursor(AnalyzedDocument doc, int cursorLineZeroBased, string exprText)
     {
         exprText = exprText.Trim();
         if (string.IsNullOrEmpty(exprText)) return null;
@@ -450,7 +444,7 @@ public sealed partial class EraLspFeatures
         string name = ExtractLeadingIdent(segment);
         if (string.IsNullOrEmpty(name)) return null;
 
-        var memberType = ResolveMemberType(targetType.UnwrapNullable(), name, doc);
+        var memberType = members.Resolve(targetType.UnwrapNullable(), name, doc);
         if (memberType is null) return null;
 
         if (hasCall && memberType is FunctionType fn)
@@ -471,65 +465,6 @@ public sealed partial class EraLspFeatures
         return memberType;
     }
 
-    private EraType? ResolveMemberType(EraType targetType, string memberName, AnalyzedDocument doc)
-    {
-        if (targetType is TypeParamType { Constraint: not null } tp)
-        {
-            return ResolveMemberType(tp.Constraint.UnwrapNullable(), memberName, doc);
-        }
-
-        switch (targetType)
-        {
-            case ClassType cls:
-                return cls.Members.TryGetValue(memberName, out var cm) ? cm.Type : null;
-            case RecordType rec:
-                return rec.Fields.TryGetValue(memberName, out var rf) ? rf : null;
-            case InterfaceType iface:
-                return iface.Methods.TryGetValue(memberName, out var im) ? im : null;
-            case EnumType en:
-                return en.Members.ContainsKey(memberName) ? en : null;
-            case ObjectShapeType shape:
-                return shape.Fields.TryGetValue(memberName, out var sf) ? sf : null;
-            case ArrayType arr:
-                return memberName switch
-                {
-                    "length" => EraType.Int,
-                    "push" => new FunctionType([("item", arr.Element, false)], EraType.Void),
-                    "filter" or "sort_by" => new FunctionType([("fn", EraType.Any, false)], arr),
-                    "map" => new FunctionType([("fn", EraType.Any, false)], new ArrayType(EraType.Any)),
-                    "find" => new FunctionType([("fn", EraType.Any, false)], arr.Element.MakeNullable()),
-                    "some" or "every" => new FunctionType([("fn", EraType.Any, false)], EraType.Bool),
-                    "count" => new FunctionType([("fn", EraType.Any, true)], EraType.Int),
-                    _ => null,
-                };
-            case MapType:
-                return memberName == "length" ? EraType.Int : null;
-            case PrimitiveType { Name: "string" }:
-                return memberName == "length" ? EraType.Int : null;
-            case HostObjectType host:
-                if (host.Members.TryGetValue(memberName, out var hm)) return hm;
-                if (host.Name == "TalentBag")
-                {
-                    if (doc.Catalog.TryGetTalentDefinition(memberName, out var td)) return td.ValueType;
-                    if (doc.Catalog.TalentKeys.Contains(memberName)) return EraType.Bool;
-                }
-
-                if (host.Name == "FlagBag" && _workspace.Flags.ContainsKey(memberName))
-                {
-                    return EraType.Bool;
-                }
-
-                if (host.IsCharacter && host.AllowedExpressions is not null && host.AllowedExpressions.Contains(memberName))
-                {
-                    return new FunctionType([("text", EraType.String, false), ("opts", EraType.Any, true)], EraType.Void);
-                }
-
-                return null;
-            default:
-                return null;
-        }
-    }
-
     private EraType? InferSimpleExprType(EraExpr expr, AnalyzedDocument doc, Dictionary<string, ScopeSymbol> scopeSymbols) => expr switch
     {
         NewExpr ne => LookupNamedType(doc, ne.TypeName),
@@ -539,7 +474,7 @@ public sealed partial class EraLspFeatures
         BoolLiteralExpr => EraType.Bool,
         IdentExpr id => ResolveRootSegmentType(id.Name, doc, scopeSymbols),
         MemberExpr mem => InferSimpleExprType(mem.Target, doc, scopeSymbols) is { } rt
-            ? ResolveMemberType(rt.UnwrapNullable(), mem.MemberName, doc)
+            ? members.Resolve(rt.UnwrapNullable(), mem.MemberName, doc)
             : null,
         CallExpr call => InferSimpleExprType(call.Callee, doc, scopeSymbols) is FunctionType ft
             ? ft.ReturnType
@@ -547,7 +482,7 @@ public sealed partial class EraLspFeatures
         _ => null,
     };
 
-    private Dictionary<string, EraType> CollectAllKnownTypes(AnalyzedDocument doc)
+    internal Dictionary<string, EraType> CollectAllKnownTypes(AnalyzedDocument doc)
     {
         var map = new Dictionary<string, EraType>(StringComparer.Ordinal);
         foreach (var (k, v) in doc.Catalog.NamedTypes) map[k] = v;

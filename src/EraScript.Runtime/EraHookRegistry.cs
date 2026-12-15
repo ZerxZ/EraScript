@@ -87,7 +87,7 @@ public sealed class EraHookRegistry
 
     /// <summary>
     /// 按优先级依次触发匹配的钩子（自动处理 <c>once: true</c>）。
-    /// 当某个钩子返回显式 <c>true</c>（表示已消费/拦截）且 <paramref name="stopOnHandled"/> 为真时停止后续调度。
+    /// 当某个钩子返回 <c>true</c>（含 .erk 段落自然结束）且 <paramref name="stopOnHandled"/> 为真时停止后续调度。
     /// </summary>
     public async ValueTask<int> InvokeAsync(
         LuaState state,

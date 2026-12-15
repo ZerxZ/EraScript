@@ -14,13 +14,24 @@ EraScript is a C# 14 and .NET 10 compiler and runtime for character-driven games
 | --- | --- | --- |
 | `.erc` | Xmake-style configuration scopes with directory defaults, entity inheritance and typed talents | [Character](example/content/data/chara/aria.erc) |
 | `.ers` | Logic, modules and build scripts. Use `EraRuntime.CreateStandalone()` for independent scripts | [Cafe logic](example/content/scripts/cafe_logic.ers) |
-| `.erk` | Indented dialogue, choices, hooks and stage commands | [Opening scene](example/content/kojo/aria/opening.erk) |
+| `.erk` | Named `@TEXT` blocks, dialogue, choices, hooks and stage commands | [Opening scene](example/content/kojo/aria/opening.erk) |
 
 `EraWorkspace` processes configuration, scripts and dialogue in that order. The six built-in kinds are `game`, `chara`, `talent`, `flag`, `item` and `location`. The Mod loader handles `mod.erc` separately. `StrictFileSeparation` also rejects configuration scopes and dialogue hooks in `.ers` (`ERA219`).
+
+Keep greetings, inscriptions and letter text in `.erk`. Use a top-level `@TEXT greeting` line followed by an indented body. After a successful compile, read `result.KojoTexts` without running Lua. Keys are local to the file. A multiline block becomes one localization entry. Use `@KOJO` for performed dialogue. The [opening scene](example/content/kojo/aria/opening.erk) shows both forms.
+
+Write `aria.smile:` on its own line and indent one spoken line per turn. Use `aria:` for the default expression. Within the block, `.happy: Welcome!` changes just that line, `>` introduces narration and dedenting ends the speaker's turn. See the [closing scene](example/content/kojo/aria/evening.erk).
+
+A trailing ` [ID: cafe.welcome]` keeps the translation key stable across text edits. The [optional player](src/EraScript/Kojo/Playback/EraDialoguePlayer.cs) uses the ID as a voice key unless `VOICE` overrides it. Use `[-]` or `[PAUSE]` for an explicit click and `[WAIT 0.3]` for a timed delay. A final `[>]` skips the default end prompt while preserving explicit waits. In older scripts and translations, replace the old `[-]` with `[WAIT 0.25]` before replacing the old `[>]` with `[-]`. See the [host example](example/CafeDialogue.cs).
+
+
+A `@KOJO` section ends at its last line. Use `@RETURN` for an early exit. Both return `true`, so hosts using `stopOnHandled: true` stop there. Use `@RETURN false` to pass control to the next handler. The [stage components](src/EraScript/Kojo/Stage/) register cast, captions, timing and audio separately. See the [café host](example/CafeDirections.cs) for a working integration.
 
 ---
 
 ## Highlights
+
+The [language server](docs/LSP_AND_DEBUGGER.md) resolves imports against unsaved Era documents for completion and navigation. Editing an export refreshes diagnostics in open files that depend on it. Completion, hover and signature help use the same registered descriptors. Custom configuration keys support navigation and rename across declarations and explicit inheritance references.
 
 - **Modern C# + JS/TS + YueScript + Jai Syntax**:
   - `function`, `@Attribute` decorator hooks, primary-constructor `class`, immutable `record` + `with { ... }`, compile-time `interface`, `enum`, null-safety & control-flow narrowing (`?.`, `??`, `??=`), slices & from-end indexing (`[^1]`, `[1..4]`).
@@ -37,7 +48,7 @@ EraScript is a C# 14 and .NET 10 compiler and runtime for character-driven games
 - **Roslyn generators**. Reference `EraScript.Generators` as an analyzer. Apply generated `RegisterToCatalog` methods to each compiler catalog before parsing.
   - `[EraModule]`, `[EraGlobal]` and `[EraHostType]` generate callable bindings or table proxies. `[EraSerializable]` generates a registered `IEraFormatter<T>`.
   - `[EraConfig]` supplies Xmake desugaring rules, typed list and map readers, literal range checks and editor metadata. `FromConfigDecl` preserves list order and duplicates. Use `LoadConfigAsync` for same-file inheritance and `EraWorkspace` for cross-file references. `[EraKojoHook]` normalizes names and provides `FromAttribute`.
-  - `[EraKojoLibrary]` describes commands, choice metadata and pacing tags. Install command implementations with `InstallToLua(rt.State)` or `InstallToBackend(engine.Backend)`. Built-in stage commands such as `@BGM` are schema-only and require a host function. Custom extensions such as `@CUTIN` need the same registrations in the embedded language server.
+  - `[EraKojoLibrary]` describes commands, choice metadata and pacing tags. Install command implementations with `InstallToLua(rt.State)` or `InstallToBackend(engine.Backend)`. `EraCommonStageCommands` supplies schemas such as `@BGM` that require a host function. Implement and install the separate stage components to use `@SHOW` or `@CAPTION`. Custom extensions such as `@CUTIN` need the same registrations in the embedded language server.
 
 - **Native Lua Ecosystem Interop (EmmyLua, LuaLS & `.luarc.json` — zero `.d.ers`)**:
   - Automatically infers types from `.luarc.json` (`runtime.version`, `runtime.builtin`, `workspace.library`, `diagnostics.globals`), Lua standard libraries (`LuaStdLibCatalog`), EmmyLua/LuaLS `---@meta` files, and plain unannotated `.lua` modules (`LuaAnnotationLoader`).
@@ -50,7 +61,11 @@ EraScript is a C# 14 and .NET 10 compiler and runtime for character-driven games
 
 ## Repository Layout
 
-- `src/EraScript` — Compiler core (`Lexing`, `Parsing`, `Semantics`, `CodeGen`, `Workspace`, `Modding`, `Debugging`, `Packaging`, `Formatting`, `LuaInterop`, `Localization`, `Visual`, `Runtime`).
+Single-file compilation, workspace builds and hot reload share [file analysis](src/EraScript/Compilation/FileAnalyzer.cs) and [Lua emission](src/EraScript/Compilation/FileAnalysis.cs). `CheckAsync` sends in-memory events with workspace file output disabled. Hot reload validates configuration and returns types and localization entries even when it reuses cached Lua.
+
+Use `RemoveFile`, `RenameFile` and `SetFile` to stage related edits, then call `ApplyChangesAsync()`. Changes to configuration registries propagate to scripts that read them and to their importers. The [hot reload guide](docs/MODDING_AND_SECURITY.md) covers removal callbacks and host cleanup.
+
+- `src/EraScript` — Compiler core (`Lexing`, `Parsing`, `Compilation`, `Semantics`, `CodeGen`, `Workspace`, `Modding`, `Debugging`, `Packaging`, `Formatting`, `LuaInterop`, `Localization`, `Visual`, `Runtime`).
 - `src/EraScript.Generators` — Roslyn `IIncrementalGenerator` (`netstandard2.0`) for `[EraModule]`/`[EraGlobal]`/`[EraHostType]` bindings, `[EraConfig]` schemas, `[EraKojoHook]` and `[EraKojoLibrary]` metadata, and zero-reflection `[EraSerializable]` `IEraFormatter<T>` serialization.
 - `src/EraScript.Cli` — Standalone `ers` CLI (`check`, `build`, `run`, `fmt`, `i18n`, `pack`, `dap`).
 - `src/EraScript.Lsp` — Pure C# Language Server & single-source grammar generator (TextMate / CodeMirror 6 / highlight.js via `EraGrammarSpec`).
@@ -87,6 +102,7 @@ The example runs five stages, including Lua interop and two cooperating Mods. Us
 - [docs/MIGRATION_FROM_ERABASIC.md](docs/MIGRATION_FROM_ERABASIC.md) — Migrating legacy EraBasic to `.erc` / `.erk` / `.ers`
 - [docs/MODDING_AND_SECURITY.md](docs/MODDING_AND_SECURITY.md) — Community Mod system, 4-layer VFS/VM sandbox & hot reload
 - [docs/LSP_AND_DEBUGGER.md](docs/LSP_AND_DEBUGGER.md) — LSP, `EraFormatter`, source-level DAP debugger & `EraBundle`
+- [Refactoring plan and compatibility tests](docs/REFACTORING.md) (Chinese)
 - [docs/ROADMAP.md](docs/ROADMAP.md) — Evolution roadmap (v0.1 → v1.0)
 
 Distributable AI Agent Skills are ready to copy from [`skills/`](skills/README.md) (and mirrored in `.agents/skills/`).

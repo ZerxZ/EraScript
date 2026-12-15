@@ -1,10 +1,10 @@
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using EraScript.Ast;
 using EraScript.Attributes;
 using EraScript.Diagnostics;
 using EraScript.Kojo;
+using EraScript.Parsing;
 using EraScript.Semantics;
 
 namespace EraScript.Visual;
@@ -15,18 +15,17 @@ namespace EraScript.Visual;
 /// </summary>
 public static partial class ErkVisualCodec
 {
-    private readonly record struct SrcLine(int LineNumber, int Indent, string Raw, string Trimmed);
-
     public static ErkVisualDocument FromSource(string source, string filePath, HostTypeCatalog? catalog = null)
     {
         var kojoRules = catalog?.KojoCatalog ?? EraBuiltInKojo.DefaultCatalog;
         var doc = new ErkVisualDocument
         {
+            SourceCatalog = catalog,
             FilePath = filePath.Replace('\\', '/'),
             BoundCharacter = EraFileKindExtensions.InferKojoCharacterKey(filePath),
         };
 
-        var lines = SplitLines(source);
+        var lines = ErkKojoParser.SplitLines(source);
         int idx = 0;
         int blockSeq = 0;
         string NextId(string prefix) => $"{prefix}_{++blockSeq}";
@@ -90,6 +89,7 @@ public static partial class ErkVisualCodec
         // 复用真实 EraCompiler 获取 100% 精准的编译诊断与 ParaTranz 词条数
         var compiler = new EraCompiler(catalog ?? HostTypeCatalog.CreateDefault());
         var compiled = compiler.Compile(source, filePath, useCache: false);
+        foreach (var text in compiled.KojoTexts) doc.Texts.Add(text.Key, text.Text);
         doc.ParaTranzCount = compiled.ParaTranzEntries.Count;
         foreach (var d in compiled.Diagnostics)
         {
@@ -123,6 +123,20 @@ public static partial class ErkVisualCodec
         }
 
         if (doc.Imports.Count > 0) sb.AppendLine();
+
+        foreach (var (key, text) in doc.Texts)
+        {
+            sb.Append("@TEXT ").AppendLine(key);
+            foreach (string line in text.ReplaceLineEndings("\n").Split('\n'))
+            {
+                sb.Append("    ");
+                if (line.Length == 0 || line[0] is '@' or '>' || char.IsWhiteSpace(line[0]) ||
+                    line.StartsWith("//", StringComparison.Ordinal) || line.StartsWith("/*", StringComparison.Ordinal))
+                    sb.Append(line.Length == 0 ? ">" : "> ");
+                sb.AppendLine(line);
+            }
+            sb.AppendLine();
+        }
 
         for (int s = 0; s < doc.Sections.Count; s++)
         {
@@ -158,11 +172,12 @@ public static partial class ErkVisualCodec
 
 
     private static List<ErkVisualBlock> ParseBlockList(
-        List<SrcLine> lines,
+        List<ErkKojoParser.SourceLine> lines,
         ref int idx,
         int minIndent,
         EraKojoCatalog kojoRules,
-        Func<string, string> nextId)
+        Func<string, string> nextId,
+        bool inSpeakerBlock = false)
     {
         var blocks = new List<ErkVisualBlock>();
 
@@ -209,7 +224,7 @@ public static partial class ErkVisualCodec
                     Branches = [],
                 };
 
-                condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, firstIfCond, cur.LineNumber, kojoRules, nextId));
+                condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, firstIfCond, cur.LineNumber, kojoRules, nextId, inSpeakerBlock));
 
                 while (idx < lines.Count)
                 {
@@ -219,12 +234,12 @@ public static partial class ErkVisualCodec
                     if (kojoRules.TryStripDirective(t, EraKojoDirectiveKind.ConditionElseIf, out string elseIfCond, extraDelimiter: '('))
                     {
                         idx = peek;
-                        condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, elseIfCond, lines[peek].LineNumber, kojoRules, nextId));
+                        condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, elseIfCond, lines[peek].LineNumber, kojoRules, nextId, inSpeakerBlock));
                     }
                     else if (kojoRules.IsBareDirective(t, EraKojoDirectiveKind.ConditionElse, allowTrailingColon: true))
                     {
                         idx = peek;
-                        condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, null, lines[peek].LineNumber, kojoRules, nextId));
+                        condBlock.Branches.Add(ParseConditionBranch(lines, ref idx, condIndent, null, lines[peek].LineNumber, kojoRules, nextId, inSpeakerBlock));
                         break;
                     }
                     else
@@ -263,7 +278,7 @@ public static partial class ErkVisualCodec
                     var cLine = lines[idx];
                     var item = ParseChoiceHeader(choiceRest, cLine.LineNumber, nextId("ch"), kojoRules);
                     idx++;
-                    item.Blocks = ParseBlockList(lines, ref idx, choiceIndent + 1, kojoRules, nextId);
+                    item.Blocks = ParseBlockList(lines, ref idx, choiceIndent + 1, kojoRules, nextId, inSpeakerBlock);
                     group.Choices.Add(item);
                 }
 
@@ -333,37 +348,37 @@ public static partial class ErkVisualCodec
             }
 
             // 由 [EraKojoCommand] 源生成的口上动作指令（如 @BGM "morning_bossa" / @TRANS "fade", {...} / @CUTIN "ace"）
-            if (kojoRules.TryMatchActionDirective(cur.Trimmed, out var actionCmd, out string actionRest, out bool parenthesized))
+            if (kojoRules.TryMatchActionDirective(cur.Trimmed, out _, out _, out _))
             {
-                string normCode = string.IsNullOrWhiteSpace(actionRest)
-                    ? $"{actionCmd.FunctionName}()"
-                    : parenthesized
-                        ? $"{actionCmd.FunctionName}{actionRest}"
-                        : $"{actionCmd.FunctionName}({actionRest})";
                 blocks.Add(new ErkVisualBlock
                 {
                     Id = nextId("act"),
                     Kind = "action",
                     Line = cur.LineNumber,
-                    Code = normCode,
+                    Code = cur.Trimmed,
                 });
                 idx++;
                 continue;
             }
 
-            // 对话行：alice.smile: 台词 / .smile: 台词 / alice: 台词
-            if (TryParseDialogueLine(cur.Trimmed, out var speaker, out var expr, out var text))
+            if (ErkKojoParser.TryReadDialogue(cur.Trimmed, inSpeakerBlock, out var cue, out var text))
             {
-                blocks.Add(new ErkVisualBlock
-                {
-                    Id = nextId("dlg"),
-                    Kind = "dialogue",
-                    Line = cur.LineNumber,
-                    Speaker = speaker,
-                    Expression = expr,
-                    Text = text,
-                });
                 idx++;
+                bool header = text.Length == 0;
+                string? options = header ? null : ErkKojoParser.SplitDialogueOptions(kojoRules, ref text);
+                var dialogue = new ErkVisualBlock
+                {
+                    Id = nextId(header ? "sp" : "dlg"),
+                    Kind = header ? "speaker" : "dialogue",
+                    Line = cur.LineNumber,
+                    Speaker = cue.Speaker,
+                    Expression = cue.Expression,
+                    DialogueOptions = options,
+                    Text = text,
+                };
+                if (header)
+                    dialogue.Body = ParseBlockList(lines, ref idx, cur.Indent + 1, kojoRules, nextId, inSpeakerBlock: true);
+                blocks.Add(dialogue);
                 continue;
             }
 
@@ -382,16 +397,17 @@ public static partial class ErkVisualCodec
     }
 
     private static ErkConditionBranch ParseConditionBranch(
-        List<SrcLine> lines,
+        List<ErkKojoParser.SourceLine> lines,
         ref int idx,
         int branchIndent,
         string? condition,
         int lineNumber,
         EraKojoCatalog kojoRules,
-        Func<string, string> nextId)
+        Func<string, string> nextId,
+        bool inSpeakerBlock = false)
     {
         idx++;
-        var body = ParseBlockList(lines, ref idx, branchIndent + 1, kojoRules, nextId);
+        var body = ParseBlockList(lines, ref idx, branchIndent + 1, kojoRules, nextId, inSpeakerBlock);
         return new ErkConditionBranch
         {
             Id = nextId("br"),
@@ -416,24 +432,37 @@ public static partial class ErkVisualCodec
                     sb.Append(indent).AppendLine(blk.Text ?? "");
                     break;
 
+                case "speaker":
                 case "dialogue":
                 {
-                    string sp = blk.Speaker ?? "";
-                    string expr = blk.Expression ?? "";
-                    if (!string.IsNullOrWhiteSpace(sp) && !string.IsNullOrWhiteSpace(expr))
-                        sb.Append(indent).Append(sp).Append('.').Append(expr).Append(": ").AppendLine(blk.Text ?? "");
-                    else if (!string.IsNullOrWhiteSpace(expr))
-                        sb.Append(indent).Append('.').Append(expr).Append(": ").AppendLine(blk.Text ?? "");
-                    else if (!string.IsNullOrWhiteSpace(sp))
-                        sb.Append(indent).Append(sp).Append(": ").AppendLine(blk.Text ?? "");
+                    sb.Append(indent);
+                    bool hasSpeaker = !string.IsNullOrEmpty(blk.Speaker);
+                    bool hasExpression = !string.IsNullOrEmpty(blk.Expression);
+                    if (hasSpeaker) sb.Append(blk.Speaker);
+                    if (hasExpression) sb.Append('.').Append(blk.Expression);
+                    if (blk.Kind == "speaker")
+                    {
+                        sb.AppendLine(":");
+                        EmitBlocks(sb, blk.Body ?? [], indentLevel + 1);
+                    }
                     else
-                        sb.Append(indent).AppendLine(blk.Text ?? "");
+                    {
+                        if (hasSpeaker || hasExpression) sb.Append(": ");
+                        sb.Append(blk.Text ?? "");
+                        if (blk.DialogueOptions is { Length: > 0 } options) sb.Append(" [").Append(options).Append(']');
+                        sb.AppendLine();
+                    }
                     break;
                 }
 
                 case "action":
-                    sb.Append(indent).Append("@DO ").AppendLine((blk.Code ?? "").Trim());
+                {
+                    string code = (blk.Code ?? "").Trim();
+                    sb.Append(indent);
+                    if (!code.StartsWith('@')) sb.Append("@DO ");
+                    sb.AppendLine(code);
                     break;
+                }
 
                 case "action_block":
                 {
@@ -505,26 +534,7 @@ public static partial class ErkVisualCodec
         }
     }
 
-    private static List<SrcLine> SplitLines(string source)
-    {
-        var rawLines = source.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        var list = new List<SrcLine>(rawLines.Length);
-        for (int i = 0; i < rawLines.Length; i++)
-        {
-            string raw = rawLines[i];
-            int indent = 0;
-            while (indent < raw.Length && (raw[indent] == ' ' || raw[indent] == '\t'))
-            {
-                indent += raw[indent] == '\t' ? 4 : 1;
-            }
-
-            list.Add(new SrcLine(i + 1, indent, raw, raw.Trim()));
-        }
-
-        return list;
-    }
-
-    private static int SkipBlanks(List<SrcLine> lines, int idx)
+    private static int SkipBlanks(List<ErkKojoParser.SourceLine> lines, int idx)
     {
         while (idx < lines.Count && string.IsNullOrWhiteSpace(lines[idx].Trimmed)) idx++;
         return idx;
@@ -723,21 +733,6 @@ public static partial class ErkVisualCodec
         return list;
     }
 
-    private static bool TryParseDialogueLine(string trimmed, out string speaker, out string expr, out string text)
-    {
-        speaker = "";
-        expr = "";
-        text = "";
-
-        var m = DialogueRegex().Match(trimmed);
-        if (!m.Success) return false;
-
-        speaker = m.Groups["speaker"].Value;
-        expr = m.Groups["expr"].Value;
-        text = m.Groups["text"].Value.Trim();
-        return !string.IsNullOrEmpty(speaker) || !string.IsNullOrEmpty(expr);
-    }
-
     private static List<string> SplitTopLevel(string input, char sep)
     {
         var result = new List<string>();
@@ -784,22 +779,4 @@ public static partial class ErkVisualCodec
 
     private static string Truncate(string s, int maxLen) =>
         s.Length <= maxLen ? s : s[..(maxLen - 1)] + "…";
-
-    [GeneratedRegex(@"^(?:(?<speaker>[A-Za-z_][A-Za-z0-9_]*)?\.(?<expr>[A-Za-z_][A-Za-z0-9_]*)|(?<speaker>[A-Za-z_][A-Za-z0-9_]*))\s*[:：]\s*(?<text>.+)$")]
-    private static partial Regex DialogueRegex();
-
-    [GeneratedRegex(@"\bbg\s*:\s*""(?<val>[^""]+)""")]
-    private static partial Regex BgArgRegex();
-
-    [GeneratedRegex(@"\bbg\s*\(\s*""(?<val>[^""]+)""")]
-    private static partial Regex BgCallRegex();
-
-    [GeneratedRegex(@"\btrans\s*\(\s*""(?<val>[^""]+)""")]
-    private static partial Regex TransCallRegex();
-
-    [GeneratedRegex(@"\bbgm\s*\(\s*""(?<val>[^""]+)""")]
-    private static partial Regex BgmCallRegex();
-
-    [GeneratedRegex(@"\bcamera_zoom\s*\(\s*(?<val>[0-9]+(?:\.[0-9]+)?)")]
-    private static partial Regex ZoomCallRegex();
 }

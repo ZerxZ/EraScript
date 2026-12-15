@@ -159,7 +159,11 @@ public sealed partial class RecipeConfig
 }
 ```
 
-`RecipeConfig.ConfigDescriptor` 描述作用域、别名、字段和动词。`Symbolic` 允许免引号标识符，`AllowRemoveVerb` 为集合提供删除动词。复合动词写入多个字段，映射动词只更新一个键。例如，以下代码先应用默认标签，再修改配方。
+`RecipeConfig.ConfigDescriptor` 描述作用域、别名、字段和动词。`Symbolic` 允许免引号标识符，`AllowRemoveVerb` 为集合提供删除动词。复合动词写入多个字段，映射动词只更新一个键。
+
+语言服务使用同一个描述符查询动词说明、参数类型和片段。可按[编辑器中的配方示例](LSP_AND_DEBUGGER.md)检查块别名、作用域结束符与跨文件继承引用。
+
+以下代码先应用默认标签，再修改配方。
 
 ```erc
 defaults("recipe")
@@ -247,7 +251,7 @@ loadout("demo")
 
 ### 1.4 `[EraKojoHook]` & `[EraKojoLibrary]` — `.erk` 口上单点真源去糖、跨后端演出绑定与 LSP 元数据
 
-内置 `.erk` 语言全部 16 项结构/控制指令、5 大口上钩子（`EraTalkHook` / `EraEventHook` / `EraCommandHook` / `EraDailyHook` / `EraKojoAttrHook`）、6 项 `@CHOICE` / `@CASE` 元数据键、8 项行内节奏标签、通用舞台命令（`@TRANS` / `@TOAST` / `@BGM` / `@BG` / `@SFX` / `@SE` / `@CAMERA_ZOOM`）以及下游宿主扩展的口上钩子与演出指令，统一由 `EraKojoGenerator` 编译期生成单点真源描述符与运行时绑定：
+内置 `.erk` 的结构与控制指令、五种口上钩子（`EraTalkHook` / `EraEventHook` / `EraCommandHook` / `EraDailyHook` / `EraKojoAttrHook`）、6 项 `@CHOICE` / `@CASE` 元数据键、8 项行内节奏标签、通用舞台命令（`@TRANS` / `@TOAST` / `@BGM` / `@BG` / `@SFX` / `@SE` / `@CAMERA_ZOOM`）以及下游宿主扩展的口上钩子与演出指令，统一由 `EraKojoGenerator` 编译期生成单点真源描述符与运行时绑定：
 
 ```csharp
 using EraScript.Attributes;
@@ -300,7 +304,6 @@ var (compiled, _) = await rt.LoadKojoAsync("""
     @KOJO opening
         @特写 "回合开始", "banner"
         @WAIT_BEAT 1
-        @RETURN true
     """, "kojo/opening.erk");
 var context = new LuaTable { ["turn"] = 1 };
 int fired = await rt.Hooks.InvokeAsync(rt.State, "DuelTurn", [context]);
@@ -312,7 +315,30 @@ Console.WriteLine(fired);
 - 换用 `EraEngine` 时调用 `Configure(engine.Compiler.Catalog)`、`commands.InstallToBackend(engine.Backend)`，并通过后端创建上下文表。对应测试见 [ErkKojoTests.cs](../tests/EraScript.Tests/ErkKojoTests.cs)。
 - `[EraKojoMetaKey]` 将 `@CHOICE "rest" 休息 [COST: 10]` 中的值传给 `ask` 的选项字段 `cost`。扣费、节奏标签 `[dramatic]` 的具体呈现由宿主决定。`[EraKojoControlDirective]` 描述已有控制流类别，新增控制流语义还需要解析器支持。
 - 内置 [EraBuiltInKojoLibrary 与 EraCommonStageCommands](../src/EraScript/Kojo/EraBuiltInKojo.cs) 使用 `SchemaOnly = true`。例如 `@BGM "theme"` 会生成 `bgm("theme")` 调用，宿主需要提供可调用的 `bgm`。可用 `EraBuiltInKojo.RegisterCommonStageGlobalsIfMissing(catalog)` 补齐缺失的静态签名。
-- 可视化编解码器的 `FromSource` 接受目录参数。嵌入式语言服务使用 `new EraLspWorkspace { ConfigureCatalog = Configure }`。独立进程与已生成的语法文件不会自动读取游戏的目录，详见 [LSP 指南](LSP_AND_DEBUGGER.md)。
+
+#### 可复用的剧本参数写法
+
+[四组演出组件](../src/EraScript/Kojo/Stage/)使用 `[EraKojoLibrary(BuiltIn = true)]`，通过生成的 `InstallToBackend` 安装实例。自定义命令可以直接选用 `EraKojoArgumentStyle`，无需修改解析器、指令列表或 LSP。
+
+```csharp
+[EraKojoLibrary]
+public sealed partial class SignCommands
+{
+    [EraKojoCommand("SIGN", ArgumentStyle = EraKojoArgumentStyle.Text, Localized = true,
+        SnippetWithoutAt = "SIGN ${1:今日休业}")]
+    public void Sign(string text) => Console.WriteLine(text);
+}
+```
+
+- `Script` 为默认值，参数使用表达式和逗号分隔，保留现有指令行为。
+- `Text` 把指令后的正文作为一个字符串字面量。`@SIGN 今天 18:00 打烊` 保留内部空格，`Localized = true` 将整行加入翻译表。
+- `Names` 把空白分隔的名称作为多个字符串字面量，适合角色、表情和资源 ID。声明对应数量的字符串参数，尾部可选参数可使用默认值。
+- 对上述写法均可用紧接指令的括号传递表达式。`@SIGN(message)` 读取变量，`@SIGN (message)` 显示带括号的原文。指令参数数量按生成签名校验。`StageEffect` 可让自定义命令复用预览语义。
+- 省略 `SnippetWithoutAt` 时，生成器按参数写法生成补全。正文和名称直接插入占位符，多个名称之间用空格。脚本参数用逗号分隔，字符串保留引号。
+
+注册 `SignCommands.RegisterToCatalog(rt.Compiler.Catalog)` 后调用 `new SignCommands().InstallToBackend(rt.Backend)`。嵌入式语言服务也要注册该目录。测试见 [KojoStageTests](../tests/EraScript.Tests/KojoStageTests.cs) 与 [生成器增量测试](../tests/EraScript.Tests/GeneratorDriverTests.cs)。
+
+可视化编解码器的 `FromSource` 接受目录参数。嵌入式语言服务使用 `new EraLspWorkspace { ConfigureCatalog = Configure }`。独立进程与已生成的语法文件不会自动读取游戏的目录，详见 [LSP 指南](LSP_AND_DEBUGGER.md)。
 
 ---
 
@@ -395,6 +421,16 @@ target_end()
 在仓库根运行 `dotnet run --project example/EraScript.Example.csproj` 可验证包含 `includes` 的完整构建脚本。宿主可先 `UseWorkspace(contentRoot)`，再调用 `RunBuildScriptAsync(buildScriptPath, outputDirectory)`。未显式返回报告时会自动调用 `build_all()`。同时检查脚本编译结果和报表的 `success` 字段。需要给内容编译器注入上述自定义描述符时，直接创建带 `Catalog` 的 `EraWorkspaceOptions`。
 
 ## 3. 多格式本地化编解码（`LocalizationCodec`）
+
+`@TEXT` 是 `EraKojoDirectiveKind.TextBlock` 对应的顶层指令，声明位于 [EraBuiltInKojo.cs](../src/EraScript/Kojo/EraBuiltInKojo.cs)。[解析器](../src/EraScript/Parsing/ErkKojoParser.Text.cs)保留正文和段头位置。[翻译提取](../src/EraScript/Localization/ParaTranzExtractor.cs)把多行正文作为一条词条处理。
+
+`@KOJO` 中的连续发言按实际台词行提取。`mei.smile:` 这样的发言块标题不产生词条，正文的说话人和表情会写入各自的上下文。见[连续发言测试](../tests/EraScript.Tests/KojoSpeakerTests.cs)。
+
+给台词附加 ` [ID: station.ticket]` 后，`kojo/mei/port.erk` 中的翻译键为 `kojo.mei.port.line.station.ticket`。普通文件使用 `<文件主名>.line.<ID>`。移动文件、改变文件主名或变更角色目录时仍要迁移前缀。无 ID 的旧台词继续使用原有哈希。行末参数不进入译文，句内标签保留。`@TEXT` 的键命名规则独立。
+
+用 `[EraKojoMetaKey("WINDOW", "window", Targets = EraKojoMetaTarget.Dialogue, ValueIsExpression = false)]` 扩展台词选项。`DialogueValue` 可设为 `Text`、`Identifier`、`PositiveNumber`、`Boolean`。宿主从发言选项的 `window` 读取值。用 `[EraKojoPacingTag("[beat]", "beat", Effect = EraKojoPacingEffect.Beat)]` 注册自定义短停顿。未指定 `Effect` 时，播放器将标签内容作为 `Tag` 返回。两者都在 `[EraKojoLibrary]` 上声明，注册目录后再创建播放器。示例见[元数据与播放契约测试](../tests/EraScript.Tests/KojoDialoguePlaybackTests.cs)。
+
+例如 `kojo/aria/opening.erk` 的 `@TEXT greeting` 生成 `kojo.aria.opening.text.greeting`。普通路径 `scripts/text/lobby.erk` 的 `@TEXT title.line` 生成 `lobby.text.title.line`。文件名和角色目录参与翻译键，改正文或移动段落行号不会改变键。合并不同目录时留意同名文件的翻译键冲突。
 
 | 格式 (`LocalizationFormat`) | 扩展名 | 适用场景 |
 | :--- | :--- | :--- |

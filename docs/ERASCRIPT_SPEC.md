@@ -15,7 +15,7 @@
 2. **实用类型推导与静态校验**：编译器可推导局部变量、返回值和对象字段的类型；结合 Roslyn 源生成的 `HostTypeCatalog`，编译期直接抓出拼错的属性名、角色表情名、素質名、枚举遗漏与空引用风险。
 3. **零 `await` 线性演出 + 可插拔多 Lua VM**：默认搭载纯 C# `LuaCSharp` 裸机（原生 `async ValueTask` 挂起），同时通过 `IEraLuaBackend` 原生兼容 `NLua (C Lua 5.4)`、`MoonSharp` 等多种运行时，且全部强制零 Lua 内置标准库沙箱。
 4. **AST 原生驱动多格式本地化**：直接从 AST 精准提取台词、选项与配置文本为 ParaTranz JSON / GNU Gettext `.po` / `.csv` / `.tsv` / Godot CSV，并自动校验 `{placeholder}` 与 `[tag]` 完整性。
-5. **纯 C# 14 实现，单点真源**：借助 `Pidgin` 解析组合子与 `EraScript.Generators` Roslyn 增量源生成器，零外部 Node.js / C++ 编译器依赖，毫秒级增量编译与热重载。
+5. **纯 C# 14 实现，单点真源**：借助 `Pidgin` 解析组合子与 `EraScript.Generators` Roslyn 增量源生成器，零外部 Node.js / C++ 编译器依赖，支持增量编译与热重载。
 
 ### 1.2 编译器边界红线（防演变成造半年通用语言的坑）
 - **纳入语言核心**：基础标量/集合/可空/`Result<T, E>` 类型、双向局部类型推导、`function` 与短箭头、装饰器风格 `@Attribute` 声明特性、**轻量无深继承 `class`（主构造函数、`partial class`、`public`/`private`/`readonly`、`static`、`get` 计算属性）+ 不可变 `record` + 纯编译期 `interface`**、控制流、纯 Xmake 声明式 `.erc` 数据块（`game`/`chara`/`talent`/`flag`/`item`/`location`）、演出直呼与句内标签。
@@ -32,7 +32,7 @@ EraScript 原生按职责将源码拆分为三种独立文件，并由编译器�
 | 文件后缀 | `EraFileKind` | 适用内容 | 编译期边界与自动能力 |
 | :--- | :--- | :--- | :--- |
 | **`.erc`** | `Config` | 6 种核心配置块 `game` / `chara` / `talent` / `flag` / `item` / `location` + `mod.erc` + `defaults(...)` / `no_auto_defaults()` / `includes(...)` / `extends(...)` / `enum` / `const` / `#assert` | **纯 Xmake 函数调用式 DSL**（已彻底废除旧关键字+花括号配置块，词法层零 `.erc` 专属关键字）；宿主用 `[EraConfig]` 声明自定义配置块、别名与字段，再调用生成的 `RegisterToCatalog`；禁止顶层脚本函数/口上运行语句（**`ERA217`**）；`EraWorkspace` 最先编译 `.erc` 并自动将 `talent`/`chara`/`flag` 同步到类型检查器白名单 |
-| **`.erk`** | `Kojo` | `@TALK` / `@EVENT` / `@COMMAND` / `@DAILY` + `@KOJO` 角色口上与演出钩子、对话分支、点号表情直呼与选项 | 统一采用 **`@` 前缀 + 全大写英文口上指令**（`@KOJO`、`@IF`/`@ELSEIF`/`@ELSE`、`@MATCH`/`@CASE`、`@RANDOM`、`@WHILE`、`@CALL`/`@JUMP`、`@CHOICE` + `[WHEN:/LOCK:/REASON:]`、`@DO`、`@RETURN`、`@IMPORT`），台词与旁白支持任意语言，编译后统一归一化为标准钩子（`Talk`/`Event`/`Command` 等）；禁止声明静态配置块（**`ERA218`**）；位于 `kojo/<chara_key>/*.erk` 时自动绑定 `self`/`<chara_key>` 为 `Chara`，ParaTranz 自动生成 `kojo.<chara_key>.*` 词条键 |
+| **`.erk`** | `Kojo` | `@TEXT` 具名静态台词、`@TALK` / `@EVENT` / `@COMMAND` / `@DAILY` + `@KOJO` 角色口上与演出钩子、对话分支、点号表情直呼与选项 | 统一采用 **`@` 前缀 + 全大写英文口上指令**（`@KOJO`、`@IF`/`@ELSEIF`/`@ELSE`、`@MATCH`/`@CASE`、`@RANDOM`、`@WHILE`、`@CALL`/`@JUMP`、`@CHOICE` + `[WHEN:/LOCK:/REASON:]`、`@DO`、`@RETURN`、`@IMPORT`），静态台词保留在编译结果中，演出钩子归一化为标准名称（`Talk`/`Event`/`Command` 等）；禁止声明静态配置块（**`ERA218`**）；位于 `kojo/<chara_key>/*.erk` 时自动绑定 `self`/`<chara_key>` 为 `Chara`，ParaTranz 自动生成 `kojo.<chara_key>.*` 词条键 |
 | **`.ers`** | `Script` | 通用脚本逻辑、`export function`、`record`/`partial class`/`interface`/`enum`、`build.ers` 元编程构建与源码生成器 | 兼容标准 Lua 语法（合法可运行但**不推荐**，产出非阻塞 `ERA401` Info 提示）；位于 `.erc` 与 `.erk` 之间编译；禁止自定义 `<T>` 泛型与底层元表操作（**`ERA223`**）；启用 `StrictFileSeparation` 时禁止混入配置作用域与口上钩子（**`ERA219`**） |
 
 ### 2.2 静态配置与角色声明（`.erc` — 纯 Xmake DSL、精简 6 块、零词法关键字冲突、目录级 `_defaults.erc` 自动继承）
@@ -40,7 +40,7 @@ EraScript 原生按职责将源码拆分为三种独立文件，并由编译器�
 `.erc` 全面统一为 **Xmake 风格声明式 DSL**（旧式 `chara "key" { ... }` / `defaults { ... }` / `include "..."` 花括号与关键字语法已彻底移除），**词法层不将 `game`/`chara`/`talent`/`flag`/`item`/`location`/`includes`/`defaults` 设为关键字**，彻底避免与 `.ers` 变量/函数名或 DSL 函数调用冲突。文本字段由编译器自动按 `<kind>.<key>.<field>` 派生 i18n Key（含 `talent` 的 `labels` 字典），并在工作台编译期自动导出强类型全局 Schema（`Game`/`Flags`/`Items`/`Locations`/`Charas`/`Talents`）与跨实体一致性校验（重复键/ID 报 `ERA228`、悬空 `extends`/`relations`/`schedule`/`connections` 引用报 `ERA229`）：
 
 - **目录级自动继承（Auto-Include Defaults）**：任意目录中放置 `_defaults.erc` 或 `defaults.erc`，同目录与所有子目录的 `.erc` 自动按 **祖先 → 子目录（由外向内）** 静态合并默认配置，无需在每个角色文件顶部重复写 `includes(...)`（亦可通过 `no_auto_defaults()` 显式阻断继承，或通过 `EraWorkspaceOptions.AutoIncludeConfigDefaults = false` 全局关闭）；
-- **按实体类型限定默认**：支持 `defaults("chara")` / `defaults("item")`（可搭配可选的 `defaults_end()`），允许在根目录 `data/_defaults.erc` 统一声明多种实体的默认字段且互不污染；
+- **按实体类型限定默认**：支持 `defaults("chara")` / `defaults("item")`（可搭配可选的 `defaults_end()`），允许在根目录 `data/_defaults.erc` 统一声明多种实体的默认字段且互不污染； 宿主注册块别名后，`defaults("配方")` 与 `defaults(配方)` 都按主名称 `recipe` 匹配。其他位置的字符串值保留原文。
 - **实体级继承与单项设置动词**：支持 `extends("base_key")` / `inherit("base_key")` 继承同类型实体，并提供 `set_talent(k, v)`、`set_relation(k, v)`、`set_skill(k, v)`、`set_schedule_slot(slot, loc)`、`set_expressions(...)`、`add_expressions(...)`。
 
 ```erc
@@ -142,9 +142,92 @@ flag("vip_guest")
 
 ### 2.3 现代 EraBasic 文本优先口上（`.erk` — 统一 `@` 全大写指令 + `aria.smile:` 点号表情）
 
+#### 界面台词与演出共用一个文件
+
+`.erc` 负责人物、场景引用和选项顺序。需要单独显示的问候、信件、题词或选项文案在 `.erk` 顶层用 `@TEXT` 声明。播放器按钩子进入 `@KOJO` 时只播放段落内的台词。
+
+```erk
+@TEXT greeting
+    欢迎回来，{name}。
+
+@TEXT letter.note
+    时间：下午三点。
+    >
+    > @小夏，记得带伞。
+
+@EVENT("visit")
+@KOJO visit_counter
+    aria.smile: 要坐在窗边吗？
+```
+
+- 一个文件可以只含 `@TEXT`，也可以与演出交错。键由一个或多个标识符以点连接，大小写敏感，文件内唯一。跨文件查找由宿主按路径或场景 ID 区分。
+- 正文必须缩进。去掉每行首尾空白后以 `\n` 连接。空白和注释行略过，单独的 `>` 保留一行空白。用 `> @...`、`> //...` 或 `> >...` 显示特殊前缀。
+- 正文中的冒号、`{name}` 和 `${expr}` 都是原文。宿主负责替换占位符。需要脚本插值、随机选择、表情或动作时写入 `@KOJO`。
+- 非法键、重复键、缺少正文、嵌套声明或正文中未转义的 `@` 指令报 `ERA100`。编译成功后每段对应一个 `KojoTextDecl` 和一条翻译词条。不会注册钩子、写入 `SayHistory` 或生成 Lua 调用。
+
+#### 同一角色连续发言
+
+角色名和表情只写一次。把台词缩进到下一层，每行分别播放、记录、提取翻译。下面的梅说了四句，其中第三句临时换成 `happy`，第四句恢复 `smile`。
+
+```erk
+@TALK
+@KOJO station
+    mei.smile:
+        我还以为你赶不上了。
+        给你留了靠窗的位置。
+        .happy: 看，车来了！
+        > 汽笛声从远处传来。
+        走吧。
+    两人跑上了站台。
+    joe: 等等我！
+```
+
+- `mei:` 使用默认表情 `normal`。英文冒号和中文冒号都可以。只说一句时，照旧写 `mei.smile: 欢迎回来。`。
+- 块内 `.happy: 台词` 只改本句的表情。连续几句换表情时，单写 `.happy:` 并再缩进一级。块外的 `.happy:` 仍然指向 `self`，不会沿用上一位角色。
+- 空行、注释和演出指令不切换角色。`@IF` 与 `@CHOICE` 的正文继承外层发言人。`>` 引出一行旁白。块内的 `时间：九点` 整行都是台词，换人时将新角色退回到与 `mei.smile:` 相同的缩进。
+- 冒号后留空时必须有缩进正文，否则报告 `ERA100`。角色行本身不播放，也不占翻译词条。多行合成一条静态文本时用顶层 `@TEXT`。
+
+
+#### 台词 ID、配音与句内节奏
+
+```erk
+@TALK
+@KOJO station
+    mei.smile:
+        等等[WAIT 0.4]，还有票。[-]给你。 [ID: station.ticket, SPEED: 1.2]
+        我们走吧。[>] [ID: station.leave, VOICE: mei/leave_02]
+```
+
+每行依然只发言一次。末尾用空格隔开一组方括号，参数之间用逗号分隔。参数只读字面量，不执行脚本。`@TEXT` 和旁白不解析这些参数。
+
+| 参数 | 默认行为 | 显式写法 |
+|---|---|---|
+| `ID` | 翻译键按角色、表情和正文计算哈希 | `ID: station.ticket` 在文件内唯一，允许字母、数字、点、下划线和短横线。编辑台词、换表情或改段落名时保持翻译键稳定 |
+| `VOICE` | 播放器以 `ID` 为候选语音键，无 ID 时跳过配音 | `VOICE: mei/leave_02` 覆盖本句的语音键。资源名含空格时加双引号 |
+| `SPEED` | `1` 倍 | `SPEED: 1.2` 设置正数文字显示倍率，计时器仍以秒计 |
+| `AUTO` | 句尾等待确认 | `AUTO: true` 跳过默认句尾确认，句中的显式等待仍生效 |
+
+[播放器](../src/EraScript/Kojo/Playback/EraDialoguePlayer.cs)默认在句尾等一次确认。上例第一句先等 0.4 秒，显示到「还有票。」后等玩家确认，再显示「给你。」并等玩家翻页。第二句显示完便自动继续。
+
+| 写法 | 播放行为 |
+|---|---|
+| `[-]` 或 `[PAUSE]` | 等一次玩家确认。句末已有确认时不会再补一次。`[wait]` 也表示确认 |
+| `[WAIT 0.25]` | 等待指定秒数，和显示倍率无关。`[WAIT 0]` 不拆分文字，也不等待 |
+| `[>]` | 放在正文末尾、参数组之前，省略默认的句尾确认。放在句中不显示，也不改变句尾行为 |
+| `[br]`、`[clear]` | 分别换行、请求清屏 |
+
+`等我[-]一下。[>]` 只在「等我」之后等一次。`[>]` 和 `AUTO: true` 都不会取消显式确认或定时等待。已注册的其他标签交给宿主处理，未知标签原样显示。标签保留在整句翻译和历史记录中，译者可以按语言调整位置。行末参数只进入发言选项。只需展示正文时读取 `plan.VisibleText`。
+
+**旧稿迁移**　这次直接切换语义。要保留旧效果，先把旧 `[-]` 改成 `[WAIT 0.25]`，再把旧 `[>]` 改成 `[-]` 或 `[PAUSE]`。译文中的标签也要一起改。静态 `@TEXT` 文案按字面读取。
+
+只有第一个键为已注册的台词参数，才会识别整个尾块。重复键、非法值、重复 ID、已识别块中的未知键报告 `ERA100`。使用可选播放器时，写 `\[PAUSE\]` 或 `\[ID: intro\]` 可原样显示方括号内容。转义符保留在原始台词，播放时去掉。单独的 `@VOICE` 和 `@WAIT` 仍然是舞台命令。行内标记不会调用 Lua。接入过程见 [C# 指南](CSHARP_INTEROP.md)。
+
+
+#### 演出段落与控制流
+
 `.erk` 由独立前端 **`ErkKojoParser`** 解析为标准 EraScript AST，内置指令与钩子的推荐拼写采用 **`@` 前缀 + 全大写英文**，清晰隔离控制流与任意语种台词，支持 `//` 单行注释与 `/* ... */` 块注释：
 - **口上段落头与目录自动绑定**：`@TALK(PRIORITY: 250, ONCE: true)` + `@KOJO first_meet`；位于 `kojo/<chara_key>/*.erk` 时自动将 `self` 与 `<chara_key>` 绑定为该角色的强类型对象（含专属 `expressions` 白名单），并自动派生 `kojo.<chara_key>.*` 本地化键；
-- **零引号台词、点号表情与 `${expr}` 插值**：纯文本行直接作为旁白输出（`> 文本` 可显式转义以 `@` 或含冒号开头的纯旁白）；`alice.surprised: 台词` / `rival.smirk：台词`（兼容中英文冒号）、`.smile: 省略角色直呼`、`alice: 默认表情`；可翻译台词推荐 `{placeholder}` 命名占位符。`${expr}` 实时插值可能触发 `ERA301`，使 `ers check --strict` 失败。
+- **零引号台词、点号表情与 `${expr}` 插值**：发言块外的纯文本行作为旁白输出（`> 文本` 可显式转义以 `@` 或含冒号开头的纯旁白）；`alice.surprised: 台词` / `rival.smirk：台词`（兼容中英文冒号）、`.smile: 省略角色直呼`、`alice: 默认表情`；可翻译台词推荐 `{placeholder}` 命名占位符。`${expr}` 实时插值可能触发 `ERA301`，使 `ers check --strict` 失败。
 - **完整控制流与演出指令**：
   - `@IF` / `@ELSEIF` / `@ELSE` 条件分支；
   - `@MATCH expr` / `@CASE pat` 多路分支；
@@ -164,7 +247,7 @@ flag("vip_guest")
 
     夜色降临，街道外下起了细雨。
     > 时间: 晚上九点，街灯刚刚亮起。
-    alice.surprised: 咦？[-]你这么晚还在这里吗？
+    alice.surprised: 咦？[WAIT 0.25]你这么晚还在这里吗？
     rival.smirk：哼，[shake]别浪费时间了。
 
     @MATCH world.slot
@@ -185,16 +268,53 @@ flag("vip_guest")
         alice.happy: 让我们并肩作战吧！
         @DO alice.favor += 15
 
-    @RETURN true
 ```
 
 #### 钩子、演出命令与控制流
 
-`[EraKojoHook]` 描述段落特性，`@TALK` 在 AST 中对应 `Talk`，`@KOJO` 声明段落函数。`[EraKojoHookParam]` 可指定位置或命名参数。`@RETURN true` 只有在调用方启用 `stopOnHandled` 时才会截断本轮后续钩子。
+`[EraKojoHook]` 描述段落特性，`@TALK` 在 AST 中对应 `Talk`，`@KOJO` 声明段落函数。`[EraKojoHookParam]` 可指定位置或命名参数。`@KOJO` 写到段尾时自动完成。`@IF`、`@CHOICE` 等分支走完后继续执行外层剧情。
+
+| 剧本写法 | 行为 |
+|---|---|
+| 段末不写返回指令 | 自然结束，返回 `true` |
+| `@RETURN` | 提前结束当前段落，返回 `true` |
+| `@RETURN false` | 提前结束，允许按优先级继续尝试其他钩子 |
+| `@RETURN 表达式` | 返回表达式的值，已有的 `@RETURN true` 仍然有效 |
+| `@CALL helper` / `@JUMP outro` | 前者在被调用段落结束后继续，后者将目标段落的结果直接返回 |
+
+**旧剧本迁移**。当宿主设置 `stopOnHandled: true` 时，首个返回 `true` 的处理器会结束本轮调度。以前依赖空返回值继续分发的段落请显式写 `@RETURN false`。默认的 `stopOnHandled: false` 仍会执行其余符合条件的钩子。`.ers` 函数、`@DO` 内原生 `return` 和文件级 `@TEXT` 的语义保持不变。
 
 `[EraKojoLibrary]` 汇集命令与元数据。`@BGM "night_theme"` 和 `@DO bgm("night_theme")` 调用同一个宿主函数。`@TRANS`、`@TOAST`、`@BG`、`@BGM`、`@SE`、`@SFX`、`@CAMERA_ZOOM` 的内置声明提供语法与签名信息，具体演出由宿主实现。逻辑分支和循环使用 `[EraKojoControlDirective]` 对应的解析规则。上例还依赖 `alice`、`rival`、`world`、台词与选项处理器。
 
 [内置口上声明](../src/EraScript/Kojo/EraBuiltInKojo.cs) 也定义选项元数据和节奏标签。宿主可为钩子和命令添加多语言别名，通过 `[EraKojoMetaKey]` 扩展选项数据，通过 `[EraKojoPacingTag]` 声明行内标记。参见[自定义配方与演出示例](GENERATORS_AND_LOCALIZATION.md)。
+
+#### 按需接入的舞台指令
+
+以下组件由宿主实现，按需安装。`@TEXT` 只供静态读取，`@TITLE` 和 `@CAPTION` 会随演出执行。
+
+```erk
+@EVENT("arrival")
+@KOJO at_station
+    @TITLE 第一幕 归途
+    @SHOW mei smile left
+    @VOICE arrive_01
+    mei.smile: 终于等到你了。
+    @WAIT 0.5
+    @STOP_VOICE
+    @CAPTION 三天后，旧车站。
+    @PAUSE
+    @CLEAR
+    @HIDE mei
+```
+
+| 组件 | 写法 | 宿主职责 |
+|---|---|---|
+| [人物](../src/EraScript/Kojo/Stage/EraCastCommands.cs) | `@SHOW mei smile left`、`@HIDE mei`、`@HIDE_ALL` | 按角色 ID 登场或退场。表情和站位可依次省略 |
+| [字幕](../src/EraScript/Kojo/Stage/EraCaptionCommands.cs) | `@TITLE 第一幕`、`@CAPTION 三天后`、`@CLEAR` | 标题和字幕按整行提取翻译。清空当前对话框时保留角色和历史 |
+| [节奏](../src/EraScript/Kojo/Stage/EraPacingCommands.cs) | `@WAIT 0.5`、`@PAUSE` | 按秒停顿或等待玩家确认。计时、跳过和取消由宿主控制 |
+| [声音](../src/EraScript/Kojo/Stage/EraAudioCommands.cs) | `@VOICE arrive_01`、`@STOP_VOICE`、`@STOP_BGM` | 解析语音资源 ID，控制语音及背景音乐 |
+
+`@SHOW`、`@HIDE` 和 `@VOICE` 的名称用空白分隔。`@TITLE` 和 `@CAPTION` 后的空格引出整行原文，保留标点、引号和占位符。需要传入脚本表达式时，在指令后紧接括号，如 `@SHOW("mei", mood, "left")`。站位与资源 ID 由项目自行定义。未安装组件的宿主无法执行对应命令。详见 [C# 安装与异步等待](CSHARP_INTEROP.md)。
 
 ### 2.4 现代 C# + 现代 JavaScript/TS 核心特性融合
 
@@ -540,7 +660,7 @@ C# 宿主通过 `UseWorkspace(contentRoot)` 和 `RunBuildScriptAsync` 运行脚�
    - 当函数或顶层脚本声明的局部变量数量超过 `EraEmitOptions.LocalSpillThreshold`（默认 `150`）时，自动分配单张 `__era_locals` 表承载溢出变量，彻底规避 Lua 5.1–5.4 VM 的 200 局部变量硬上限。
 4. **SourceMap Unicode 标识符反向还原**（[SourceMap.cs](../src/EraScript/CodeGen/SourceMap.cs)）：
    - 自动记录 `_u_xxxx` 混淆名到原始中文/Unicode 标识符的映射，运行期报错时同时还原 `.ers` 精确行号与原始变量名。
-5. **`.erc` 零关键字化、目录级自动默认与 Schema 自动导出**（[ErcXmakeDesugarer.cs](../src/EraScript/Parsing/ErcXmakeDesugarer.cs)、[HostTypeCatalog.ConfigSchema.cs](../src/EraScript/Semantics/HostTypeCatalog.ConfigSchema.cs)、[EraWorkspace.ConfigDefaults.cs](../src/EraScript/Workspace/EraWorkspace.ConfigDefaults.cs)）：
+5. **`.erc` 零关键字化、目录级自动默认与 Schema 自动导出**（[ErcXmakeDesugarer.cs](../src/EraScript/Parsing/ErcXmakeDesugarer.cs)、[HostTypeCatalog.ConfigSchema.cs](../src/EraScript/Semantics/HostTypeCatalog.ConfigSchema.cs)、[ConfigIndex.cs](../src/EraScript/Workspace/Configuration/ConfigIndex.cs)）：
    - 词法层无 `.erc` 专属关键字（`game`/`chara`/`talent`/`flag`/`item`/`location`/`includes`/`defaults` 均为普通 `Identifier`），零变量名/DSL 冲突；
    - 目录级 `_defaults.erc` / `defaults.erc` 自动按祖先 → 子目录静态合并（支持 `defaults("chara")` 按实体类型限定与 `no_auto_defaults()` 显式阻断）；
    - `HostTypeCatalog.RegisterConfigSchema` 自动合并 `defaults`、`extends("base_key")` 与文件级 `const`，导出强类型全局注册表（`Game` / `Flags` / `Items` / `Locations` / `Charas` / `Talents`）、同步 `flag` 至 `FlagBag`（`world.flags.<key>`）并保留角色专属 `expressions` 白名单；工作区级检查重复实体键/ID（`ERA228`）与断链引用（`ERA229`）。
@@ -548,6 +668,9 @@ C# 宿主通过 `UseWorkspace(contentRoot)` 和 `RunBuildScriptAsync` 运行脚�
    - 内建 `Result<T, E>`（省略 `E` 默认 `string`）与 `Ok(v)` / `Err(e)` 构造器，提供 `.is_ok` / `.is_err` / `.value` / `.error` / `.unwrap()` / `.unwrap_or(fallback)` / `.map(fn)` / `.map_err(fn)` / `.and_then(fn)`，跨全部 VM 后端一致可用。
 7. **一等交互挂起与阶段状态机原语（`EraFlowController`）与工作台体检（`EraWorkspace.CheckAsync`）**：
    - `EraRuntime.UseFlow()` / `EraEngine.UseFlow()` 注入强类型 `Flow` 模块（`Flow.suspend` / `Flow.transition` / `Flow.current_stage`），配合 `RunStageLoopAsync(...)` 实现后端无关的异步挂起/恢复与跨栈阶段切换（[EraFlowPrimitives.cs](../src/EraScript/Runtime/EraFlowPrimitives.cs)）。
-   - `EraWorkspace.CheckAsync()` 执行全量不落盘静态校验并产出结构化 `EraWorkspaceCheckReport`（文件通过率、按诊断码统计、导出符号数与配置 Schema 统计）。
+   - `EraWorkspace.CheckAsync()` 保留内存发射和事件，禁用工作台文件写入，回调期间保持调用方的输出设置不变。检查会消耗本轮待构建输入，产出结构化 `EraWorkspaceCheckReport`（文件通过率、按诊断码统计、导出符号数与配置 Schema 统计）。
 8. **单一职责（SRP）编译器与工具链模块化架构**：
-   - `EraParser` / `ErcXmakeDesugarer` / `EraParser.Recovery`、`ErkKojoParser` / `Directives` / `Scanning`、`EraType` / `HostTypeCatalog` / `ConfigSchema`、`EraTypeChecker`（Core / Declarations / Statements / Expressions / Calls / Configs）、`LuaEmitter`（Core / Declarations / Statements / Expressions）、`EraWorkspace`（Models / Core / Dependencies / ConfigDefaults）、`LuaAnnotationLoader`（Core / Inference / SyntaxUtils）、`EraLspFeatures` & `EraLspWorkspace` 均按单一职责拆分为低耦合模块，`EraRuntimeHelpers` 与 `EraGrammarSpec` 统一收敛跨运行时与三端高亮单点真源。
+   - [FileAnalyzer](../src/EraScript/Compilation/FileAnalyzer.cs) 统一类型检查、文本提取和配置约束校验。[FileAnalysis](../src/EraScript/Compilation/FileAnalysis.cs) 根据诊断决定是否发射 Lua。单文件入口保留语法恢复，工作台额外检查跨文件引用和导入边界。
+   - [SourceBatch](../src/EraScript/Workspace/SourceBatch.cs) 合并分部声明并确定模块顺序。[ConfigIndex](../src/EraScript/Workspace/Configuration/ConfigIndex.cs) 汇总文件默认值与实体继承结果。工作台和热重载共用这两步。两者都会对无法解析的相对导入报告 `ERA221`。
+   - [增量热重载](MODDING_AND_SECURITY.md)可以批量提交删除和重命名。类型检查记录对配置全局名、标志和素質的读取，配置变更会传递到没有显式 `import` 的读取方。
+   - [构建会话](../src/EraScript/Workspace/Build/BuildSession.cs)处理消息、生成源码和分层队列，[WorkspaceOutput](../src/EraScript/Workspace/Build/WorkspaceOutput.cs) 负责文件输出。具体兼容范围见[重构计划](REFACTORING.md)。

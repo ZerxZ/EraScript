@@ -1,12 +1,12 @@
-using System.Globalization;
-using System.Text;
-using System.Text.RegularExpressions;
-using EraScript.Semantics;
-
+using EraScript.Parsing;
+using DialogueCue = EraScript.Parsing.ErkKojoParser.DialogueCue;
 namespace EraScript.Visual;
 
 public static partial class ErkVisualCodec
 {
+    private static DialogueCue Voice(ErkVisualBlock block, DialogueCue? parent, ErkVisualDocument doc) =>
+        new DialogueCue(block.Speaker ?? "", block.Expression ?? "").Resolve(parent, doc.BoundCharacter ?? "self");
+
     public static VisualFlowGraph BuildFlowGraph(ErkVisualDocument doc)
     {
         var graph = new VisualFlowGraph();
@@ -35,7 +35,8 @@ public static partial class ErkVisualCodec
         List<(string NodeId, string? Label, string Kind)> BuildChain(
             List<ErkVisualBlock> blocks,
             List<(string NodeId, string? Label, string Kind)> incoming,
-            int col)
+            int col,
+            DialogueCue? speaker = null)
         {
             var tails = incoming;
             foreach (var blk in blocks)
@@ -45,10 +46,13 @@ public static partial class ErkVisualCodec
                     case "comment":
                         continue;
 
+                    case "speaker":
+                        tails = BuildChain(blk.Body ?? [], tails, col, Voice(blk, speaker, doc));
+                        break;
+
                     case "dialogue":
                     {
-                        string sp = string.IsNullOrWhiteSpace(blk.Speaker) ? (doc.BoundCharacter ?? "self") : blk.Speaker!;
-                        string expr = string.IsNullOrWhiteSpace(blk.Expression) ? "normal" : blk.Expression!;
+                        var (sp, expr) = Voice(blk, speaker, doc);
                         string nid = AddNode("dialogue", $"{sp}({expr})", Truncate(blk.Text ?? "", 26), blk.Id, sp, expr, blk.Line, col, rowCursor++);
                         ConnectAll(graph, tails, nid);
                         tails = [(nid, null, "next")];
@@ -57,7 +61,7 @@ public static partial class ErkVisualCodec
 
                     case "narration":
                     {
-                        string nid = AddNode("narration", "旁白", Truncate(blk.Text ?? "", 26), blk.Id, null, null, blk.Line, col, rowCursor++);
+                        string nid = AddNode("narration", "旁白", Truncate(ErkKojoParser.NarrationText(blk.Text ?? ""), 26), blk.Id, null, null, blk.Line, col, rowCursor++);
                         ConnectAll(graph, tails, nid);
                         tails = [(nid, null, "next")];
                         break;
@@ -102,7 +106,7 @@ public static partial class ErkVisualCodec
                             }
                             else
                             {
-                                var branchTails = BuildChain(br.Blocks, [(condId, edgeLabel, isElse ? "false" : "true")], branchCol);
+                                var branchTails = BuildChain(br.Blocks, [(condId, edgeLabel, isElse ? "false" : "true")], branchCol, speaker);
                                 nextTails.AddRange(branchTails);
                             }
                         }
@@ -133,7 +137,7 @@ public static partial class ErkVisualCodec
                             }
                             else
                             {
-                                var chTails = BuildChain(ch.Blocks, [(hubId, Truncate(label, 20), "choice")], col + ci);
+                                var chTails = BuildChain(ch.Blocks, [(hubId, Truncate(label, 20), "choice")], col + ci, speaker);
                                 nextTails.AddRange(chTails);
                             }
                         }
@@ -179,36 +183,7 @@ public static partial class ErkVisualCodec
                 ? display
                 : key;
 
-        void ApplyAction(string code)
-        {
-            if (string.IsNullOrWhiteSpace(code)) return;
-            snap.ActionLog.Add(code.Trim());
-
-            var bgMatch = BgArgRegex().Match(code);
-            if (bgMatch.Success) snap.Background = bgMatch.Groups["val"].Value;
-
-            var bgCallMatch = BgCallRegex().Match(code);
-            if (bgCallMatch.Success) snap.Background = bgCallMatch.Groups["val"].Value;
-
-            var transMatch = TransCallRegex().Match(code);
-            if (transMatch.Success) snap.Transition = transMatch.Groups["val"].Value;
-
-            if (code.Contains("clear_chars", StringComparison.OrdinalIgnoreCase) && code.Contains("true", StringComparison.OrdinalIgnoreCase))
-            {
-                stageChars.Clear();
-            }
-
-            var bgmMatch = BgmCallRegex().Match(code);
-            if (bgmMatch.Success) snap.Bgm = bgmMatch.Groups["val"].Value;
-
-            var zoomMatch = ZoomCallRegex().Match(code);
-            if (zoomMatch.Success && double.TryParse(zoomMatch.Groups["val"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double zoom))
-            {
-                snap.CameraZoom = zoom;
-            }
-        }
-
-        void WalkBlocks(List<ErkVisualBlock> blocks, string sectionName)
+        void WalkBlocks(List<ErkVisualBlock> blocks, string sectionName, DialogueCue? speaker = null)
         {
             foreach (var blk in blocks)
             {
@@ -216,16 +191,21 @@ public static partial class ErkVisualCodec
 
                 if (blk.Kind is "action" or "action_block")
                 {
-                    ApplyAction(blk.Code ?? "");
+                    ApplyStageAction(doc, blk, snap, stageChars, ResolveDisplayName);
+                }
+                else if (blk.Kind == "speaker")
+                {
+                    WalkBlocks(blk.Body ?? [], sectionName, Voice(blk, speaker, doc));
+                    if (reached) return;
                 }
                 else if (blk.Kind == "dialogue")
                 {
-                    string spKey = string.IsNullOrWhiteSpace(blk.Speaker) ? (doc.BoundCharacter ?? "self") : blk.Speaker!;
-                    string expr = string.IsNullOrWhiteSpace(blk.Expression) ? "normal" : blk.Expression!;
+                    var (spKey, expr) = Voice(blk, speaker, doc);
                     foreach (var c in stageChars.Values) c.IsSpeaking = false;
                     stageChars[spKey] = new StageCharacterState
                     {
                         Key = spKey,
+                        Position = stageChars.GetValueOrDefault(spKey)?.Position,
                         DisplayName = ResolveDisplayName(spKey),
                         Expression = expr,
                         IsSpeaking = true,
@@ -250,7 +230,7 @@ public static partial class ErkVisualCodec
                     snap.SpeakerKey = null;
                     snap.SpeakerName = null;
                     snap.Expression = null;
-                    snap.Text = blk.Text ?? "";
+                    snap.Text = ErkKojoParser.NarrationText(blk.Text ?? "");
                     snap.IsNarration = true;
                     snap.ActiveChoices.Clear();
                 }
@@ -286,7 +266,7 @@ public static partial class ErkVisualCodec
                     {
                         if (!string.IsNullOrWhiteSpace(targetBlockId) && ContainsBlockId(br.Blocks, targetBlockId))
                         {
-                            WalkBlocks(br.Blocks, sectionName);
+                            WalkBlocks(br.Blocks, sectionName, speaker);
                             if (reached) return;
                         }
                     }
@@ -298,7 +278,7 @@ public static partial class ErkVisualCodec
                         if (!string.IsNullOrWhiteSpace(targetBlockId) && ContainsBlockId(ch.Blocks, targetBlockId))
                         {
                             snap.ActiveChoices.Clear();
-                            WalkBlocks(ch.Blocks, sectionName);
+                            WalkBlocks(ch.Blocks, sectionName, speaker);
                             if (reached) return;
                         }
                     }
@@ -338,6 +318,7 @@ public static partial class ErkVisualCodec
     {
         foreach (var b in blocks)
         {
+            if (b.Body is not null && FindFirstPreviewableBlockId(b.Body) is { } first) return first;
             if (b.Kind is "dialogue" or "narration" or "choice_group") return b.Id;
         }
 
@@ -349,6 +330,7 @@ public static partial class ErkVisualCodec
         foreach (var b in blocks)
         {
             if (b.Id == targetId) return true;
+            if (b.Body is not null && ContainsBlockId(b.Body, targetId)) return true;
             if (b.Branches is not null && b.Branches.Any(br => ContainsBlockId(br.Blocks, targetId))) return true;
             if (b.Choices is not null && b.Choices.Any(ch => ContainsBlockId(ch.Blocks, targetId))) return true;
         }

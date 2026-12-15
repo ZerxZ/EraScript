@@ -1,4 +1,5 @@
 using EraScript.Attributes;
+using EraScript.Runtime;
 
 namespace EraScript.Example;
 
@@ -78,4 +79,20 @@ public sealed partial class GuestProfile
 
 /// <summary>仅收集此示例程序集内声明的绑定。宿主仍显式选择安装时机并提供实例。</summary>
 [EraRegistry]
-public static partial class CafeRegistry;
+public static partial class CafeRegistry
+{
+    internal static (CafeStageGlobals Stage, GuestProfile Guest) Install(EraRuntime rt)
+    {
+        RegisterToCatalog(rt.Compiler.Catalog);
+        var stage = new CafeStageGlobals();
+        InstallToLua(rt.State, new CafeApiModule(), stage);
+        new CafeCaptions(stage.Timeline).InstallToBackend(rt.Backend);
+        new CafeCast(stage.Timeline).InstallToBackend(rt.Backend);
+
+        var guest = new GuestProfile { Name = "星野", Coins = 300, Reputation = 10 };
+        CafeDialogue.Install(rt, guest, stage.Timeline);
+        rt.SetGlobal("guest", guest.ToLuaTable());
+        rt.Compiler.Catalog.RegisterGlobal("guest", rt.Compiler.Catalog.NamedTypes["GuestProfile"]);
+        return (stage, guest);
+    }
+}

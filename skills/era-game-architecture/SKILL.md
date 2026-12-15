@@ -43,9 +43,13 @@ In `.ers` and `.erk`, `chara.talents.<key>` is statically typed according to its
 
 ## Wire a scene
 
+Keep speaker IDs, scene references and ordering in `.erc`. Put every line of dialogue in `.erk`. Use `@TEXT greeting` for a line a menu reads directly and `@KOJO` for performed dialogue. Resolve static keys within the selected scene, validate required keys at load time and keep UI labels separate from character lines.
+
+Use a speaker block for consecutive lines and dedent to change actors. Preserve one stable `ID` per recorded line and resolve `VOICE` keys in the host. For synchronous VMs, enqueue a detached `EraDialoguePlan` for the UI to play.
+
 - Define referenced characters, locations and talents in the same workspace. Use `set_relation(leo, 45)` and `set_schedule_slot(morning, counter)` for individual map entries. Check duplicate keys or numeric IDs (`ERA228`) and dangling references (`ERA229`).
 - In strict projects, place `@TALK(PRIORITY: 250, ONCE: true)` on the line above `@KOJO opening` in `.erk`. Use `@IF`, `@CHOICE` and `@DO` for local decisions. Keep reusable calculations in `.ers`. Use `@IMPORT` for script dependencies.
-- Decide whether the host should invoke every handler or stop at the first `true` return using `stopOnHandled: true`. Exercise both an eligible and a locked choice. The host implements `ask`, character dialogue and stage functions.
+- Decide whether the host should invoke every handler or stop at the first `true` return using `stopOnHandled: true`. A natural `@KOJO` ending and a bare `@RETURN` both return `true`. Use `@RETURN false` to let the next handler try. Exercise both an eligible and a locked choice. The host implements `ask`, character dialogue and stage functions.
 - Extend the game with `[EraKojoHook]` for new events and `[EraKojoLibrary]` plus `[EraKojoCommand]` for actions. Register descriptors in each consuming catalog and install executable commands on the selected VM.
 - Check extracted `ParaTranzEntries` for dialogue, choice labels and translatable config fields. Mark custom text actions with `Localized = true`. Preserve placeholders and pacing tags in translations.
 

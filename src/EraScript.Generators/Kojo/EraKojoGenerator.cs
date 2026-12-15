@@ -166,6 +166,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         public bool RegisterGlobal = true;
         public bool IsLocalized;
         public int StageEffectInt;
+        public int ArgumentStyle;
         public MethodModel Binding = new();
         public string Detail = "";
         public string Documentation = "";
@@ -181,6 +182,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                    RegisterGlobal == other.RegisterGlobal &&
                    IsLocalized == other.IsLocalized &&
                    StageEffectInt == other.StageEffectInt &&
+                   ArgumentStyle == other.ArgumentStyle &&
                    Binding == other.Binding &&
                    Detail == other.Detail &&
                    Documentation == other.Documentation &&
@@ -225,6 +227,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         public string Name = "";
         public string CanonicalKey = "";
         public int TargetsInt = 1;
+        public int DialogueValue;
         public bool ValueIsExpression = true;
         public bool InterpolateStringValue;
         public bool IncludeInChoiceCompletions = true;
@@ -238,6 +241,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
             return Name == other.Name &&
                    CanonicalKey == other.CanonicalKey &&
                    TargetsInt == other.TargetsInt &&
+                   DialogueValue == other.DialogueValue &&
                    ValueIsExpression == other.ValueIsExpression &&
                    InterpolateStringValue == other.InterpolateStringValue &&
                    IncludeInChoiceCompletions == other.IncludeInChoiceCompletions &&
@@ -254,6 +258,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
     {
         public string Label = "";
         public string RegexPattern = "";
+        public int Effect;
         public string InsertText = "";
         public bool IsSnippet;
         public bool IncludeInCompletions = true;
@@ -265,6 +270,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
             if (other is null) return false;
             return Label == other.Label &&
                    RegexPattern == other.RegexPattern &&
+                   Effect == other.Effect &&
                    InsertText == other.InsertText &&
                    IsSnippet == other.IsSnippet &&
                    IncludeInCompletions == other.IncludeInCompletions &&
@@ -615,6 +621,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                     switch (na.Key)
                     {
                         case "Targets" when na.Value.Value is int ti: mk.TargetsInt = ti; break;
+                        case "DialogueValue" when na.Value.Value is int kind: mk.DialogueValue = kind; break;
                         case "ValueIsExpression" when na.Value.Value is bool ve: mk.ValueIsExpression = ve; break;
                         case "InterpolateStringValue" when na.Value.Value is bool iv: mk.InterpolateStringValue = iv; break;
                         case "IncludeInChoiceCompletions" when na.Value.Value is bool ic: mk.IncludeInChoiceCompletions = ic; break;
@@ -648,6 +655,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                     switch (na.Key)
                     {
                         case "InsertText" when na.Value.Value is string it: pt.InsertText = it; break;
+                        case "Effect" when na.Value.Value is int effect: pt.Effect = effect; break;
                         case "IsSnippet" when na.Value.Value is bool isp: pt.IsSnippet = isp; break;
                         case "IncludeInCompletions" when na.Value.Value is bool ic: pt.IncludeInCompletions = ic; break;
                         case "Detail" when na.Value.Value is string dt: pt.Detail = dt; break;
@@ -674,6 +682,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
             bool registerGlobal = true;
             bool isLocalized = false;
             int stageEffect = 0;
+            int argumentStyle = 0;
             string? detail = null;
             string? docText = null;
             string? snippetWithoutAt = null;
@@ -703,6 +712,9 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                             break;
                         case "Localized" when na.Value.Value is bool loc:
                             isLocalized = loc;
+                            break;
+                        case "ArgumentStyle" when na.Value.Value is int style:
+                            argumentStyle = style;
                             break;
                         case "StageEffect" when na.Value.Value is int se:
                             stageEffect = se;
@@ -750,7 +762,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                 : resolvedDetail;
             string resolvedSnippet = !string.IsNullOrWhiteSpace(snippetWithoutAt)
                 ? snippetWithoutAt!
-                : (directiveName is not null ? BuildDefaultCommandSnippet(directiveName, binding.Parameters) : "");
+                : (directiveName is not null ? BuildDefaultCommandSnippet(directiveName, binding.Parameters, literal: argumentStyle != 0) : "");
 
             commands.Add(new CommandModel
             {
@@ -762,6 +774,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                 RegisterGlobal = registerGlobal,
                 IsLocalized = isLocalized,
                 StageEffectInt = stageEffect,
+                ArgumentStyle = argumentStyle,
                 Binding = binding,
                 Detail = resolvedDetail,
                 Documentation = resolvedDoc,
@@ -989,7 +1002,9 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
             string aliases = cmd.Aliases.Length == 0
                 ? "global::System.Array.Empty<string>()"
                 : $"new string[] {{ {string.Join(", ", cmd.Aliases.Select(Lit))} }}";
-            sb.AppendLine($"            new global::EraScript.Kojo.EraKojoActionCommandDescriptor({Lit(cmd.FunctionName)}, {dirExpr}, {aliases}, {BoolLit(cmd.ExposeDirective)}, {BoolLit(cmd.RegisterGlobal)}, {BoolLit(cmd.IsLocalized)}, (global::EraScript.Attributes.EraKojoStageEffect){cmd.StageEffectInt}, {sigExpr}, {Lit(cmd.Detail)}, {Lit(cmd.Documentation)}, {Lit(cmd.SnippetWithoutAt)}),");
+            string syntax = cmd.ArgumentStyle == 0 ? "" :
+                $" {{ ArgumentStyle = (global::EraScript.Attributes.EraKojoArgumentStyle){cmd.ArgumentStyle} }}";
+            sb.AppendLine($"            new global::EraScript.Kojo.EraKojoActionCommandDescriptor({Lit(cmd.FunctionName)}, {dirExpr}, {aliases}, {BoolLit(cmd.ExposeDirective)}, {BoolLit(cmd.RegisterGlobal)}, {BoolLit(cmd.IsLocalized)}, (global::EraScript.Attributes.EraKojoStageEffect){cmd.StageEffectInt}, {sigExpr}, {Lit(cmd.Detail)}, {Lit(cmd.Documentation)}, {Lit(cmd.SnippetWithoutAt)}){syntax},");
         }
         sb.AppendLine("        };");
         sb.AppendLine();
@@ -998,7 +1013,9 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         sb.AppendLine("        {");
         foreach (var mk in model.MetaKeys)
         {
-            sb.AppendLine($"            new global::EraScript.Kojo.EraKojoMetaKeyDescriptor({Lit(mk.Name)}, {Lit(mk.CanonicalKey)}, (global::EraScript.Attributes.EraKojoMetaTarget){mk.TargetsInt}, {BoolLit(mk.ValueIsExpression)}, {BoolLit(mk.InterpolateStringValue)}, {BoolLit(mk.IncludeInChoiceCompletions)}, {Lit(mk.Detail)}, {Lit(mk.Documentation)}, {Lit(mk.Snippet)}),");
+            string initializer = mk.DialogueValue == 0 ? "" :
+                $" {{ DialogueValue = (global::EraScript.Attributes.EraKojoLiteralKind){mk.DialogueValue} }}";
+            sb.AppendLine($"            new global::EraScript.Kojo.EraKojoMetaKeyDescriptor({Lit(mk.Name)}, {Lit(mk.CanonicalKey)}, (global::EraScript.Attributes.EraKojoMetaTarget){mk.TargetsInt}, {BoolLit(mk.ValueIsExpression)}, {BoolLit(mk.InterpolateStringValue)}, {BoolLit(mk.IncludeInChoiceCompletions)}, {Lit(mk.Detail)}, {Lit(mk.Documentation)}, {Lit(mk.Snippet)}){initializer},");
         }
         sb.AppendLine("        };");
         sb.AppendLine();
@@ -1007,7 +1024,9 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         sb.AppendLine("        {");
         foreach (var pt in model.PacingTags)
         {
-            sb.AppendLine($"            new global::EraScript.Kojo.EraKojoPacingTagDescriptor({Lit(pt.Label)}, {Lit(pt.RegexPattern)}, {Lit(pt.InsertText)}, {BoolLit(pt.IsSnippet)}, {BoolLit(pt.IncludeInCompletions)}, {Lit(pt.Detail)}, {Lit(pt.Documentation)}),");
+            string initializer = pt.Effect == 0 ? "" :
+                $" {{ Effect = (global::EraScript.Attributes.EraKojoPacingEffect){pt.Effect} }}";
+            sb.AppendLine($"            new global::EraScript.Kojo.EraKojoPacingTagDescriptor({Lit(pt.Label)}, {Lit(pt.RegexPattern)}, {Lit(pt.InsertText)}, {BoolLit(pt.IsSnippet)}, {BoolLit(pt.IncludeInCompletions)}, {Lit(pt.Detail)}, {Lit(pt.Documentation)}){initializer},");
         }
         sb.AppendLine("        };");
         sb.AppendLine();
@@ -1199,20 +1218,20 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         return $"@{canonicalName}";
     }
 
-    private static string BuildDefaultCommandSnippet(string directiveName, List<ParamModel> parameters)
+    private static string BuildDefaultCommandSnippet(string directiveName, List<ParamModel> parameters, bool literal)
     {
-        var req = parameters.Where(p => !p.IsCancellationToken && !p.HasDefault && !p.IsParams).ToList();
-        if (req.Count == 0)
-        {
-            var firstOpt = parameters.FirstOrDefault(p => !p.IsCancellationToken);
-            if (firstOpt is null) return directiveName;
-            string ph = firstOpt.UnderlyingType == "string" ? $"\"${{1:{firstOpt.Name}}}\"" : $"${{1:{firstOpt.Name}}}";
-            return $"{directiveName} {ph}";
-        }
+        var visible = parameters.Where(p => !p.IsCancellationToken).ToList();
+        if (visible.Count == 0) return directiveName;
+        var required = visible.Where(p => !p.HasDefault && !p.IsParams).ToList();
+        if (required.Count == 0) required.Add(visible[0]);
 
-        var parts = req.Select((p, idx) =>
-            p.UnderlyingType == "string" ? $"\"${{{idx + 1}:{p.Name}}}\"" : $"${{{idx + 1}:{p.Name}}}");
-        return $"{directiveName} {string.Join(", ", parts)}";
+        // 正文和名称按原样传入。额外的引号、逗号会成为台词或资源 ID 的一部分。
+        var parts = required.Select((p, index) =>
+        {
+            string placeholder = $"${{{index + 1}:{p.Name}}}";
+            return !literal && p.UnderlyingType == "string" ? $"\"{placeholder}\"" : placeholder;
+        });
+        return directiveName + " " + string.Join(literal ? " " : ", ", parts);
     }
 
     private static string ToUpperSnakeCase(string name) => ToSnakeCase(name).ToUpperInvariant();

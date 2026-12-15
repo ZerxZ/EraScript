@@ -343,6 +343,7 @@ public static class EraCodeMirrorGenerator
         sb.AppendLine($"const HOOK_DIRECTIVES = {JsSet(spec.KojoHookDirectives)};");
         sb.AppendLine($"const CONTROL_DIRECTIVES = {JsSet(spec.KojoControlDirectives)};");
         sb.AppendLine($"const ACTION_DIRECTIVES = {JsSet(spec.KojoActionDirectives)};");
+        sb.AppendLine($"const LITERAL_ACTIONS = {JsSet(spec.KojoLiteralActions)};");
         sb.AppendLine($"const CHOICE_META_KEYS = {JsSet(spec.KojoChoiceMetaKeys)};");
         sb.AppendLine($"const PACING_TAG_RE = /^\\[(?:{pacingAlt})\\]/;");
         sb.Append("""
@@ -405,7 +406,7 @@ public static class EraCodeMirrorGenerator
                       return "controlKeyword";
                     }
                     if (ACTION_DIRECTIVES.has(name)) {
-                      state.lineMode = "script";
+                      state.lineMode = LITERAL_ACTIONS.has(name) && stream.peek() !== "(" ? "dialogue" : "script";
                       return "standard(variableName)";
                     }
                     if (HOOK_DIRECTIVES.has(name)) {

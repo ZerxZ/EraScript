@@ -2,6 +2,8 @@
 
 本文记录 v0.1 至 v1.0 的里程碑、当前实现和下一步方向。版本号取自 [Directory.Build.props](../Directory.Build.props)，各项验证范围以[仓库 CI](../.github/workflows/ci.yml) 和测试为准。
 
+[重构计划与兼容性验收](REFACTORING.md)记录当前实现、后续改造顺序和下游验证范围。下文保留 v0.1 至 v1.0 的历史记录。
+
 > **核心原则**：`EraScript` 始终保持 **100% 引擎无关、零 Lua 标准库沙箱、零反射单点真源、`.erc`/`.erk`/`.ers` 纯文本唯一真源、动态书写体验与静态类型提示并重**，绝不向核心库渗入任何特定游戏或引擎（Godot/Unity）的业务逻辑。
 
 ---
@@ -34,6 +36,7 @@ flowchart LR
   - **Roslyn 零反射增量源生成器**（`EraScript.Generators`）：类级 `[EraModule]`/`[EraGlobal]`/`[EraHostType]` 自动转 `snake_case` 与剥离 `Async`；
   - **`EraWorkspace` + `build.ers`** 元编程工作台与 **5 种多格式本地化编解码**（ParaTranz JSON / GNU Gettext `.po` / `.csv` / `.tsv` / Godot `.csv`）及占位符/标签校验（`ERA302`/`ERA303`）；
   - **三文件独立分层架构（`.erc` / `.erk` / `.ers`）**：`data/chara/*.erc` 角色分文件与静态配置（`ERA217`）、`kojo/<chara>/*.erk` 角色口上与路径自动绑定（`ERA218` + `kojo.<chara>` ParaTranz 上下文）、`.ers` 通用脚本与可选严格分离（`ERA219`）；
+  - **具名静态台词**。`.erk` 中的 `@TEXT` 可由宿主直接读取。已覆盖多行本地化、文档大纲、高亮与 [EraBundle 新旧格式](LSP_AND_DEBUGGER.md)。
   - **原生 Lua 生态双向融合（零 `.d.ers`）**：原生解析 `.luarc.json`（`LuaRcConfig`）、自动推导 EmmyLua/LuaLS `---@meta` 与纯无注解 `.lua` 模块（`LuaAnnotationLoader`）、按需加载 Lua 标准内置库签名（`LuaStdLibCatalog`），支持导出内联注解 `.lua`、`---@meta` 与 `.luarc.json`（`LuaAnnotationEmitter`），并提供完整 Lua + `.ers` 双向混用示例（`example/content/lua_interop/`）；
   - **`.ers` 原生 Lua 兼容（`ERA401` Info）与 `.erc`/`.erk` 领域名称和别名归一化**：特定游戏配置块、钩子特性与文本函数均通过 `HostTypeCatalog` 外部按需注册，零业务耦合。
 
@@ -90,7 +93,7 @@ flowchart LR
 2. **零反射双向序列化器（AOT / Trim 友好）**：
    - [EraSerialization.cs](../src/EraScript/Serialization/EraSerialization.cs) + [EraSerializerGenerator.cs](../src/EraScript.Generators/Serialization/EraSerializerGenerator.cs)：扫描 `[EraSerializable]` 生成零反射 `IEraFormatter<T>` 并经由 `[ModuleInitializer]` 自动注册，跨 4 大 VM 后端无损往返。
 3. **增量编译与热重载管理器（[EraHotReloadManager.cs](../src/EraScript/Workspace/EraHotReloadManager.cs)）**：
-   - 依赖 DAG 最小脏子图重编、SHA-256 持久化磁盘缓存（`.lua` + `.map.json`）、宿主可在回调中通过 `UnregisterBySourceFile` 和 `Coroutines.CancelAll` 清理旧钩子与挂起任务。
+   - 按文件依赖关系重编受影响单元、SHA-256 持久化磁盘缓存（`.lua` + `.map.json`）、宿主可在回调中通过 `UnregisterBySourceFile` 和 `Coroutines.CancelAll` 清理旧钩子与挂起任务。
 4. **独立命令行工具 `EraScript.Cli`（`ers`，[src/EraScript.Cli/](../src/EraScript.Cli/)）**：
    - 完整提供 `ers check`、`ers build`、`ers fmt`、`ers pack`、`ers run`、`ers i18n`、`ers dap`。
 
@@ -98,7 +101,7 @@ flowchart LR
 
 ### v0.4：IDE 工具链（三端语法 + LSP + Formatter）（已完成 ✅）
 
-VS Code 和其他 LSP 客户端可直接使用源码补全、悬停、引用和格式化功能。
+VS Code 和其他 LSP 客户端可直接使用源码补全、悬停、引用和格式化功能。语言服务会跟踪未保存的 Era 文件，沿导入关系更新其他已打开文件的诊断。详见[跨文件验证示例](LSP_AND_DEBUGGER.md)。 配置、口上和脚本的查询职责见[语言服务模块表](REFACTORING.md)。
 
 #### 已交付能力 ✅
 1. **三端单源语法高亮与 VS Code 扩展（`tooling/vscode-erascript` & `tooling/grammars`）**：
@@ -172,10 +175,16 @@ VS Code 和其他 LSP 客户端可直接使用源码补全、悬停、引用和�
 
 ### 当前基线
 
+单文件、工作台和热重载共用[文件分析](../src/EraScript/Compilation/FileAnalyzer.cs)和 [Lua 发射](../src/EraScript/Compilation/FileAnalysis.cs)。工作台和热重载共用模块排序、分部合并和目录默认值处理。详见[入口对照测试](../tests/EraScript.Tests/CompilationPipelineTests.cs)。
+
+热重载支持批量增删改名、撤销旧路径和宿主目录变更。对配置的隐式读取参与重编范围和缓存键计算。见[重载对照测试](../tests/EraScript.Tests/ReloadConsistencyTests.cs)和[宿主接入示例](MODDING_AND_SECURITY.md)。
+
 | 领域 | 维护入口 | 可验证行为 |
 | --- | --- | --- |
 | 配置扩展 | [EraConfigGenerator](../src/EraScript.Generators/Config/EraConfigGenerator.cs) 与 [内置配置](../src/EraScript/Config/EraBuiltInConfigs.cs) | [XmakeDslTests](../tests/EraScript.Tests/XmakeDslTests.cs) 覆盖配方别名、集合合并、工作台注册表、可视化与 LSP |
 | 口上扩展 | [EraKojoGenerator](../src/EraScript.Generators/Kojo/EraKojoGenerator.cs) 与 [内置口上](../src/EraScript/Kojo/EraBuiltInKojo.cs) | [ErkKojoTests](../tests/EraScript.Tests/ErkKojoTests.cs) 覆盖钩子参数、命令安装、本地化、舞台快照、格式化与 LSP |
+| 剧本演出 | [人物、字幕、节奏与声音](../src/EraScript/Kojo/Stage/)由宿主按需安装，支持整行正文与空白分隔的名称 | [段落收尾](../tests/EraScript.Tests/KojoSectionTests.cs)和[组件测试](../tests/EraScript.Tests/KojoStageTests.cs)覆盖提前退出、分发、跨后端执行与预览 |
+| 连续对白 | [角色发言块](ERASCRIPT_SPEC.md)与[可选的逐段播放](CSHARP_INTEROP.md) | [控制台示例](../example/CafeDialogue.cs)演示配音键和停顿，四种后端共同验证翻译、顺序与取消 |
 | 工具链 | [LSP、DAP 和打包](LSP_AND_DEBUGGER.md) | 静态语法使用内置描述符，嵌入式 LSP 可配置宿主目录。调试会话需要宿主上报执行位置 |
 | 内容创作 | [Skills](../skills/README.md) | 五份 Skill 与参考资料在两套目录中同步 |
 

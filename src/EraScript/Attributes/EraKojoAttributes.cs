@@ -21,6 +21,7 @@ public enum EraKojoDirectiveKind
     ChoiceItem = 13,
     DoAction = 14,
     ReturnAction = 15,
+    TextBlock = 16,
 }
 
 /// <summary>
@@ -33,6 +34,7 @@ public enum EraKojoMetaTarget
     Choice = 1,
     MatchCase = 2,
     RandomCase = 4,
+    Dialogue = 8,
 }
 
 /// <summary>
@@ -45,6 +47,29 @@ public enum EraKojoStageEffect
     Background = 2,
     Bgm = 3,
     CameraZoom = 4,
+    ShowCharacter,
+    HideCharacter,
+    HideAll,
+    Title,
+    Caption,
+    ClearDialogue,
+    Voice,
+    StopVoice,
+    StopBgm,
+}
+
+/// <summary>连续对白行末的参数只允许字面量，不求值脚本。</summary>
+public enum EraKojoLiteralKind { Text, Identifier, PositiveNumber, Boolean }
+
+/// <summary>可选的逐段播放效果。Host 标签交给宿主处理。</summary>
+public enum EraKojoPacingEffect { Host, Beat, Confirm, LineBreak, Delay, Clear, AutoAdvance }
+
+/// <summary>无括号时的剧本写法。显式调用仍按 EraScript 表达式解析。</summary>
+public enum EraKojoArgumentStyle
+{
+    Script,
+    Text,
+    Names,
 }
 
 /// <summary>
@@ -160,6 +185,9 @@ public sealed class EraKojoCommandAttribute(string? directiveName = null) : Attr
     /// <summary>对可视化舞台预览快照（<c>ErkStageSnapshot</c>）的演出投影类型。</summary>
     public EraKojoStageEffect StageEffect { get; init; } = EraKojoStageEffect.None;
 
+    /// <summary>Text 保留整行原文，Names 按空白分隔名称，Script 沿用表达式参数。</summary>
+    public EraKojoArgumentStyle ArgumentStyle { get; init; }
+
     /// <summary>可选多语种或简写指令别名（不含 <c>@</c>，如 <c>["特写"]</c> → <c>@特写 "..."</c>）。</summary>
     public string[]? Aliases { get; init; }
 
@@ -198,6 +226,7 @@ public sealed class EraKojoMetaKeyAttribute(string name, string canonicalKey) : 
     public string Name { get; } = name;
     public string CanonicalKey { get; } = canonicalKey;
     public EraKojoMetaTarget Targets { get; init; } = EraKojoMetaTarget.Choice;
+    public EraKojoLiteralKind DialogueValue { get; init; }
     public bool ValueIsExpression { get; init; } = true;
     public bool InterpolateStringValue { get; init; }
     public bool IncludeInChoiceCompletions { get; init; } = true;
@@ -214,6 +243,7 @@ public sealed class EraKojoPacingTagAttribute(string label, string regexPattern)
 {
     public string Label { get; } = label;
     public string RegexPattern { get; } = regexPattern;
+    public EraKojoPacingEffect Effect { get; init; }
     public string? InsertText { get; init; }
     public bool IsSnippet { get; init; }
     public bool IncludeInCompletions { get; init; } = true;

@@ -54,6 +54,9 @@ public sealed record EraParam(
 
 public abstract record EraDecl(SourceSpan Span);
 
+/// <summary>文件内按键读取的静态正文。只参与宿主取值与翻译提取，不生成 Lua。</summary>
+public sealed record KojoTextDecl(string Key, string Text, SourceSpan Span) : EraDecl(Span);
+
 public sealed record ImportDecl(
     IReadOnlyList<string> Names,
     string ModulePath,
@@ -80,7 +83,11 @@ public sealed record ConfigDecl(
     string? Key,
     IReadOnlyList<ConfigEntry> Entries,
     IReadOnlyList<FunctionDecl> Methods,
-    SourceSpan Span) : EraDecl(Span);
+    SourceSpan Span) : EraDecl(Span)
+{
+    // 块跨度覆盖整条声明。重命名只需要第一个实参的原始位置。
+    internal SourceSpan? KeySpan { get; init; }
+}
 
 public sealed record FunctionDecl(
     IReadOnlyList<EraAttribute> Attributes,

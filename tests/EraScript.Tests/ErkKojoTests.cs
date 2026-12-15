@@ -77,9 +77,9 @@ public sealed class ErkKojoTests
                 @DO bgm("night_theme")
 
                 夜色降临，街道外下起了细雨。
-                alice.surprised: 咦？[-]你这么晚还在这里吗？
+                alice.surprised: 咦？[WAIT 0.25]你这么晚还在这里吗？
                 rival.smirk：哼，[shake][se boom]别浪费时间了。
-                .smile: 别在意他，我们一起行动吧！[>]
+                .smile: 别在意他，我们一起行动吧！[PAUSE]
 
                 @IF alice.talents.lover
                     .blush: 有你在身边，我一点都不怕，{player}！
@@ -471,7 +471,8 @@ public sealed class ErkKojoTests
         // 5f. 台词行 `[` 包含宿主自定义节奏标签 [dramatic]
         var tagComp = lsp.GetCompletions(doc, new LspPosition(5, 18));
         Assert.Contains(tagComp.Items, i => i.Label == "[dramatic]");
-        Assert.Contains(tagComp.Items, i => i.Label == "[-]");
+        Assert.Contains(tagComp.Items, i => i.Label == "[-]" && i.Detail!.Contains("确认"));
+        Assert.Contains(tagComp.Items, i => i.Label == "[>]" && i.Detail!.Contains("自动继续"));
     }
 
     [Fact]

@@ -1189,33 +1189,25 @@ public static partial class EraParser
             return (null, lexDiags);
         }
 
-        // 快速路径：无语法错误时零额外开销直接返回
+        // 完整解析与语法恢复共用相同的配置目录、别名和去糖入口。
+        IReadOnlyList<EraDecl> DesugarConfig(IReadOnlyList<EraDecl> declarations, List<EraDiagnostic> diagnostics) =>
+            ErcXmakeDesugarer.Desugar(declarations, configDesugarCatalog, customConfigKinds, customConfigKindAliases, diagnostics);
+
         var result = FileDeclsParser.Parse(tokens);
         if (result.Success)
         {
-            IReadOnlyList<EraDecl> finalDecls = result.Value;
-            if (fileKind == EraFileKind.Config)
-            {
-                var desugarDiags = new List<EraDiagnostic>();
-                finalDecls = ErcXmakeDesugarer.Desugar(finalDecls, configDesugarCatalog, customConfigKinds, desugarDiags);
-                if (desugarDiags.Count > 0)
-                {
-                    return (new EraScriptFile(filePath, finalDecls, fileKind), desugarDiags);
-                }
-            }
+            if (fileKind != EraFileKind.Config)
+                return (new EraScriptFile(filePath, result.Value, fileKind), []);
 
-            return (new EraScriptFile(filePath, finalDecls, fileKind), []);
+            var diagnostics = new List<EraDiagnostic>();
+            var declarations = DesugarConfig(result.Value, diagnostics);
+            return (new EraScriptFile(filePath, declarations, fileKind), diagnostics);
         }
 
-        // 多错误恢复路径：在顶层声明与函数语句块边界同步恢复，一次性收集全部语法错误并保留有效部分 AST
         var tokenArray = tokens as EraToken[] ?? tokens.ToArray();
-        var (recoveredDecls, parseDiags) = ParseDeclsWithRecovery(tokenArray, filePath, startLine, result.Error!);
-        IReadOnlyList<EraDecl> finalRecovered = recoveredDecls;
-        if (fileKind == EraFileKind.Config && recoveredDecls.Count > 0)
-        {
-            finalRecovered = ErcXmakeDesugarer.Desugar(recoveredDecls, configDesugarCatalog, customConfigKinds, parseDiags);
-        }
-
+        var (recovered, parseDiags) = ParseDeclsWithRecovery(tokenArray, filePath, startLine, result.Error!);
+        IReadOnlyList<EraDecl> finalRecovered = fileKind == EraFileKind.Config && recovered.Count > 0
+            ? DesugarConfig(recovered, parseDiags) : recovered;
         var partialAst = finalRecovered.Count > 0 ? new EraScriptFile(filePath, finalRecovered, fileKind) : null;
         return (partialAst, parseDiags);
     }

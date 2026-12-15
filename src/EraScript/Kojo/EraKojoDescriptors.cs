@@ -53,7 +53,17 @@ public sealed record EraKojoActionCommandDescriptor(
     FunctionType Signature,
     string Detail,
     string Documentation,
-    string SnippetWithoutAt);
+    string SnippetWithoutAt)
+{
+    public EraKojoArgumentStyle ArgumentStyle { get; init; }
+
+    internal string[] ReadLiteralArguments(string body) => ArgumentStyle switch
+    {
+        EraKojoArgumentStyle.Text when body.Length != 0 => [body],
+        EraKojoArgumentStyle.Names => body.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries),
+        _ => [],
+    };
+}
 
 /// <summary>由 <c>EraKojoGenerator</c> 生成的 <c>@CHOICE</c> / <c>@CASE</c> 元数据键描述符。</summary>
 public sealed record EraKojoMetaKeyDescriptor(
@@ -65,7 +75,10 @@ public sealed record EraKojoMetaKeyDescriptor(
     bool IncludeInChoiceCompletions,
     string Detail,
     string Documentation,
-    string Snippet);
+    string Snippet)
+{
+    public EraKojoLiteralKind DialogueValue { get; init; }
+}
 
 /// <summary>由 <c>EraKojoGenerator</c> 生成的行内演出节奏标签描述符。</summary>
 public sealed record EraKojoPacingTagDescriptor(
@@ -75,7 +88,10 @@ public sealed record EraKojoPacingTagDescriptor(
     bool IsSnippet,
     bool IncludeInCompletions,
     string Detail,
-    string Documentation);
+    string Documentation)
+{
+    public EraKojoPacingEffect Effect { get; init; }
+}
 
 /// <summary>由 <c>EraKojoGenerator</c> 生成的 <c>[EraKojoLibrary]</c> 聚合描述符。</summary>
 public sealed record EraKojoLibraryDescriptor(
@@ -381,7 +397,7 @@ public sealed class EraKojoCatalog
             string after = trimmed[pos..].Trim();
             command = found;
             argsRest = after;
-            parenthesized = after.StartsWith('(') && after.EndsWith(')');
+            parenthesized = found.ArgumentStyle == EraKojoArgumentStyle.Script && after.StartsWith('(') && after.EndsWith(')');
             return true;
         }
 
@@ -535,7 +551,8 @@ public sealed class EraKojoCatalog
             }
         }
 
-        if (TryMatchActionDirective(trimmedPrefix, out _, out string actionRest, out _) &&
+        if (TryMatchActionDirective(trimmedPrefix, out var action, out string actionRest, out bool parenthesized) &&
+            (parenthesized || action.ArgumentStyle == EraKojoArgumentStyle.Script) &&
             trimmedPrefix.Length > 2 &&
             (trimmedPrefix.Contains(' ') || trimmedPrefix.Contains('(')))
         {

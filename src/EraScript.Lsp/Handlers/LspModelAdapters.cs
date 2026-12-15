@@ -48,18 +48,19 @@ internal static class LspModelAdapters
         Message = d.Message,
     };
 
+    private static StringOrMarkupContent? ToDocumentation(LspMarkupContent? content) =>
+        content is null ? null : new StringOrMarkupContent(new MarkupContent
+        {
+            Kind = content.Kind == "markdown" ? MarkupKind.Markdown : MarkupKind.PlainText,
+            Value = content.Value,
+        });
+
     public static CompletionItem ToOmni(this LspCompletionItem item) => new()
     {
         Label = item.Label,
         Kind = (CompletionItemKind)item.Kind,
         Detail = item.Detail,
-        Documentation = item.Documentation is not null
-            ? new StringOrMarkupContent(new MarkupContent
-            {
-                Kind = item.Documentation.Kind == "markdown" ? MarkupKind.Markdown : MarkupKind.PlainText,
-                Value = item.Documentation.Value,
-            })
-            : null,
+        Documentation = ToDocumentation(item.Documentation),
         InsertText = item.InsertText,
         InsertTextFormat = item.InsertTextFormat is int fmt ? (InsertTextFormat)fmt : InsertTextFormat.PlainText,
         SortText = item.SortText,
@@ -106,16 +107,11 @@ internal static class LspModelAdapters
         Signatures = new Container<SignatureInformation>(sig.Signatures.Select(s => new SignatureInformation
         {
             Label = s.Label,
-            Documentation = s.Documentation is not null
-                ? new StringOrMarkupContent(new MarkupContent
-                {
-                    Kind = MarkupKind.Markdown,
-                    Value = s.Documentation.Value,
-                })
-                : null,
+            Documentation = ToDocumentation(s.Documentation),
             Parameters = new Container<ParameterInformation>(s.Parameters.Select(p => new ParameterInformation
             {
                 Label = new ParameterInformationLabel(p.Label),
+                Documentation = ToDocumentation(p.Documentation),
             })),
         })),
     };

@@ -11,6 +11,9 @@
       "include": "#kojo-header"
     },
     {
+      "include": "#text-block"
+    },
+    {
       "include": "#import-directive"
     },
     {
@@ -51,6 +54,28 @@
         {
           "name": "comment.line.double-dash.erakojo",
           "match": "^\\s*--.*$"
+        }
+      ]
+    },
+    "text-block": {
+      "patterns": [
+        {
+          "begin": "^(@(?:TEXT))\\s+([\\w.]+)\\s*$",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.control.text.erakojo"
+            },
+            "2": {
+              "name": "entity.name.constant.erakojo"
+            }
+          },
+          "end": "^(?=\\S)",
+          "contentName": "string.unquoted.erakojo",
+          "patterns": [
+            {
+              "include": "#comments"
+            }
+          ]
         }
       ]
     },
@@ -191,7 +216,18 @@
     "action-directives": {
       "patterns": [
         {
-          "match": "^\\s*(@(?:CAMERA_ZOOM|TOAST|TRANS|BGM|SFX|BG|SE))(?:\\b(?=\\s*\\()|\\s+)(.+)$",
+          "match": "^\\s*(@(?:CAPTION|TITLE|VOICE|HIDE|SHOW))\\s+(.+)$",
+          "captures": {
+            "1": {
+              "name": "support.function.directive.erakojo"
+            },
+            "2": {
+              "name": "string.unquoted.erakojo"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(@(?:CAMERA_ZOOM|STOP_VOICE|HIDE_ALL|STOP_BGM|CAPTION|CLEAR|PAUSE|TITLE|TOAST|TRANS|VOICE|HIDE|SHOW|WAIT|BGM|SFX|BG|SE))(?:\\b(?=\\s*\\()|\\s+)(.+)$",
           "captures": {
             "1": {
               "name": "support.function.directive.erakojo"
@@ -206,7 +242,7 @@
           }
         },
         {
-          "match": "^\\s*(@(?:CAMERA_ZOOM|TOAST|TRANS|BGM|SFX|BG|SE))\\b",
+          "match": "^\\s*(@(?:CAMERA_ZOOM|STOP_VOICE|HIDE_ALL|STOP_BGM|CAPTION|CLEAR|PAUSE|TITLE|TOAST|TRANS|VOICE|HIDE|SHOW|WAIT|BGM|SFX|BG|SE))\\b",
           "captures": {
             "1": {
               "name": "support.function.directive.erakojo"
@@ -408,12 +444,30 @@
     "narration-inline": {
       "patterns": [
         {
+          "begin": "(?<=\\s)\\[(?=\\s*(?:SPEED|VOICE|AUTO|ID)\\s*:)",
+          "end": "\\]|$",
+          "name": "meta.dialogue.options.erakojo",
+          "patterns": [
+            {
+              "match": "\\b(SPEED|VOICE|AUTO|ID)\\s*(:)",
+              "captures": {
+                "1": {
+                  "name": "variable.parameter.dialogue.erakojo"
+                },
+                "2": {
+                  "name": "punctuation.separator.key-value.erakojo"
+                }
+              }
+            }
+          ]
+        },
+        {
           "name": "variable.other.placeholder.erakojo",
           "match": "\\{[A-Za-z_][A-Za-z0-9_.]*\\}"
         },
         {
           "name": "keyword.operator.pacing.erakojo",
-          "match": "\\[(?:-|>|wait|clear|br|shake|flash|color=[^\\]]+)\\]"
+          "match": "\\[(?:-|>|wait|clear|br|shake|flash|color=[^\\]]+|WAIT\\s+[0-9]+(?:\\.[0-9]+)?|PAUSE)\\]"
         }
       ]
     }

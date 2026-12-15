@@ -99,8 +99,16 @@ For the upstream cafe example, use the actual paths under `example/`, allow the 
 1. Keep the layered file system for runtime imports. Investigate `ERA226` by checking normalized paths and approved mounts. Register only intended APIs. Keep Lua standard libraries disabled.
 2. Register custom `[EraConfig]`, `[EraKojoHook]` and `[EraKojoLibrary]` descriptors on every consuming compiler. Install executable commands on the VM. For compiled units call `await rt.ExecuteCompiledAsync(unit.CompileResult, unit.VirtualPath)`. Register script exports under the import paths the game uses. Install mutable character instances before firing hooks.
 3. Manifest file-size settings are applied when physical packages are discovered. Review execution limits in the host, using `manifest.Sandbox.ToSandboxLimits()` where appropriate. `ExecuteAsync` enables compiler checkpoints when limits are configured. Precompiled units and bundles do not gain instrumentation at load time. Step counts measure checkpoints, and timeouts are checked there.
-4. Trigger `Talk` handlers by descending priority. With `stopOnHandled: true`, a handler returning `true` ends the pass. File override order and hook priority are independent.
-5. For hot reload use `EraHotReloadManager.SetFile`, `BuildInitialAsync` and `ApplyChangeAsync`. In `OnUnitReloadedAsync` clean up tagged continuations and old hooks with `rt.Coroutines.CancelAll(path)` and `rt.Hooks.UnregisterBySourceFile(path)`, then update exports and bindings. The host chooses how to preserve state.
+4. Trigger `Talk` handlers by descending priority. By default all matching handlers run. With `stopOnHandled: true`, natural `@KOJO` completion and a bare `@RETURN` end the pass. Use `@RETURN false` to pass control to the next handler. File override order and hook priority are independent.
+5. Keep spoken-line IDs unique per file. A speaker block yields one line per indented utterance. Verify the host uses `EraDialoguePlayer` before including inline timing tags or relying on voice lookup. When upgrading an older mod, change timed `[-]` to `[WAIT 0.25]` first, then replace confirmation `[>]` with `[-]` in both scripts and translations. A final `[>]` now skips the implicit end prompt.
+6. For hot reload register all source modules, defaults and bases with `EraHotReloadManager.SetFile` and call `BuildInitialAsync`. Missing relative imports report `ERA221`. Use `ApplyChangeAsync` for a single edit.
+
+### Batch reload and cleanup
+
+- Stage `RemoveFile`, `RenameFile` and `SetFile` calls, including any updated import strings, then await `ApplyChangesAsync()`. These operations only affect tracked source paths. The host owns disk changes. Call the same method after changing host registrations or diagnostic options.
+- Use `OnUnitRemovedAsync` to unload previously published paths and `OnUnitReloadedAsync` to replace successful units. Cancel tagged continuations with `rt.Coroutines.CancelAll(path)` and unregister old hooks with `rt.Hooks.UnregisterBySourceFile(path)`. Clean up module exports and preserve game state explicitly.
+- Review `RemovedFiles` and `UpdatedUnits`. Unloads precede installation. Failed units and incomplete removals stay pending. Completed callbacks have no batch rollback. See `docs/MODDING_AND_SECURITY.md` for a complete example.
+- Project schemas are rebuilt from host registrations and currently valid configs. Registry and bag reads can invalidate scripts without imports. A cache hit reuses Lua and mappings after semantic analysis. Keep independent projects on separate compilers and separate cache directories.
 
 ## 2. CLI and release packaging
 
@@ -121,11 +129,15 @@ ers dap --port 4711
 ```
 
 - `check`, `pack` and `i18n extract` scan directories directly. Keep build helpers, manifests and generated outputs outside a scanned runtime source directory. Use `build` to execute `build.ers` or `--no-build-script` for a directory build.
-- For an existing successful build, use `EraBundle.FromBuildResult(build, ws.Options.TargetLua)` and `bundle.ToBytes()`. Load an `EraBundle` with `await rt.LoadBundleAsync(EraBundle.FromBytes(bytes))` or `await rt.LoadBundleAsync(Game.Content.Data.Load())`. Use the same target as the VM. Packaged entries contain virtual paths, file kinds, Lua source and source maps. Ship translations and media separately.
+- For an existing successful build, use `EraBundle.FromBuildResult(build, ws.Options.TargetLua)` and `bundle.ToBytes()`. Load an `EraBundle` with `await rt.LoadBundleAsync(EraBundle.FromBytes(bytes))` or `await rt.LoadBundleAsync(Game.Content.Data.Load())`. Use the same target as the VM. Packaged entries contain virtual paths, file kinds, Lua source and source maps. Builds with `@TEXT` use ERAB v2 and expose original text through `entry.KojoTexts`. Upgrade readers before shipping v2. Builds without static dialogue retain v1. The current reader accepts both. Ship translations and media separately.
 
 ## 3. LSP and DAP
 
+- The editor uses unsaved Era documents for import analysis, symbol completion and navigation. Changing an export refreshes diagnostics in open importers. Closing a document restores the disk version. VS Code watches saved Lua modules. Embedded clients can also send Lua buffers through `OpenDocument`, `UpdateDocument` and `CloseDocument`, and report disk events through `OnFileChangedOnDisk`.
+- Check `erascript.externalModules` for explicit mounts. Relative imports inside `@alias/api.ers` resolve within the mount. To verify the active root, test a local module and a mounted module with the same filename. Check `docs/LSP_AND_DEBUGGER.md` for the two-file example.
+
 - `EraLspWorkspace.ConfigureCatalog` accepts a registration callback for custom game descriptors. The language server registers `mod.erc` automatically. Static grammars use built-in metadata. A game process does not configure a separate LSP process.
+- For custom configuration keys, use navigation and rename on the declaration or on a direct `extends` / `inherit` reference. Other strings may carry game-specific references. Check them separately. In `.erk`, compare signature help for an action with and without parentheses. Named hook arguments should display the documentation of the selected hook.
 - `ers dap` uses stdio by default, or a single loopback TCP session with `--port`. To debug a game, share an `EraDebugger` with `EraDapSession` and feed it `RegisterSourceMap`, `PushFrame`, `OnLineAsync` and `PopFrame` from execution. Supply `ConditionEvaluator` for conditional expressions. `DetachClient()` resumes a paused execution.
 
 ## 4. Native Lua interop

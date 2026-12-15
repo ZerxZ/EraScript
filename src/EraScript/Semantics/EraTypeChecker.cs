@@ -56,7 +56,7 @@ public sealed partial class EraTypeChecker
 {
     private sealed record SymbolInfo(string Name, EraType Type, bool IsConst);
 
-    private sealed class Scope(Scope? parent)
+    private sealed class Scope(Scope? parent, CatalogReads? reads = null)
     {
         private readonly Dictionary<string, SymbolInfo> _symbols = new(StringComparer.Ordinal);
         public Scope? Parent { get; } = parent;
@@ -76,8 +76,12 @@ public sealed partial class EraTypeChecker
             return Parent?.UpdateExisting(name, newType) ?? false;
         }
 
-        public SymbolInfo? Lookup(string name) =>
-            _symbols.TryGetValue(name, out var s) ? s : Parent?.Lookup(name);
+        public SymbolInfo? Lookup(string name)
+        {
+            // 只有全局作用域带有读取记录，局部变量不会产生项目依赖。
+            reads?.Globals.Add(name);
+            return _symbols.TryGetValue(name, out var symbol) ? symbol : Parent?.Lookup(name);
+        }
 
         public IReadOnlyDictionary<string, EraType> SnapshotLocalTypes() =>
             _symbols.ToDictionary(kv => kv.Key, kv => kv.Value.Type, StringComparer.Ordinal);
@@ -91,6 +95,8 @@ public sealed partial class EraTypeChecker
             }
         }
     }
+
+    internal CatalogReads? Reads { get; init; }
 
     private readonly HostTypeCatalog _catalog;
     private readonly IReadOnlyDictionary<string, object?>? _comptimeDefines;
@@ -152,7 +158,7 @@ public sealed partial class EraTypeChecker
 
     public TypeCheckResult Check(EraScriptFile file)
     {
-        _globalScope = new Scope(null);
+        _globalScope = new Scope(null, Reads);
         foreach (var (name, type) in _catalog.Globals)
         {
             _globalScope.Define(name, type, isConst: true);

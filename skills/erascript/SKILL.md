@@ -16,7 +16,7 @@ Start with the project's build script, neighboring content and host registration
 | --- | --- | --- |
 | `.erc` | Xmake-style configuration calls such as `chara("aria")` and `set_name("艾莉娅")` | Six built-in kinds, plus manifest or host descriptors. Top-level runtime logic triggers `ERA217` |
 | `.ers` | Reusable logic, modules and `build.ers` | `StrictFileSeparation` rejects configuration scopes and kojo hooks here (`ERA219`) |
-| `.erk` | Indented dialogue, choices, hooks and actions | Keep configuration in `.erc` (`ERA218`). Place character scenes under `kojo/<key>/` |
+| `.erk` | Static `@TEXT` blocks, dialogue, choices, hooks and actions | Keep configuration in `.erc` (`ERA218`). Place character scenes under `kojo/<key>/` |
 
 - Read [syntax and examples](references/syntax-and-generics.md) for inference, arrays, maps, results, defaults and dialogue. Use zero-based array indices and preserve map keys. Prefer `obj.method()`. Native Lua migration syntax may produce `ERA401`. Avoid custom generic declarations and metatable operations (`ERA223`).
 - Read [C# bindings and backends](references/csharp-interop-and-backends.md) for the analyzer reference, generated method names, runtime installation and Lua targets. `EraRuntime.CreateStandalone()` is for isolated logic. Use `new EraRuntime()` for game content or `EraEngine` for a pluggable VM. Keep Lua libraries disabled. Opt into the C# `Math`, `Str` and `Rng` modules with `UseCoreStd()`.
@@ -79,18 +79,32 @@ rt.Compiler.Catalog.RegisterGlobal("profile", rt.Compiler.Catalog.NamedTypes["Pl
 
 ### 2. Hooks and dialogue
 
+Write greetings, letters and UI dialogue in `.erk`. Use a file-local `@TEXT` key for text the host reads without playing a scene. After a successful compile, index `result.KojoTexts` by `Key` and read `Text`. A mixed file can also contain event handlers.
+
+For several lines by the same character, write `aria.smile:` once, then indent one utterance per line. `aria:` defaults to `normal`. Inside the block, `.happy: Welcome!` changes one line, `>` introduces narration and dedenting ends the speaker's turn. A dot outside the block still refers to `self`.
+
+A trailing ` [ID: cafe.welcome, SPEED: 1.2]` gives a spoken line a file-local translation ID and display speed. If the host uses `EraDialoguePlayer`, `VOICE` overrides the default voice key taken from `ID`. Use `[-]` or `[PAUSE]` for confirmation, `[WAIT 0.3]` for seconds and a final `[>]` to skip only the default prompt. Keep the marker before the option group. Each line produces one history record. See the [runtime setup](references/csharp-interop-and-backends.md).
+
+Use uppercase directives. End a `@KOJO` section at its last line. An early `@RETURN` also returns `true`. With `stopOnHandled: true`, use `@RETURN false` to let another handler run. The default dispatch visits all eligible handlers.
+
+Check which components the host installs before writing cues such as `@SHOW aria smile left` and `@CAPTION Three days later`. They take literal names and text. Write `@CAPTION(message)` to evaluate a script variable. See the [command forms](references/syntax-and-generics.md).
+
 In a strict project, put the hook in `kojo/aria/opening.erk`. This example assumes the host installed `bgm`, `ask`, the dialogue handler and the character instance.
 
 ```erk
+@TEXT greeting
+    早安！靠窗的位置给你留着呢。
+
 @TALK(PRIORITY: 250, ONCE: true)
 @KOJO opening
     @BGM "morning_bossa"
-    .smile: 欢迎回来，{player}！
+    aria.smile:
+        欢迎回来，{player}！ [ID: cafe.welcome]
+        还是坐靠窗的位置吗？
     @CHOICE "latte" 点一杯拿铁
         @DO aria.favor += 8
     @CHOICE "later" 稍后再来
         @RETURN false
-    @RETURN true
 ```
 
 `@BGM "morning_bossa"` calls `bgm("morning_bossa")`. The host supplies `{player}`. Use `${aria.favor}` for an expression evaluated by the script. Keep translatable script text in quoted strings with placeholders. A backtick template in a localized call may trigger `ERA301`.

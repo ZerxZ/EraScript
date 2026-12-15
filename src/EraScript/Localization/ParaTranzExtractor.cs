@@ -84,6 +84,14 @@ public static class ParaTranzExtractor
         {
             switch (decl)
             {
+                case KojoTextDecl text:
+                {
+                    string key = ctx.MakeUniqueKey($"{dialoguePrefix}.text.{text.Key}");
+                    ctx.Entries.Add(new ParaTranzEntry(key, text.Text, "",
+                        $"@TEXT {text.Key} | file: {text.Span.FilePath}:{text.Span.Line}"));
+                    ValidateTagsAndPlaceholders(text.Text, text.Span, ctx.Diagnostics);
+                    break;
+                }
                 case ConfigDecl cfg:
                 {
                     string keyBase = cfg.Key ?? fileStem;
@@ -233,7 +241,12 @@ public static class ParaTranzExtractor
                 IsCharacterSpeakerTarget(mem.Target, ctx))
             {
                 string resolvedSpeaker = speaker.Name == "self" && ctx.KojoChara is not null ? ctx.KojoChara : speaker.Name;
-                AddDialogueEntry(keyPrefix, funcName, resolvedSpeaker, mem.MemberName, lineText, lineSpan, ctx);
+                string? id = null;
+                if (ctx.FileKind == EraFileKind.Kojo && call.Arguments.Count == 2 &&
+                    call.Arguments[1].Value is ObjectLiteralExpr opts &&
+                    opts.Entries.FirstOrDefault(e => e.Key == "id")?.Value is StringLiteralExpr key)
+                    id = key.Value;
+                AddDialogueEntry(keyPrefix, funcName, resolvedSpeaker, mem.MemberName, lineText, lineSpan, ctx, id);
                 return;
             }
 
@@ -346,10 +359,13 @@ public static class ParaTranzExtractor
         string exprName,
         string text,
         SourceSpan span,
-        ExtractContext ctx)
+        ExtractContext ctx,
+        string? dialogueId = null)
     {
-        string hash = ShortHash($"{speaker}:{exprName}:{text}");
-        string key = ctx.MakeUniqueKey($"{keyPrefix}.{funcName}.{hash}");
+        // 显式 ID 跨段落和改稿保持不变。未标记的台词沿用历史哈希键。
+        string key = dialogueId is null
+            ? ctx.MakeUniqueKey($"{keyPrefix}.{funcName}.{ShortHash($"{speaker}:{exprName}:{text}")}")
+            : $"{keyPrefix}.line.{dialogueId}";
         string kojoTag = ctx.KojoChara is not null ? $"kojo: {ctx.KojoChara} | " : "";
         string context = $"{kojoTag}speaker: {speaker} | expr: {exprName} | func: {funcName} | file: {span.FilePath}:{span.Line}";
         ctx.Entries.Add(new ParaTranzEntry(key, text, "", context));

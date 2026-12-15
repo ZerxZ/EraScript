@@ -9,10 +9,11 @@ interface EraKojoState {
   lineMode: "start" | "script" | "dialogue";
 }
 const HOOK_DIRECTIVES = new Set(["COMMAND", "DAILY", "EVENT", "KOJO", "TALK"]);
-const CONTROL_DIRECTIVES = new Set(["BREAK", "CALL", "CASE", "CHOICE", "CONTINUE", "DO", "ELSE", "ELSEIF", "IF", "IMPORT", "JUMP", "MATCH", "RANDOM", "RETURN", "WHILE"]);
-const ACTION_DIRECTIVES = new Set(["BG", "BGM", "CAMERA_ZOOM", "SE", "SFX", "TOAST", "TRANS"]);
-const CHOICE_META_KEYS = new Set(["ID", "IF", "LOCK", "REASON", "WEIGHT", "WHEN"]);
-const PACING_TAG_RE = /^\[(?:-|>|wait|clear|br|shake|flash|color=[^\]]+)\]/;
+const CONTROL_DIRECTIVES = new Set(["BREAK", "CALL", "CASE", "CHOICE", "CONTINUE", "DO", "ELSE", "ELSEIF", "IF", "IMPORT", "JUMP", "MATCH", "RANDOM", "RETURN", "TEXT", "WHILE"]);
+const ACTION_DIRECTIVES = new Set(["BG", "BGM", "CAMERA_ZOOM", "CAPTION", "CLEAR", "HIDE", "HIDE_ALL", "PAUSE", "SE", "SFX", "SHOW", "STOP_BGM", "STOP_VOICE", "TITLE", "TOAST", "TRANS", "VOICE", "WAIT"]);
+const LITERAL_ACTIONS = new Set(["CAPTION", "HIDE", "SHOW", "TITLE", "VOICE"]);
+const CHOICE_META_KEYS = new Set(["AUTO", "ID", "IF", "LOCK", "REASON", "SPEED", "VOICE", "WEIGHT", "WHEN"]);
+const PACING_TAG_RE = /^\[(?:-|>|wait|clear|br|shake|flash|color=[^\]]+|WAIT\s+[0-9]+(?:\.[0-9]+)?|PAUSE)\]/;
 
 export const eraKojoStreamParser: EraStreamParser<EraKojoState> = {
   name: "erakojo",
@@ -72,7 +73,7 @@ export const eraKojoStreamParser: EraStreamParser<EraKojoState> = {
           return "controlKeyword";
         }
         if (ACTION_DIRECTIVES.has(name)) {
-          state.lineMode = "script";
+          state.lineMode = LITERAL_ACTIONS.has(name) && stream.peek() !== "(" ? "dialogue" : "script";
           return "standard(variableName)";
         }
         if (HOOK_DIRECTIVES.has(name)) {

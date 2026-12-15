@@ -11,7 +11,19 @@ namespace EraScript.Parsing;
 
 public static partial class ErkKojoParser
 {
-    private static List<SourceLine> SplitLines(string source)
+    internal static int MeasureIndent(string raw)
+    {
+        int indent = 0;
+        foreach (char c in raw)
+        {
+            if (c == ' ') indent++;
+            else if (c == '\t') indent += 4;
+            else break;
+        }
+        return indent;
+    }
+
+    internal static List<SourceLine> SplitLines(string source)
     {
         var normalized = source.Replace("\r\n", "\n").Replace('\r', '\n');
         var rawParts = normalized.Split('\n');
@@ -19,14 +31,7 @@ public static partial class ErkKojoParser
         for (int i = 0; i < rawParts.Length; i++)
         {
             string raw = rawParts[i];
-            int indent = 0;
-            foreach (char c in raw)
-            {
-                if (c == ' ') indent++;
-                else if (c == '\t') indent += 4;
-                else break;
-            }
-
+            int indent = MeasureIndent(raw);
             list.Add(new SourceLine(i + 1, indent, raw, raw.Trim()));
         }
 
@@ -166,11 +171,6 @@ public static partial class ErkKojoParser
 
     private static bool TryStripReturnLine(EraKojoCatalog rules, string trimmed, out string expr) =>
         rules.TryStripDirective(trimmed, EraKojoDirectiveKind.ReturnAction, out expr, allowEmptyTail: true);
-
-    private static string NormalizeReturnPrefix(EraKojoCatalog rules, string stmt) =>
-        rules.TryStripDirective(stmt, EraKojoDirectiveKind.ReturnAction, out string expr, allowEmptyTail: true)
-            ? (string.IsNullOrEmpty(expr) ? "return" : "return " + expr)
-            : stmt;
 
     private static string NormalizeImportRest(string rest)
     {

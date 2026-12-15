@@ -23,7 +23,7 @@
   ],
   "wordPattern": "[A-Za-z_\\u4e00-\\u9fff][A-Za-z0-9_\\u4e00-\\u9fff]*",
   "indentationRules": {
-    "increaseIndentPattern": "^\\s*(@KOJO|@IF|@ELSEIF|@ELSE\\s+IF|@ELSE|@CHOICE|@DO\\s*\\{).*$",
+    "increaseIndentPattern": "^\\s*(@KOJO|@IF|@ELSEIF|@ELSE\\s+IF|@ELSE|@CHOICE|@DO\\s*\\{).*|^\\s*(?:[A-Za-z_\\u4e00-\\u9fff][A-Za-z0-9_\\u4e00-\\u9fff]*(?:\\.[A-Za-z_\\u4e00-\\u9fff][A-Za-z0-9_\\u4e00-\\u9fff]*)?|\\.[A-Za-z_\\u4e00-\\u9fff][A-Za-z0-9_\\u4e00-\\u9fff]*)\\s*[:\uff1a]\\s*$",
     "decreaseIndentPattern": "^\\s*(@ELSEIF|@ELSE\\s+IF|@ELSE|\\})"
   }
 }

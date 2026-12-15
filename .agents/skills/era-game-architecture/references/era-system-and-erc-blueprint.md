@@ -130,7 +130,6 @@ export function service_bonus(level: int): int {
         @DO aria.favor += 5
     @CHOICE "leave" 稍后再来
         @RETURN false
-    @RETURN true
 ```
 
 The calculation is an independent script example. To use it in a scene, arrange a module import that matches the workspace's virtual paths. Install character state, the speech handler and `ask` on the host. Invoke `Talk` twice with different picks and verify the favor delta and handled result.

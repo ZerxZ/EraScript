@@ -18,7 +18,7 @@
 
 ### Catalog setup
 
-Use `new EraWorkspaceOptions { Catalog = rt.Compiler.Catalog }` to share the host's catalog or apply the generated registrations to `ws.Compiler.Catalog` before building. Use `CheckAsync()` for a report without writing output. A separately launched CLI has its own catalog. For Lua interop, `ws.UseLuaRc(".luarc.json", loadStdLib: false)` skips built-in signatures while loading project metadata. Runtime files still need a resolver or mounted file system.
+Use `new EraWorkspaceOptions { Catalog = rt.Compiler.Catalog }` to share the host's catalog or apply the generated registrations to `ws.Compiler.Catalog` before building. Use `CheckAsync()` for a report without workspace writes. It consumes queued sources and preserves in-memory emission events. Listeners see the original output options. A separately launched CLI has its own catalog. For Lua interop, `ws.UseLuaRc(".luarc.json", loadStdLib: false)` skips built-in signatures while loading project metadata. Runtime files still need a resolver or mounted file system.
 
 ### Recommended Declarative Xmake-Style `build.ers` (Executed via `rt.RunBuildScriptAsync(...)` or `ers build`)
 ```ers
@@ -54,6 +54,10 @@ target_end()
 - `const report = Workspace.build(wsId)` — returns `{ workspace, success, file_count, config_count, kojo_count, script_count, error_count, warning_count, paratranz_count, lua_by_file, localization_paths }`.
 
 ## 2. Multi-Format Localization (`LocalizationCodec`)
+
+Each `@TEXT` block is one translation unit, including its line breaks. For `kojo/aria/opening.erk`, `@TEXT greeting` becomes `kojo.aria.opening.text.greeting`. A file outside the character tree uses `<file-stem>.text.<key>`. Check for collisions when merging equally named files. Read `unit.CompileResult.KojoTexts` for the original key, body and source span.
+
+A speaker header such as `mei.smile:` adds no translation. Every indented spoken line has its own entry. Append ` [ID: station.greet]` for a stable key such as `kojo.mei.port.line.station.greet` in `kojo/mei/port.erk`. Preserve it across rewrites, expression changes and section renames. Untagged speech retains the hash-based key. Preserve pacing tags in the translated string, relocating them as needed. Keep options out of translated text.
 
 Inspect `build.ParaTranzEntries` after a successful build. `[EraKojoCommand("BANNER", Localized = true)]` registers a text function for extraction when its library is registered. Check literal text and aliases. Preserve `{placeholder}` and `[tag]` in translations. Call `LocalizationCodec.ValidateTranslations(entries)` or `ers i18n validate translated.po source.po`.
 

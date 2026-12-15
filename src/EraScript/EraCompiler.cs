@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using EraScript.Ast;
 using EraScript.CodeGen;
-using EraScript.Config;
+using EraScript.Compilation;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
 using EraScript.Localization;
@@ -21,6 +21,9 @@ public sealed record EraCompileResult(
     IReadOnlyList<ParaTranzEntry> ParaTranzEntries,
     TypeCheckResult? TypeInfo = null)
 {
+    /// <summary>当前文件的 @TEXT 段。宿主在编译成功后即可读取，无需执行脚本。</summary>
+    public IEnumerable<KojoTextDecl> KojoTexts => Ast?.Declarations.OfType<KojoTextDecl>() ?? [];
+
     public EraFileKind FileKind => Ast?.FileKind ?? EraFileKindExtensions.FromFilePath(SourceMap.FilePath);
 }
 
@@ -72,67 +75,21 @@ public sealed class EraCompiler
         }
 
         var (ast, parseDiags) = EraParser.Parse(source, filePath, _catalog);
-        bool hasParseErrors = parseDiags.Any(d => d.Severity == DiagnosticSeverity.Error);
         if (ast is null)
+            return new(false, null, "", new EraSourceMap(filePath), diagOpts.Filter(parseDiags), []);
+
+        var analyzer = new FileAnalyzer(_catalog, diagOpts)
         {
-            var failed = new EraCompileResult(false, null, "", new EraSourceMap(filePath), diagOpts.Filter(parseDiags), []);
-            return failed;
-        }
-
-        var (mergedAst, partialDiags) = EraPartialMerger.MergeSingleFile(ast);
-        ast = mergedAst;
-
-        var checker = new EraTypeChecker(
-            _catalog,
-            comptimeDefines,
-            strictFileSeparation,
-            importedModules,
-            strictRelativeImports: false,
-            fileSystem: fileSystem,
-            enforceWorkspaceBoundary: enforceWorkspaceBoundary,
-            virtualFilePath: virtualFilePath);
-        var typeResult = checker.Check(ast);
-
-        if (hasParseErrors)
-        {
-            var combined = new List<EraDiagnostic>(parseDiags.Count + partialDiags.Count + typeResult.Diagnostics.Count);
-            combined.AddRange(parseDiags);
-            combined.AddRange(partialDiags);
-            combined.AddRange(typeResult.Diagnostics);
-            combined = diagOpts.Filter(combined);
-            combined.Sort((a, b) =>
-            {
-                int cmp = a.Span.Line.CompareTo(b.Span.Line);
-                return cmp != 0 ? cmp : a.Span.Column.CompareTo(b.Span.Column);
-            });
-            return new EraCompileResult(false, ast, "", new EraSourceMap(filePath), combined, [], typeResult);
-        }
-
-        var (ptEntries, ptDiags) = ParaTranzExtractor.Extract(ast, typeResult, _catalog);
-        var allDiags = new List<EraDiagnostic>(parseDiags.Count + partialDiags.Count + typeResult.Diagnostics.Count + ptDiags.Count);
-        allDiags.AddRange(parseDiags);
-        allDiags.AddRange(partialDiags);
-        allDiags.AddRange(typeResult.Diagnostics);
-        allDiags.AddRange(ptDiags);
-        var baseEntries = EraConfigInheritance.ResolveFile(ast, allDiags.Add);
-        if (ast.FileKind == EraFileKind.Config)
-            EraConfigValidation.ValidateFile(ast, Catalog.ConfigDesugarCatalog, [], baseEntries, allDiags.Add);
-        allDiags = diagOpts.Filter(allDiags);
-
-        if (allDiags.Any(d => d.Severity == DiagnosticSeverity.Error))
-        {
-            return new EraCompileResult(false, ast, "", new EraSourceMap(filePath), allDiags, ptEntries, typeResult);
-        }
-
-        var (luaCode, sourceMap) = LuaEmitter.Emit(ast, typeResult, opts, baseConfigEntries: baseEntries);
-        var ok = new EraCompileResult(true, ast, luaCode, sourceMap, allDiags, ptEntries, typeResult);
-
-        if (canCache)
-        {
-            _cache[cacheKey] = ok;
-        }
-
-        return ok;
+            Defines = comptimeDefines,
+            Imports = importedModules,
+            FileSystem = fileSystem,
+            VirtualFilePath = virtualFilePath,
+            StrictFileSeparation = strictFileSeparation,
+            EnforceWorkspaceBoundary = enforceWorkspaceBoundary,
+        };
+        var result = analyzer.AnalyzeSingle(ast, parseDiags).Emit(opts);
+        if (canCache && result.Success) _cache[cacheKey] = result;
+        return result;
     }
 
     public void ClearCache() => _cache.Clear();

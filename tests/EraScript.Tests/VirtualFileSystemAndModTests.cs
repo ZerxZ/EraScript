@@ -610,6 +610,9 @@ public sealed class VirtualFileSystemAndModTests
         rt.RegisterFunction("nar", (ctx, _) => { spoken.Add(ctx.GetArgument<string>(0)); return ValueTask.FromResult(0); });
         rt.RegisterFunction("trans", (_, _) => ValueTask.FromResult(0));
         rt.RegisterFunction("bgm", (_, _) => ValueTask.FromResult(0));
+        var stage = new List<string>();
+        new RecordingCast(stage).InstallToBackend(rt.Backend);
+        new RecordingCaptions(stage).InstallToBackend(rt.Backend);
         rt.RegisterFunction("ask", (ctx, _) =>
         {
             var opts = ctx.GetArgument<Lua.LuaTable>(0);
@@ -657,5 +660,6 @@ public sealed class VirtualFileSystemAndModTests
         int fired = await rt.Hooks.InvokeAsync(rt.State, "Talk", [], stopOnHandled: false);
         Assert.Equal(4, fired);
         Assert.Contains("秋日茶会", spoken[0]);
+        Assert.Equal(["第一幕 开店前的风铃", "aria:smile:left", "清晨，星光咖啡馆"], stage);
     }
 }

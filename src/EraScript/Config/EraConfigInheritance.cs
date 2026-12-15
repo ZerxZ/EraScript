@@ -15,7 +15,7 @@ internal sealed class EraConfigInheritance
     }
 
     public Dictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>> Resolve(
-        Action<EraDiagnostic> report, bool requireKnownBase)
+        Action<EraDiagnostic> report, bool requireKnownBase, Action<string, string>? onDependency = null)
     {
         var resolved = new Dictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>();
         foreach (var (target, declaration) in _entities)
@@ -42,6 +42,7 @@ internal sealed class EraConfigInheritance
                             $"配置实体 {target.Kind}(\"{target.Key}\") 继承了不存在的基类 {target.Kind}(\"{key.Value}\")。", parent.Span));
                     break;
                 }
+                if (ancestors.Count == 0) onDependency?.Invoke(ancestor.Span.FilePath, declaration.Span.FilePath);
                 ancestors.Push(ancestor);
                 parent = Parent(ancestor);
             }

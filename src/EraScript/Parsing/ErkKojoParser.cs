@@ -15,7 +15,7 @@ namespace EraScript.Parsing;
 /// </summary>
 public static partial class ErkKojoParser
 {
-    private readonly record struct SourceLine(int LineNumber, int Indent, string Raw, string Trimmed);
+    internal readonly record struct SourceLine(int LineNumber, int Indent, string Raw, string Trimmed);
 
     private static readonly HashSet<string> ForbiddenStructuralConfigHeads = new(StringComparer.Ordinal)
     {
@@ -49,6 +49,8 @@ public static partial class ErkKojoParser
         public int Index { get; set; }
         public int ChoiceGroupCounter { get; set; }
         public int RandomGroupCounter { get; set; }
+        public DialogueCue? SpeakerBlock { get; set; }
+        public HashSet<string> DialogueIds { get; } = new(StringComparer.Ordinal);
 
         public bool Eof => Index >= Lines.Count;
         public SourceLine Current => Lines[Index];
@@ -65,6 +67,7 @@ public static partial class ErkKojoParser
         var rawLines = SplitLines(source);
         var state = new ParserState(filePath, rawLines, catalog);
         var decls = new List<EraDecl>();
+        var textKeys = new HashSet<string>(StringComparer.Ordinal);
 
         while (!state.Eof)
         {
@@ -72,6 +75,13 @@ public static partial class ErkKojoParser
             if (state.Eof) break;
 
             var line = state.Current;
+
+            if (TryStripTextHeader(state.KojoRules, line.Trimmed, out var key))
+            {
+                var text = ParseTextBlock(state, key, textKeys);
+                if (text is not null) decls.Add(text);
+                continue;
+            }
 
             // 1. 禁止 .erc 静态配置块混入 .erk（报 ERA218）
             if (LooksLikeForbiddenConfigBlock(line.Trimmed, state.Catalog))
@@ -294,6 +304,12 @@ public static partial class ErkKojoParser
             bodyStmts = ParseStatementsBlock(state, minIndent: headerIndent, stopAtTopLevelSection: true);
         }
 
+        // 仅段落自然结束才表示完成。分支、选项和循环结束后还要回到外层继续演出。
+        if (!bodyStmts.Any(EndsSection))
+        {
+            var end = bodyStmts.Count == 0 ? span : bodyStmts[^1].Span;
+            bodyStmts.Add(CompletedSection(end));
+        }
         return new FunctionDecl(allAttrs, false, kojoName, parameters, null, new BlockStmt(bodyStmts, span), span);
     }
 
@@ -313,6 +329,7 @@ public static partial class ErkKojoParser
             if (stopAtTopLevelSection && line.Indent == 0)
             {
                 if (TryStripKojoHeader(rules, line.Trimmed, out _) ||
+                    TryStripTextHeader(rules, line.Trimmed, out _) ||
                     IsAttributeLine(line.Trimmed, rules, state.Catalog) ||
                     LooksLikeForbiddenConfigBlock(line.Trimmed, state.Catalog) ||
                     LooksLikeCodeDecl(line.Trimmed, rules, state.Catalog))
@@ -326,6 +343,14 @@ public static partial class ErkKojoParser
                 TryStripCaseLine(rules, line.Trimmed, out _))
             {
                 break;
+            }
+
+            if (TryStripTextHeader(rules, line.Trimmed, out _))
+            {
+                state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
+                    "@TEXT 只能在文件顶层声明。", state.LineSpan(line)));
+                state.Index++;
+                continue;
             }
 
             // 1. @IF 条件分支
@@ -399,13 +424,7 @@ public static partial class ErkKojoParser
             if (TryStripReturnLine(rules, line.Trimmed, out string returnExpr))
             {
                 state.Index++;
-                string snippet = string.IsNullOrEmpty(returnExpr) ? "return" : "return " + returnExpr;
-                var (retStmt, retDiags) = EraParser.ParseStatementSnippet(
-                    snippet,
-                    state.FilePath,
-                    line.LineNumber);
-                state.Diagnostics.AddRange(retDiags);
-                if (retStmt is not null) stmts.Add(retStmt);
+                if (ParseSectionReturn(state, line, returnExpr) is { } result) stmts.Add(result);
                 continue;
             }
 
@@ -425,11 +444,13 @@ public static partial class ErkKojoParser
             }
 
             // 5. 文本优先对话与旁白行（支持 > 显式旁白转义与 ${expr} 动态插值）
-            stmts.Add(ParseDialogueOrNarrationLine(line, state.LineSpan(line), state));
-            state.Index++;
+            ParseDialogue(state, stmts);
         }
+
+        // Lua 要求 return 位于块末尾。保留提前退场后的原稿，供编辑器和翻译提取使用。
+        for (int i = 0; i + 1 < stmts.Count; i++)
+            if (stmts[i] is ReturnStmt early) stmts[i] = new BlockStmt([early], early.Span);
 
         return stmts;
     }
-
 }

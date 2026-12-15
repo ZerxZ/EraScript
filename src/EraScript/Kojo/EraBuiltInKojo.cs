@@ -140,8 +140,15 @@ public sealed partial class EraKojoAttrHook
     EraKojoDirectiveKind.SectionHeader,
     IsTopLevel = true,
     Detail = "声明口上段落入口",
-    Documentation = "【.erk】声明一个口上演出段落入口：`@KOJO section_name`。",
+    Documentation = "【.erk】声明演出段落 `@KOJO section_name`。写完最后一句即可，段落自然结束时返回 `true`。",
     SnippetWithoutAt = "KOJO ${1:section_name}\n    $0")]
+[EraKojoControlDirective(
+    "TEXT",
+    EraKojoDirectiveKind.TextBlock,
+    IsTopLevel = true,
+    Detail = "声明具名静态台词",
+    Documentation = "【.erk】`@TEXT key` 后缩进写正文。可用点分键，多行以换行连接。宿主从编译结果读取，不触发剧情或插值。",
+    SnippetWithoutAt = "TEXT ${1:greeting}\n    ${2:欢迎回来。}")]
 [EraKojoControlDirective(
     "IMPORT",
     EraKojoDirectiveKind.TopLevelImport,
@@ -240,9 +247,9 @@ public sealed partial class EraKojoAttrHook
     "RETURN",
     EraKojoDirectiveKind.ReturnAction,
     HasScriptTail = true,
-    Detail = "结束当前口上段落并返回值",
-    Documentation = "【.erk】结束当前口上段落并返回可选结果（`@RETURN true`）。",
-    SnippetWithoutAt = "RETURN ${1:true}")]
+    Detail = "提前结束当前段落",
+    Documentation = "【.erk】段末可省略。`@RETURN` 提前结束并返回 `true`。`@RETURN false` 允许后续钩子继续，显式结果按原值返回。",
+    SnippetWithoutAt = "RETURN")]
 [EraKojoMetaKey(
     "WHEN",
     "when",
@@ -283,12 +290,13 @@ public sealed partial class EraKojoAttrHook
 [EraKojoMetaKey(
     "ID",
     "id",
-    Targets = EraKojoMetaTarget.Choice,
+    Targets = EraKojoMetaTarget.Choice | EraKojoMetaTarget.Dialogue,
+    DialogueValue = EraKojoLiteralKind.Identifier,
     ValueIsExpression = false,
     IncludeInChoiceCompletions = false,
-    Detail = "显式指定选项唯一 ID",
-    Documentation = "【.erk @CHOICE】在元数据块中显式指定选项唯一字符串 ID。",
-    Snippet = "ID: \"${1:choice_id}\"")]
+    Detail = "选项或台词的稳定 ID",
+    Documentation = "选项使用自己的 ID。台词 ID 在文件内唯一，改写正文时保留同一翻译键，可用作默认配音键。",
+    Snippet = "ID: \"${1:line_id}\"")]
 [EraKojoMetaKey(
     "WEIGHT",
     "weight",
@@ -298,11 +306,11 @@ public sealed partial class EraKojoAttrHook
     Detail = "@RANDOM 分支抽取权重",
     Documentation = "【.erk @RANDOM @CASE】该随机台词分支的抽取权重表达式（默认为 `1`）。",
     Snippet = "WEIGHT: ${1:1}")]
-[EraKojoPacingTag("[-]", "-", InsertText = "-]", Detail = "句内短停顿", Documentation = "在台词句内插入短停顿节奏控制。")]
-[EraKojoPacingTag("[>]", ">", InsertText = ">]", Detail = "等待点击继续", Documentation = "等待玩家点击/按键后继续输出后续台词。")]
-[EraKojoPacingTag("[wait]", "wait", InsertText = "wait]", Detail = "等待输入继续", Documentation = "暂停当前台词流并等待输入。")]
-[EraKojoPacingTag("[clear]", "clear", InsertText = "clear]", Detail = "清空对话框", Documentation = "清空当前对话框历史文本。")]
-[EraKojoPacingTag("[br]", "br", InsertText = "br]", Detail = "强制换行", Documentation = "在当前对话框内插入强制换行。")]
+[EraKojoPacingTag("[-]", "-", Effect = EraKojoPacingEffect.Confirm, InsertText = "-]", Detail = "等待确认后继续本句", Documentation = "与 `[PAUSE]` 相同。固定时长停顿使用 `[WAIT 0.25]`。")]
+[EraKojoPacingTag("[>]", ">", Effect = EraKojoPacingEffect.AutoAdvance, InsertText = ">]", Detail = "句尾自动继续", Documentation = "放在正文末尾，省略默认句尾确认。保留句中的显式等待。")]
+[EraKojoPacingTag("[wait]", "wait", Effect = EraKojoPacingEffect.Confirm, InsertText = "wait]", Detail = "等待输入继续", Documentation = "暂停当前台词流并等待输入。")]
+[EraKojoPacingTag("[clear]", "clear", Effect = EraKojoPacingEffect.Clear, InsertText = "clear]", Detail = "清空对话框", Documentation = "清空当前对话框历史文本。")]
+[EraKojoPacingTag("[br]", "br", Effect = EraKojoPacingEffect.LineBreak, InsertText = "br]", Detail = "强制换行", Documentation = "在当前对话框内插入强制换行。")]
 [EraKojoPacingTag("[shake]", "shake", InsertText = "shake]", Detail = "抖动演出特效", Documentation = "触发对话框或立绘抖动特效。")]
 [EraKojoPacingTag("[flash]", "flash", InsertText = "flash]", Detail = "闪白演出特效", Documentation = "触发屏幕闪白演出特效。")]
 [EraKojoPacingTag("[color=...]", "color=[^\\]]+", InsertText = "color=${1:#60a5fa}]", IsSnippet = true, IncludeInCompletions = false, Detail = "行内文本着色标签", Documentation = "切换后续行内文本颜色。")]

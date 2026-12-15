@@ -22,8 +22,26 @@ public static class EraPartialMerger
         return (res.Files[0], res.Diagnostics);
     }
 
-    public static PartialMergeResult MergeFiles(IReadOnlyList<EraScriptFile> files)
+    public static PartialMergeResult MergeFiles(IReadOnlyList<EraScriptFile> files) => MergeFiles(files, null);
+
+    internal static PartialMergeResult MergeFiles(IReadOnlyList<EraScriptFile> files, Action<string, string>? onDependency)
     {
+        void AddGrouped<T>(Dictionary<string, List<(int FileIdx, int DeclIdx, T Decl)>> groups,
+            string key, (int FileIdx, int DeclIdx, T Decl) item)
+        {
+            if (!groups.TryGetValue(key, out var parts))
+                groups[key] = parts = [];
+            else if (onDependency is not null && parts[0].FileIdx != item.FileIdx)
+            {
+                var first = files[parts[0].FileIdx].FilePath;
+                var next = files[item.FileIdx].FilePath;
+                onDependency(first, next);
+                onDependency(next, first);
+            }
+
+            parts.Add(item);
+        }
+
         if (files.Count == 0)
         {
             return new PartialMergeResult([], [], new Dictionary<string, string>(StringComparer.Ordinal));
@@ -379,16 +397,5 @@ public static class EraPartialMerger
 
             list.Add(imp);
         }
-    }
-
-    private static void AddGrouped<T>(Dictionary<string, List<T>> dict, string key, T item)
-    {
-        if (!dict.TryGetValue(key, out var list))
-        {
-            list = [];
-            dict[key] = list;
-        }
-
-        list.Add(item);
     }
 }

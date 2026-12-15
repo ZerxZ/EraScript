@@ -25,7 +25,7 @@ public sealed class VisualCodecTests
                 @DO trans("fade", { time: 1.2, bg: "starlight_counter", clear_chars: true })
                 @DO bgm("morning_bossa")
                 风铃轻轻晃动，柔和的晨光洒在木质吧台上。
-                aria.surprised: 欢迎光临！[-]今天起得真早呢，{player}。
+                aria.surprised: 欢迎光临！[WAIT 0.25]今天起得真早呢，{player}。
                 @IF aria.talents.barista_ace
                     .happy: 今天由首席咖啡师亲自为你手冲哦。
                 @ELSE

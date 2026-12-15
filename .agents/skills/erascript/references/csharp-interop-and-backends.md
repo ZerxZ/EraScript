@@ -76,10 +76,14 @@ var (compiled, _) = await rt.LoadKojoAsync("""
     @ORDER_READY("latte", PRIORITY: 100)
     @KOJO serve
         @横幅 "拿铁做好了"
-        @RETURN true
     """, "kojo/serve.erk");
 int fired = await rt.Hooks.InvokeAsync(rt.State, "OrderReady");
 ```
+
+For stage cues, derive the components the host needs from `EraCastCommands`, `EraCaptionCommands`, `EraPacingCommands` or `EraAudioCommands` in `EraScript.Kojo`. Call `captions.InstallToBackend(rt.Backend)` on your concrete instance. The backend shares `rt.State`. With `EraEngine` use `engine.Backend`. Let the runtime own disposal. Implement `WaitAsync` and `PauseAsync` with cancellation on asynchronous VMs. On synchronous VMs record the cue for playback and return `ValueTask.CompletedTask`.
+
+For dialogue, instantiate `new EraDialoguePlayer(rt.Backend, rt.Compiler.Catalog.KojoCatalog)` after registration. In `UseSayHandler` call `player.Plan(request.Text, request.Options)` before returning from the callback. A plan has `Id`, `Speed` and ordered `Steps`. For static previews use `plan.VisibleText`. The incoming `request.Text` still contains markup. Play each `Confirm` step exactly once. A final `[>]` suppresses only the default prompt. `Voice` suggests a resource key. Resolve it in the current scene and tolerate missing recordings. Handle `Text`, `Delay`, `Confirm`, `Clear` and `Tag` through the host. `await plan.PlayAsync(present, ct)` waits for each step. Synchronous backends can enqueue the plan and return `ValueTask.CompletedTask`. Substitute player-supplied values after splitting the translated text into steps.
+
 
 - A successful run prints the banner and fires one hook. Check `compiled.ParaTranzEntries` for its text. A choice marked `[COST: 10]` passes `cost` to the host's `ask` handler. The UI interprets `[beat]`.
 - `RecipeConfig.FromConfigDecl(decl, inheritedDefaults)` applies supplied defaults, then the declaration. Give the model a parameterless constructor, writable properties and initialized collections. `OrderReadyHook.FromAttribute(attr)` reads hook arguments from a function declaration.

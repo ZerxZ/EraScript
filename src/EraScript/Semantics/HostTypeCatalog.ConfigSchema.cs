@@ -12,6 +12,15 @@ public sealed partial class HostTypeCatalog
         IReadOnlyList<Ast.ConfigEntry>? inheritedDefaults = null,
         IReadOnlyDictionary<string, EraType>? constTypes = null)
     {
+        RegisterSchema(_host, cfg, inheritedDefaults, constTypes);
+        if (_project is not null) RegisterSchema(_project, cfg, inheritedDefaults, constTypes);
+        Interlocked.Increment(ref _version);
+        return this;
+    }
+
+    private string? RegisterSchema(CatalogSymbols symbols, Ast.ConfigDecl cfg,
+        IReadOnlyList<Ast.ConfigEntry>? inheritedDefaults, IReadOnlyDictionary<string, EraType>? constTypes)
+    {
         var mergedEntries = new List<Ast.ConfigEntry>();
         if (inheritedDefaults is not null)
         {
@@ -33,10 +42,10 @@ public sealed partial class HostTypeCatalog
         // game 块无论是否带键名（如 game("starlight_cafe") 或 game { ... }）均统一注册到全局 Game
         if (kindLower == "game")
         {
-            if (!_configRegistryMembers.TryGetValue("Game", out var gameMembers))
+            if (!symbols.Registries.TryGetValue("Game", out var gameMembers))
             {
                 gameMembers = new Dictionary<string, EraType>(StringComparer.Ordinal);
-                _configRegistryMembers["Game"] = gameMembers;
+                symbols.Registries["Game"] = gameMembers;
             }
 
             if (!string.IsNullOrWhiteSpace(cfg.Key))
@@ -49,34 +58,32 @@ public sealed partial class HostTypeCatalog
                 gameMembers[k] = v;
             }
 
-            _globals["Game"] = new HostObjectType("Game", new Dictionary<string, EraType>(gameMembers, StringComparer.Ordinal));
-            Interlocked.Increment(ref _version);
-            return this;
+            symbols.Globals["Game"] = new HostObjectType("Game", new Dictionary<string, EraType>(gameMembers, StringComparer.Ordinal));
+            return "Game";
         }
 
-        if (string.IsNullOrWhiteSpace(cfg.Key)) return this;
+        if (string.IsNullOrWhiteSpace(cfg.Key)) return null;
 
-        if (!_configKeysByKind.TryGetValue(kindLower, out var keySet))
+        if (!symbols.KeysByKind.TryGetValue(kindLower, out var keySet))
         {
             keySet = new HashSet<string>(StringComparer.Ordinal);
-            _configKeysByKind[kindLower] = keySet;
+            symbols.KeysByKind[kindLower] = keySet;
         }
 
         keySet.Add(cfg.Key);
 
         if (kindLower == "talent")
         {
-            RegisterTalent(ParseTalentDefinitionFromConfig(cfg));
+            symbols.RegisterTalent(ParseTalentDefinitionFromConfig(cfg));
         }
         else if (kindLower == "flag")
         {
             var flagDef = ParseFlagDefinitionFromConfig(cfg);
-            _flagDefinitions[cfg.Key] = flagDef;
-            Interlocked.Increment(ref _version);
+            symbols.Flags[cfg.Key] = flagDef;
         }
         else if (kindLower == "chara" && _namedTypes.TryGetValue("Chara", out var charaType))
         {
-            _globals[cfg.Key] = BuildCharacterTypeWithExpressions(cfg.Key, charaType, mergedEntries);
+            symbols.Globals[cfg.Key] = BuildCharacterTypeWithExpressions(cfg.Key, charaType, mergedEntries);
         }
 
         string? registryName = !string.IsNullOrEmpty(descriptor?.RegistryName)
@@ -84,21 +91,20 @@ public sealed partial class HostTypeCatalog
             : MapConfigKindToRegistryName(kindLower);
         if (registryName is not null)
         {
-            if (!_configRegistryMembers.TryGetValue(registryName, out var regMembers))
+            if (!symbols.Registries.TryGetValue(registryName, out var regMembers))
             {
                 regMembers = new Dictionary<string, EraType>(StringComparer.Ordinal);
-                _configRegistryMembers[registryName] = regMembers;
+                symbols.Registries[registryName] = regMembers;
             }
 
             regMembers[cfg.Key] = entryShape;
-            _globals[registryName] = new HostObjectType(registryName, new Dictionary<string, EraType>(regMembers, StringComparer.Ordinal));
-            Interlocked.Increment(ref _version);
+            symbols.Globals[registryName] = new HostObjectType(registryName, new Dictionary<string, EraType>(regMembers, StringComparer.Ordinal));
         }
 
-        return this;
+        return registryName;
     }
 
-    private EraType BuildCharacterTypeWithExpressions(string charaKey, EraType baseCharaType, IReadOnlyList<Ast.ConfigEntry> entries)
+    internal EraType BuildCharacterTypeWithExpressions(string charaKey, EraType baseCharaType, IReadOnlyList<Ast.ConfigEntry> entries)
     {
         if (baseCharaType is not HostObjectType baseHost) return baseCharaType;
         bool hasExprOverride = entries.Any(e => e.Key is "expressions" or "add_expressions" or "remove_expressions");
@@ -209,14 +215,14 @@ public sealed partial class HostTypeCatalog
     public HostTypeCatalog RegisterTalent(EraTalentDefinition definition)
     {
         if (string.IsNullOrWhiteSpace(definition.Key)) return this;
-        _talentKeys.Add(definition.Key);
-        _talentDefinitions[definition.Key] = definition;
+        _host.RegisterTalent(definition);
+        _project?.RegisterTalent(definition);
         Interlocked.Increment(ref _version);
         return this;
     }
 
     public bool TryGetTalentDefinition(string key, out EraTalentDefinition definition) =>
-        _talentDefinitions.TryGetValue(key, out definition!);
+        Symbols.Talents.TryGetValue(key, out definition!);
 
     /// <summary>
     /// 从 <c>.erc</c> 的 <c>talent</c> 配置块 AST 解析结构化 <see cref="EraTalentDefinition"/>（由 <c>[EraConfig]</c> 源生成水合驱动）。

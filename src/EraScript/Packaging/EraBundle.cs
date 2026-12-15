@@ -10,7 +10,10 @@ public sealed record EraBundleEntry(
     string VirtualPath,
     EraFileKind FileKind,
     string LuaCode,
-    EraSourceMap SourceMap);
+    EraSourceMap SourceMap)
+{
+    public IReadOnlyList<KojoTextDecl> KojoTexts { get; init; } = [];
+}
 
 /// <summary>
 /// 零 JSON、零反射、100% NativeAOT 友好的离线预编译二进制包（<c>.erabundle</c>）与嵌入式 C# <c>ReadOnlySpan&lt;byte&gt;</c> 生成器：
@@ -19,7 +22,8 @@ public sealed record EraBundleEntry(
 public sealed class EraBundle
 {
     private static readonly byte[] Magic = "ERAB"u8.ToArray();
-    private const byte FormatVersion = 1;
+    private const byte OriginalVersion = 1;
+    private const byte TextVersion = 2;
 
     public EraBundle(string workspaceName, LuaTarget targetLua, IReadOnlyList<EraBundleEntry> entries)
     {
@@ -47,7 +51,10 @@ public sealed class EraBundle
                 u.VirtualPath,
                 u.FileKind,
                 u.CompileResult.LuaCode,
-                u.CompileResult.SourceMap));
+                u.CompileResult.SourceMap)
+            {
+                KojoTexts = u.CompileResult.KojoTexts.ToArray()
+            });
         }
 
         return new EraBundle(buildResult.WorkspaceName, targetLua, list);
@@ -59,7 +66,9 @@ public sealed class EraBundle
         using var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
 
         bw.Write(Magic);
-        bw.Write(FormatVersion);
+        // 没有静态正文时保持旧版字节布局，旧宿主仍可直接加载。
+        byte version = Entries.Any(e => e.KojoTexts.Count != 0) ? TextVersion : OriginalVersion;
+        bw.Write(version);
         bw.Write((byte)TargetLua);
         bw.Write(WorkspaceName);
         bw.Write(Entries.Count);
@@ -86,6 +95,8 @@ public sealed class EraBundle
                 bw.Write(mangled);
                 bw.Write(orig);
             }
+
+            if (version >= TextVersion) WriteKojoTexts(bw, entry.KojoTexts);
         }
 
         bw.Flush();
@@ -105,9 +116,9 @@ public sealed class EraBundle
 
         _ = br.ReadBytes(4); // Magic
         byte ver = br.ReadByte();
-        if (ver != FormatVersion)
+        if (ver is not (OriginalVersion or TextVersion))
         {
-            throw new InvalidDataException($"不支持的 EraBundle 格式版本: {ver}（当前支持 {FormatVersion}）。");
+            throw new InvalidDataException($"不支持的 EraBundle 格式版本: {ver}（当前支持 {OriginalVersion} 和 {TextVersion}）。");
         }
 
         var target = (LuaTarget)br.ReadByte();
@@ -139,10 +150,43 @@ public sealed class EraBundle
                 map.AddIdentifierMapping(mangled, orig);
             }
 
-            entries.Add(new EraBundleEntry(vPath, kind, luaCode, map));
+            entries.Add(new EraBundleEntry(vPath, kind, luaCode, map)
+            {
+                KojoTexts = ver >= TextVersion ? ReadKojoTexts(br, vPath) : []
+            });
         }
 
         return new EraBundle(wsName, target, entries);
+    }
+
+    private static void WriteKojoTexts(BinaryWriter writer, IReadOnlyList<KojoTextDecl> texts)
+    {
+        writer.Write(texts.Count);
+        foreach (var text in texts)
+        {
+            writer.Write(text.Key);
+            writer.Write(text.Text);
+            writer.Write(text.Span.Line);
+            writer.Write(text.Span.Column);
+            writer.Write(text.Span.Length);
+        }
+    }
+
+    private static IReadOnlyList<KojoTextDecl> ReadKojoTexts(BinaryReader reader, string path)
+    {
+        int count = reader.ReadInt32();
+        if (count < 0) throw new InvalidDataException($"{path} 的 @TEXT 数量无效。");
+        if (count == 0) return [];
+
+        var texts = new List<KojoTextDecl>();
+        for (int i = 0; i < count; i++)
+        {
+            string key = reader.ReadString();
+            string text = reader.ReadString();
+            var span = new SourceSpan(path, reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
+            texts.Add(new KojoTextDecl(key, text, span));
+        }
+        return texts;
     }
 
     /// <summary>

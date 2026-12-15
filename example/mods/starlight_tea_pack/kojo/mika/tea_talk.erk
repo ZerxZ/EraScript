@@ -20,5 +20,3 @@
         mika.happy: 加入了星光咖啡馆特制的樱花蜜露，希望你会喜欢！
         @DO mika.favor += 18
         @DO world.dp += 110
-
-    @RETURN true

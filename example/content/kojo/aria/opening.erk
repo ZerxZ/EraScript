@@ -1,15 +1,21 @@
 // example/content/kojo/aria/opening.erk
 // 现代 EraBasic 文本优先口上（.erk）：统一 @ 前缀大写英文指令，自动提取本地化词条并静态校验表情/素質
 
+@TEXT greeting
+    早安！靠窗的位置给你留着呢。
+
 @TALK(PRIORITY: 250, ONCE: true)
 @KOJO morning_opening
-    @DO trans("fade", { time: 1.2, bg: "starlight_counter", clear_chars: true })
-    @DO bgm("morning_bossa")
+    @TRANS "fade", { time: 1.2, bg: "starlight_counter", clear_chars: true }
+    @BGM "morning_bossa"
+    @TITLE 第一幕 开店前的风铃
+    @SHOW aria smile left
+    @CAPTION 清晨，星光咖啡馆
 
     风铃轻轻晃动，柔和的晨光洒在木质吧台上。
-    aria.surprised: 欢迎光临！[-]今天起得真早呢，{player}。
+    aria.surprised: 欢迎光临！[WAIT 0.3]今天起得真早呢，{player}。 [ID: cafe.welcome, SPEED: 1.2]
     leo.smirk：哼，刚磨好的豆子可别浪费了。
-    .smile: 别理他啦，先坐下来休息一会儿吧！[>]
+    .smile: 别理他啦，先坐下来休息一会儿吧！[PAUSE]
 
     @IF aria.talents.barista_ace
         .happy: 今天由首席咖啡师亲自为你手冲哦。
@@ -33,5 +39,3 @@
         const bonus = Math.floor(aria.favor / 5)
         world.dp += bonus
     }
-
-    @RETURN true

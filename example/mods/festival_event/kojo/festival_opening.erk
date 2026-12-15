@@ -19,5 +19,3 @@
     @CHOICE "tour" 先参观茶会露台布置
         mika.smile: 露台上摆满了桂花枝和暖灯，晚上会更漂亮哦。
         @DO world.dp += 80
-
-    @RETURN true

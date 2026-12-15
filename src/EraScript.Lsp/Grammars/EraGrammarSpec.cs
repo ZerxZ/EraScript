@@ -35,6 +35,11 @@ public sealed record EraGrammarSpec(
     IReadOnlyList<string> KojoChoiceMetaKeys,
     IReadOnlyList<string> KojoPacingTagPatterns)
 {
+    public IReadOnlyList<string> KojoTextDirectives { get; init; } = [];
+    public IReadOnlyList<string> KojoLiteralActions { get; init; } = [];
+    public IReadOnlyList<string> KojoDialogueMetaKeys { get; init; } = [];
+    public IReadOnlyList<string> KojoBranchMetaKeys { get; init; } = [];
+
     public static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
     public static EraGrammarSpec Capture()
@@ -135,6 +140,20 @@ public sealed record EraGrammarSpec(
             kojoScriptTail,
             kojoBare,
             kojoMeta,
-            kojoPacing);
+            kojoPacing)
+        {
+            KojoBranchMetaKeys = Sorted(kojoCat.MetaKeys
+                .Where(m => (m.Targets & ~EraKojoMetaTarget.Dialogue) != 0)
+                .Select(m => m.Name)),
+            KojoDialogueMetaKeys = Sorted(kojoCat.MetaKeys
+                .Where(m => m.Targets.HasFlag(EraKojoMetaTarget.Dialogue))
+                .Select(m => m.Name)),
+            KojoLiteralActions = Sorted(kojoCat.Commands
+                .Where(c => c.ExposeDirective && c.ArgumentStyle != EraKojoArgumentStyle.Script)
+                .Select(c => c.DirectiveName!)),
+            KojoTextDirectives = Sorted(kojoCat.ControlDirectives
+                .Where(c => c.Kind == EraKojoDirectiveKind.TextBlock)
+                .SelectMany(c => new[] { c.Name }.Concat(c.Aliases)))
+        };
     }
 }

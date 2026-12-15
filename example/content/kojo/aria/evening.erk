@@ -1,11 +1,12 @@
 // example/content/kojo/aria/evening.erk
-// 夜间打烊口上：展示 @IF / @ELSEIF / @ELSE、@CHOICE、@DO 与 @RETURN 统一 @ 前缀大写指令风格
+// 夜间打烊口上：展示 @IF / @ELSEIF / @ELSE、@CHOICE 与自然收尾
 
 @TALK(PRIORITY: 200, ONCE: true)
 @KOJO evening_chat
     夜色渐渐深了，露台外飘来淡淡的晚风。
-    aria.smile：忙了一整天，终于能一起喝杯热饮了呢。
-    .blush：谢谢你今天也来帮忙，{player}。
+    aria.smile:
+        忙了一整天，[-]终于能一起喝杯热饮了呢。[>]
+        .blush: 谢谢你今天也来帮忙，{player}。
 
     @IF aria.favor >= 60
         .happy：明天也请一定再来星光咖啡馆吧！
@@ -21,5 +22,3 @@
         .smile：晚安，路上小心！
         aria.shocked：啊，{player}，你要先回去吗？我还想和你多聊一会儿呢。 
         leo.smile:滚, 你们两个在这里聊什么呢？快点回去休息吧。 
-
-    @RETURN true

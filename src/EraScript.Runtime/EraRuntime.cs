@@ -38,6 +38,9 @@ public sealed class EraRuntime : IDisposable
     private Func<EraSayRequest, CancellationToken, ValueTask>? _sayHandler;
 
     public LuaState State => _state;
+
+    /// <summary>与 State 共用同一裸机和生命周期，供跨后端组件的 InstallToBackend 使用。</summary>
+    public IEraLuaBackend Backend { get; }
     public EraCompiler Compiler => _compiler;
     public IEraFileSystem? FileSystem => _fileSystem;
     public EraHookRegistry Hooks { get; } = new();
@@ -47,7 +50,9 @@ public sealed class EraRuntime : IDisposable
     public EraRuntime(HostTypeCatalog? catalog = null)
     {
         // 裸机沙箱：不调用 OpenStandardLibraries()，彻底零 Lua 标准库暴露！
-        _state = LuaState.Create();
+        var backend = new LuaCSharpBackend();
+        Backend = backend;
+        _state = backend.State;
         _compiler = new EraCompiler(catalog ?? HostTypeCatalog.CreateDefault());
         InstallRuntimeIntrinsics();
     }
@@ -526,10 +531,7 @@ public sealed class EraRuntime : IDisposable
 
     private void InstallRuntimeIntrinsics()
     {
-        // 1. 复用最小安全表原语（setmetatable / getmetatable / type / next），零 Lua 标准库暴露
-        LuaCSharpBackend.InstallMinimalSafePrimitives(_state);
-
-        // 2. 安装 C# 宿主桥接原语（与 EraRuntimeBootstrap.HostBridgeIntrinsicNames 保持 1:1 单点真源对齐）
+        // LuaCSharpBackend 已安装最小安全原语。这里只安装 C# 宿主桥接原语（与 EraRuntimeBootstrap.HostBridgeIntrinsicNames 保持 1:1 单点真源对齐）
         _state.Environment["__era_tick"] = new LuaFunction((ctx, _) =>
         {
             int line = ctx.HasArgument(0) ? (int)ctx.GetArgument<double>(0) : 1;
@@ -822,6 +824,6 @@ public sealed class EraRuntime : IDisposable
     public void Dispose()
     {
         Coroutines.Dispose();
-        _state.Dispose();
+        Backend.Dispose();
     }
 }

@@ -1,14 +1,12 @@
 using System.Collections.Concurrent;
-using System.Text;
-using System.Text.RegularExpressions;
 using EraScript.Ast;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
+using EraScript.Lsp.Services.Compatibility;
+using EraScript.Lsp.Services.Configuration;
+using EraScript.Lsp.Services.Modules;
 using EraScript.LuaInterop;
-using EraScript.Modding;
 using EraScript.Parsing;
-using EraScript.Runtime.CoreStd;
-using EraScript.Runtime.Workspace;
 using EraScript.Semantics;
 
 namespace EraScript.Lsp.Services;
@@ -37,7 +35,7 @@ public sealed record AnalyzedDocument(
 
 /// <summary>
 /// EraScript LSP 工作区索引与分析引擎：
-/// 直接复用 <see cref="EraCompiler"/>、<see cref="HostTypeCatalog"/>、<see cref="EraParser"/>、<see cref="LuaAnnotationLoader"/>
+/// 复用编译器的单文件分析管线、<see cref="HostTypeCatalog"/>、<see cref="EraParser"/>、<see cref="LuaAnnotationLoader"/>
 /// 与 Roslyn 源生成器注册方法，自动发现工作区内的：
 /// <list type="bullet">
 ///   <item><description><c>.erc</c> 角色/素質/标志/道具/地点实体；</description></item>
@@ -49,35 +47,46 @@ public sealed record AnalyzedDocument(
 /// </summary>
 public sealed partial class EraLspWorkspace
 {
-    private static readonly HashSet<string> IgnoredDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".git", ".vs", ".idea", "node_modules", "bin", "obj", ".external", "dist", "out",
-    };
-
     private readonly object _sync = new();
     private readonly List<string> _rootFolders = [];
     private readonly ConcurrentDictionary<string, string> _openDocuments = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, AnalyzedDocument> _analysisCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, EraModuleExports> _exportsCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, EraScriptFile> _astCache = new(StringComparer.OrdinalIgnoreCase);
+    private LspDocumentCache _cache = new();
 
-    private readonly Dictionary<string, ErcEntityInfo> _charas = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, ErcEntityInfo> _talents = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, ErcEntityInfo> _flags = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, ErcEntityInfo> _items = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, ErcEntityInfo> _locations = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, ErcEntityInfo> _games = new(StringComparer.Ordinal);
+    internal ConfigEntityIndex Entities { get; private set; } = new();
     private readonly List<string> _workspaceMetaLuaFiles = [];
-    private readonly Dictionary<string, EraType> _csharpHostTypes = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, EraType> _csharpHostGlobals = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (string FilePath, int Line)> _csharpHostLocations = new(StringComparer.Ordinal);
+    private CSharpHostIndex _hostIndex = new();
     private readonly Dictionary<string, string> _externalModules = new(StringComparer.OrdinalIgnoreCase);
 
-    public bool EnableInfoHints { get; set; } = true;
+    public bool EnableInfoHints
+    {
+        get;
+        set
+        {
+            lock (_sync)
+            {
+                if (field == value) return;
+                field = value;
+                _cache.Documents.Clear();
+            }
+        }
+    } = true;
+
     public bool EnableInlayHints { get; set; } = true;
 
     /// <summary>可选宿主类型目录扩展回调（例如注入下游宿主 <c>[EraConfig]</c> 源生成描述符 <c>MyConfig.RegisterToCatalog</c>）。</summary>
-    public Action<HostTypeCatalog>? ConfigureCatalog { get; set; }
+    public Action<HostTypeCatalog>? ConfigureCatalog
+    {
+        get;
+        set
+        {
+            lock (_sync)
+            {
+                if (field == value) return;
+                field = value;
+                RebuildWorkspaceIndexUnsafe();
+            }
+        }
+    }
 
     public IReadOnlyDictionary<string, string> ExternalModules => _externalModules;
 
@@ -96,17 +105,16 @@ public sealed partial class EraLspWorkspace
                 }
             }
 
-            _analysisCache.Clear();
-            _exportsCache.Clear();
+            _cache = new();
         }
     }
 
-    public IReadOnlyDictionary<string, ErcEntityInfo> Characters => _charas;
-    public IReadOnlyDictionary<string, ErcEntityInfo> Talents => _talents;
-    public IReadOnlyDictionary<string, ErcEntityInfo> Flags => _flags;
-    public IReadOnlyDictionary<string, ErcEntityInfo> Items => _items;
-    public IReadOnlyDictionary<string, ErcEntityInfo> Locations => _locations;
-    public IReadOnlyDictionary<string, ErcEntityInfo> Games => _games;
+    public IReadOnlyDictionary<string, ErcEntityInfo> Characters => Entities.OfKind("chara");
+    public IReadOnlyDictionary<string, ErcEntityInfo> Talents => Entities.OfKind("talent");
+    public IReadOnlyDictionary<string, ErcEntityInfo> Flags => Entities.OfKind("flag");
+    public IReadOnlyDictionary<string, ErcEntityInfo> Items => Entities.OfKind("item");
+    public IReadOnlyDictionary<string, ErcEntityInfo> Locations => Entities.OfKind("location");
+    public IReadOnlyDictionary<string, ErcEntityInfo> Games => Entities.OfKind("game");
 
     public void SetWorkspaceRoots(IEnumerable<string> rootUrisOrPaths)
     {
@@ -130,33 +138,35 @@ public sealed partial class EraLspWorkspace
         }
     }
 
-    public void OpenDocument(string uri, string text)
+    public void OpenDocument(string uri, string text) => ApplyDocumentChange(uri, text);
+    public void UpdateDocument(string uri, string text) => ApplyDocumentChange(uri, text);
+    public void CloseDocument(string uri) => ApplyDocumentChange(uri, null);
+    public void OnFileChangedOnDisk(string uri) => ApplyDiskChanges([uri]);
+
+    internal string[] ApplyDocumentChange(string uri, string? text)
     {
-        string path = UriToFilePath(uri);
-        _openDocuments[path] = text;
-        EnsureImplicitRootForFile(path);
-        InvalidateForFile(path);
+        lock (_sync)
+        {
+            string path = UriToFilePath(uri);
+            if (text is null)
+                _openDocuments.TryRemove(path, out _);
+            else
+            {
+                _openDocuments[path] = text;
+                if (EnsureImplicitRootForFile(path)) return OpenEraFiles();
+            }
+
+            return Invalidate([path]);
+        }
     }
 
-    public void UpdateDocument(string uri, string text)
+    internal string[] ApplyDiskChanges(IEnumerable<string> uris)
     {
-        string path = UriToFilePath(uri);
-        _openDocuments[path] = text;
-        InvalidateForFile(path);
+        lock (_sync)
+            return Invalidate(uris.Select(UriToFilePath).ToArray());
     }
 
-    public void CloseDocument(string uri)
-    {
-        string path = UriToFilePath(uri);
-        _openDocuments.TryRemove(path, out _);
-        InvalidateForFile(path);
-    }
-
-    public void OnFileChangedOnDisk(string uri)
-    {
-        string path = UriToFilePath(uri);
-        InvalidateForFile(path);
-    }
+    internal string[] OpenEraFiles() => _openDocuments.Keys.Where(IsEraSourceFile).ToArray();
 
     public string? GetDocumentText(string filePath)
     {
@@ -183,64 +193,125 @@ public sealed partial class EraLspWorkspace
 
     public AnalyzedDocument? AnalyzeDocument(string uri)
     {
-        string path = UriToFilePath(uri);
-        string? text = GetDocumentText(path);
-        if (text is null) return null;
-
-        EnsureImplicitRootForFile(path);
-
-        if (_analysisCache.TryGetValue(path, out var cached) && string.Equals(cached.Text, text, StringComparison.Ordinal))
-        {
-            return cached;
-        }
-
         lock (_sync)
         {
-            if (_analysisCache.TryGetValue(path, out cached) && string.Equals(cached.Text, text, StringComparison.Ordinal))
+            string path = UriToFilePath(uri);
+            string? text = GetDocumentText(path);
+            if (text is null) return null;
+            EnsureImplicitRootForFile(path);
+
+            if (_cache.Documents.TryGetValue(path, out var cached))
             {
-                return cached;
+                if (cached.Text == text) return cached;
+                _cache.Invalidate([path]);
             }
 
-            var analyzed = AnalyzeDocumentCore(uri, path, text);
-            _analysisCache[path] = analyzed;
-            if (analyzed.CompileResult.Ast is not null)
-            {
-                _astCache[path] = analyzed.CompileResult.Ast;
-            }
-
-            if (analyzed.CompileResult.TypeInfo is not null)
-            {
-                _exportsCache[path] = analyzed.CompileResult.TypeInfo.Exports;
-            }
-
+            var analyzed = Analyzer(ProjectFiles(path)).AnalyzeDocument(uri, text);
+            _cache.Documents[path] = analyzed;
             return analyzed;
         }
     }
 
     public EraScriptFile? GetParsedAst(string filePath)
     {
-        string full = Path.GetFullPath(filePath);
-        if (full.EndsWith(".lua", StringComparison.OrdinalIgnoreCase)) return null;
-        if (_astCache.TryGetValue(full, out var cached)) return cached;
-
-        string? text = GetDocumentText(full);
-        if (text is null) return null;
-
-        var (ast, _) = EraParser.Parse(text, full, BuildCatalogForFile(full, text, out _));
-        if (ast is not null) _astCache[full] = ast;
-        return ast;
+        lock (_sync)
+        {
+            string path = Path.GetFullPath(filePath);
+            if (path.EndsWith(".lua", StringComparison.OrdinalIgnoreCase)) return null;
+            if (_cache.SyntaxTrees.TryGetValue(path, out var cached)) return cached;
+            if (GetDocumentText(path) is not { } text) return null;
+            var (ast, _) = EraParser.Parse(text, path, BuildCatalogForFile(path, text).Catalog);
+            if (ast is not null) _cache.SyntaxTrees[path] = ast;
+            return ast;
+        }
     }
 
     public EraModuleExports? GetModuleExportsForPath(string filePath)
     {
         lock (_sync)
         {
-            return LoadModuleExports(filePath, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            var files = ProjectFiles(Path.GetFullPath(filePath));
+            return Analyzer(files).LoadExports(files.Entry);
         }
     }
 
+    private LspProjectFiles ProjectFiles(string path) => new(path, _rootFolders, _externalModules, _openDocuments);
+
+    private LspModuleAnalyzer Analyzer(LspProjectFiles files) =>
+        new(files, _cache, BuildCatalogForFile, new EraDiagnosticOptions { EnableInfoHints = EnableInfoHints });
+
+    internal string? ResolvePath(AnalyzedDocument doc, string specifier)
+    {
+        lock (_sync)
+        {
+            var files = ProjectFiles(doc.FilePath);
+            return files.Resolve(files.Entry, specifier)?.Physical;
+        }
+    }
+
+    internal string? ReadInclude(AnalyzedDocument doc, string specifier)
+    {
+        lock (_sync)
+        {
+            var files = ProjectFiles(doc.FilePath);
+            return files.Resolve(files.Entry, specifier) is { } path ? files.Read(path) : null;
+        }
+    }
+
+    internal EraModuleExports? GetImportSymbols(AnalyzedDocument doc, string specifier)
+    {
+        lock (_sync)
+        {
+            if (ReferenceEquals(_cache.Documents.GetValueOrDefault(doc.FilePath), doc) &&
+                doc.ImportedModules.TryGetValue(specifier, out var exports)) return exports;
+
+            // 输入过程中声明可能还不完整，解析器尚未生成 ImportDecl。
+            var files = ProjectFiles(doc.FilePath);
+            return files.Resolve(files.Entry, specifier) is { } path ? Analyzer(files).LoadExports(path) : null;
+        }
+    }
+
+    internal IReadOnlyList<string> ListImportDirectory(AnalyzedDocument doc, string prefix)
+    {
+        lock (_sync)
+            return ProjectFiles(doc.FilePath).ListDirectory(prefix);
+    }
+
+    /// <summary>仅为兼容旧宿主保留的磁盘查询。编辑器查询应使用带工作区边界的 ResolvePath。</summary>
+    public static string? ResolveRelativeModulePath(string? currentDir, string modulePath)
+    {
+        if (string.IsNullOrWhiteSpace(currentDir) || string.IsNullOrWhiteSpace(modulePath)) return null;
+
+        string candidate = Path.IsPathRooted(modulePath)
+            ? modulePath
+            : Path.GetFullPath(Path.Combine(currentDir, modulePath));
+
+        return ImportCandidates.WithExtensions(candidate).FirstOrDefault(File.Exists);
+    }
+
+    public static string UriToFilePath(string uriOrPath)
+    {
+        if (Uri.TryCreate(uriOrPath, UriKind.Absolute, out var uri) && uri.IsFile)
+        {
+            return Path.GetFullPath(uri.LocalPath);
+        }
+
+        return Path.GetFullPath(uriOrPath);
+    }
+
+    public static string FilePathToUri(string filePath)
+    {
+        string full = Path.GetFullPath(filePath);
+        return new Uri(full).AbsoluteUri;
+    }
+
+    public static string[] SplitLines(string text)
+    {
+        return text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+    }
+
     public bool TryGetCSharpHostLocation(string symbolName, out (string FilePath, int Line) location) =>
-        _csharpHostLocations.TryGetValue(symbolName, out location);
+        _hostIndex.TryGetLocation(symbolName, out location);
 
     public IReadOnlyList<string> GetWorkspaceRoots()
     {
@@ -251,237 +322,62 @@ public sealed partial class EraLspWorkspace
     }
 
     /// <summary>枚举当前工作区全部已打开及磁盘上的 <c>.ers</c> / <c>.erc</c> / <c>.erk</c> 文件完整路径。</summary>
-    public IReadOnlyList<string> GetAllEraDocumentPaths()
-    {
-        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string openPath in _openDocuments.Keys)
-        {
-            if (IsEraSourceFile(openPath)) paths.Add(Path.GetFullPath(openPath));
-        }
-
-        string[] roots;
-        lock (_sync)
-        {
-            roots = _rootFolders.ToArray();
-        }
-
-        foreach (string root in roots)
-        {
-            if (!Directory.Exists(root)) continue;
-            CollectEraFilesRecursive(root, paths);
-        }
-
-        return paths.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
-    }
+    public IReadOnlyList<string> GetAllEraDocumentPaths() =>
+        LspWorkspaceScanner.Files(GetWorkspaceRoots())
+            .Concat(_openDocuments.Keys)
+            .Where(IsEraSourceFile)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
     private static bool IsEraSourceFile(string path) =>
         path.EndsWith(".ers", StringComparison.OrdinalIgnoreCase) ||
         path.EndsWith(".erc", StringComparison.OrdinalIgnoreCase) ||
         path.EndsWith(".erk", StringComparison.OrdinalIgnoreCase);
 
-    private static void CollectEraFilesRecursive(string dir, HashSet<string> sink)
+    private bool EnsureImplicitRootForFile(string filePath)
     {
-        try
+        if (_rootFolders.Count > 0) return false;
+
+        string? dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return false;
+
+        // 向上查找最近的 build.ers / .luarc.json / *.sln，找不到则用当前文件目录
+        string? probe = dir;
+        string? best = null;
+        for (int depth = 0; depth < 5 && !string.IsNullOrEmpty(probe); depth++)
         {
-            foreach (string file in Directory.EnumerateFiles(dir))
+            if (File.Exists(Path.Combine(probe, "build.ers")) ||
+                File.Exists(Path.Combine(probe, ".luarc.json")) ||
+                Directory.EnumerateFiles(probe, "*.sln").Any())
             {
-                if (IsEraSourceFile(file)) sink.Add(Path.GetFullPath(file));
+                best = probe;
+                break;
             }
 
-            foreach (string sub in Directory.EnumerateDirectories(dir))
-            {
-                string name = Path.GetFileName(sub);
-                if (IgnoredDirectoryNames.Contains(name)) continue;
-                CollectEraFilesRecursive(sub, sink);
-            }
+            probe = Path.GetDirectoryName(probe);
         }
-        catch
-        {
-        }
+
+        _rootFolders.Add(best ?? dir);
+        RebuildWorkspaceIndexUnsafe();
+        return true;
     }
 
-    private void EnsureImplicitRootForFile(string filePath)
+    private string[] Invalidate(string[] paths)
     {
-        lock (_sync)
+        if (paths.Any(AffectsProjectIndex))
         {
-            if (_rootFolders.Count > 0) return;
-
-            string? dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
-            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
-
-            // 向上查找最近的 build.ers / .luarc.json / *.sln，找不到则用当前文件目录
-            string? probe = dir;
-            string? best = null;
-            for (int depth = 0; depth < 5 && !string.IsNullOrEmpty(probe); depth++)
-            {
-                if (File.Exists(Path.Combine(probe, "build.ers")) ||
-                    File.Exists(Path.Combine(probe, ".luarc.json")) ||
-                    Directory.EnumerateFiles(probe, "*.sln").Any())
-                {
-                    best = probe;
-                    break;
-                }
-
-                probe = Path.GetDirectoryName(probe);
-            }
-
-            _rootFolders.Add(best ?? dir);
             RebuildWorkspaceIndexUnsafe();
+            return OpenEraFiles();
         }
+
+        return _cache.Invalidate(paths).Where(path => _openDocuments.ContainsKey(path) && IsEraSourceFile(path)).ToArray();
     }
 
-    private void InvalidateForFile(string filePath)
-    {
-        lock (_sync)
-        {
-            string full = Path.GetFullPath(filePath);
-            _analysisCache.TryRemove(full, out _);
-            _astCache.TryRemove(full, out _);
-            _exportsCache.TryRemove(full, out _);
-
-            string ext = Path.GetExtension(full);
-            if (ext.Equals(".erc", StringComparison.OrdinalIgnoreCase) ||
-                ext.Equals(".cs", StringComparison.OrdinalIgnoreCase) ||
-                full.EndsWith(".luarc.json", StringComparison.OrdinalIgnoreCase) ||
-                full.EndsWith(".meta.lua", StringComparison.OrdinalIgnoreCase))
-            {
-                RebuildWorkspaceIndexUnsafe();
-                _analysisCache.Clear();
-            }
-            else if (ext.Equals(".ers", StringComparison.OrdinalIgnoreCase) ||
-                     ext.Equals(".lua", StringComparison.OrdinalIgnoreCase))
-            {
-                _analysisCache.Clear();
-            }
-        }
-    }
-
-    private void RebuildWorkspaceIndexUnsafe()
-    {
-        _charas.Clear();
-        _talents.Clear();
-        _flags.Clear();
-        _items.Clear();
-        _locations.Clear();
-        _games.Clear();
-        _workspaceMetaLuaFiles.Clear();
-        _csharpHostTypes.Clear();
-        _csharpHostGlobals.Clear();
-        _csharpHostLocations.Clear();
-
-        var ercFiles = new List<string>();
-        var csFiles = new List<string>();
-        foreach (string root in _rootFolders)
-        {
-            ScanDirectory(root, ercFiles, _workspaceMetaLuaFiles, csFiles);
-        }
-
-        // 将当前已打开但可能尚未落盘的 .erc 文件也纳入索引
-        foreach (var (path, _) in _openDocuments)
-        {
-            if (path.EndsWith(".erc", StringComparison.OrdinalIgnoreCase) &&
-                !ercFiles.Contains(path, StringComparer.OrdinalIgnoreCase))
-            {
-                ercFiles.Add(path);
-            }
-        }
-
-        ercFiles.Sort(StringComparer.OrdinalIgnoreCase);
-        _workspaceMetaLuaFiles.Sort(StringComparer.OrdinalIgnoreCase);
-        csFiles.Sort(StringComparer.OrdinalIgnoreCase);
-
-        foreach (string ercPath in ercFiles)
-        {
-            IndexErcFile(ercPath);
-        }
-
-        // 两遍扫描 C# 宿主绑定：第一遍先收集所有 [EraHostType]/[EraModule]/[EraGlobal] 类型声明，
-        // 第二遍再绑定 SetHostObject/RegisterGlobal 实例，彻底消除 Linux ext4 目录枚举无序导致的解析依赖失败
-        foreach (string csPath in csFiles)
-        {
-            IndexCSharpHostDeclarations(csPath);
-        }
-
-        foreach (string csPath in csFiles)
-        {
-            IndexCSharpHostGlobalBindings(csPath);
-        }
-    }
-
-    private static void ScanDirectory(
-        string dir,
-        List<string> ercFiles,
-        List<string> metaLuaFiles,
-        List<string> csFiles)
-    {
-        IEnumerable<string> entries;
-        try
-        {
-            entries = Directory.EnumerateFileSystemEntries(dir);
-        }
-        catch
-        {
-            return;
-        }
-
-        foreach (string entry in entries)
-        {
-            if (Directory.Exists(entry))
-            {
-                string name = Path.GetFileName(entry);
-                if (IgnoredDirectoryNames.Contains(name))
-                {
-                    // 允许扫描 dist/meta/*.meta.lua（Roslyn/Workspace 导出的声明文件）
-                    if (name.Equals("dist", StringComparison.OrdinalIgnoreCase))
-                    {
-                        CollectMetaLuaFiles(Path.Combine(entry, "meta"), metaLuaFiles);
-                    }
-
-                    continue;
-                }
-
-                ScanDirectory(entry, ercFiles, metaLuaFiles, csFiles);
-            }
-            else
-            {
-                if (entry.EndsWith(".erc", StringComparison.OrdinalIgnoreCase))
-                {
-                    ercFiles.Add(Path.GetFullPath(entry));
-                }
-                else if (entry.EndsWith(".meta.lua", StringComparison.OrdinalIgnoreCase))
-                {
-                    metaLuaFiles.Add(Path.GetFullPath(entry));
-                }
-                else if (entry.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-                {
-                    string normalized = entry.Replace('\\', '/');
-                    // 跳过单元测试目录和编译器自身核心目录（仅扫描业务/示例/宿主绑定代码）
-                    if (!normalized.Contains("/tests/", StringComparison.OrdinalIgnoreCase) &&
-                        !normalized.Contains("/src/EraScript/", StringComparison.OrdinalIgnoreCase) &&
-                        !normalized.Contains("/src/EraScript.Generators/", StringComparison.OrdinalIgnoreCase) &&
-                        !normalized.Contains("/src/EraScript.Lsp/", StringComparison.OrdinalIgnoreCase))
-                    {
-                        csFiles.Add(Path.GetFullPath(entry));
-                    }
-                }
-            }
-        }
-    }
-
-    private static void CollectMetaLuaFiles(string metaDir, List<string> metaLuaFiles)
-    {
-        if (!Directory.Exists(metaDir)) return;
-        try
-        {
-            foreach (string mf in Directory.EnumerateFiles(metaDir, "*.meta.lua", SearchOption.TopDirectoryOnly))
-            {
-                metaLuaFiles.Add(Path.GetFullPath(mf));
-            }
-        }
-        catch
-        {
-            // 忽略权限异常
-        }
-    }
-
+    private static bool AffectsProjectIndex(string path) =>
+        path.EndsWith(".erc", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".luarc.json", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".meta.lua", StringComparison.OrdinalIgnoreCase) ||
+        Path.GetFileName(path).Equals("mod.json", StringComparison.OrdinalIgnoreCase);
 }

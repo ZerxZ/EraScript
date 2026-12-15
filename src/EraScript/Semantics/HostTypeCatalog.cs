@@ -11,11 +11,7 @@ namespace EraScript.Semantics;
 /// </summary>
 public sealed partial class HostTypeCatalog
 {
-    private readonly Dictionary<string, EraType> _globals = new(StringComparer.Ordinal);
     private readonly Dictionary<string, EraType> _namedTypes = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _talentKeys = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, EraTalentDefinition> _talentDefinitions = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, EraFlagDefinition> _flagDefinitions = new(StringComparer.Ordinal);
     private readonly HashSet<string> _defaultExpressions = new(StringComparer.Ordinal);
     private readonly HashSet<string> _customConfigKinds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _customConfigKindAliases = new(StringComparer.Ordinal);
@@ -25,15 +21,14 @@ public sealed partial class HostTypeCatalog
     private readonly Dictionary<string, string> _hookDefaultContextTypes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _hookAttributeAliases = new(StringComparer.Ordinal);
     private readonly HashSet<string> _localizationFunctions = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, HashSet<string>> _configKeysByKind = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Dictionary<string, EraType>> _configRegistryMembers = new(StringComparer.Ordinal);
     private long _version;
+    private long _projectRevision;
 
-    public IReadOnlyDictionary<string, EraType> Globals => _globals;
+    public IReadOnlyDictionary<string, EraType> Globals => Symbols.Globals;
     public IReadOnlyDictionary<string, EraType> NamedTypes => _namedTypes;
-    public IReadOnlySet<string> TalentKeys => _talentKeys;
-    public IReadOnlyDictionary<string, EraTalentDefinition> TalentDefinitions => _talentDefinitions;
-    public IReadOnlyDictionary<string, EraFlagDefinition> FlagDefinitions => _flagDefinitions;
+    public IReadOnlySet<string> TalentKeys => Symbols.TalentKeys;
+    public IReadOnlyDictionary<string, EraTalentDefinition> TalentDefinitions => Symbols.Talents;
+    public IReadOnlyDictionary<string, EraFlagDefinition> FlagDefinitions => Symbols.Flags;
     public IReadOnlySet<string> DefaultExpressions => _defaultExpressions;
     /// <summary>下游宿主外部注册的自定义 <c>.erc</c> 配置块关键字集合（例如 <c>card_pack</c>、<c>duel_ruleset</c>）。</summary>
     public IReadOnlySet<string> CustomConfigKinds => _customConfigKinds;
@@ -52,7 +47,8 @@ public sealed partial class HostTypeCatalog
     /// <summary>由本地化提取器自动提取首字符串实参的全局演出/文本函数名集合（默认 <c>nar</c>、<c>toast</c>）。</summary>
     public IReadOnlySet<string> LocalizationFunctions => _localizationFunctions;
     /// <summary>目录变更版本号（每次注册类型、全局符号、素質、表情或外部扩展时递增，用于编译器缓存失效）。</summary>
-    public long Version => Volatile.Read(ref _version);
+    public long Version => HostVersion + Volatile.Read(ref _projectRevision);
+    internal long HostVersion => Volatile.Read(ref _version);
 
     public HostTypeCatalog RegisterType(string name, EraType type)
     {
@@ -63,25 +59,22 @@ public sealed partial class HostTypeCatalog
 
     public HostTypeCatalog RegisterGlobal(string name, EraType type)
     {
-        _globals[name] = type;
+        SetGlobal(name, type);
         Interlocked.Increment(ref _version);
         return this;
     }
 
     public HostTypeCatalog AddTalents(params string[] talents)
     {
-        foreach (string t in talents)
-        {
-            _talentKeys.Add(t);
-            _talentDefinitions.TryAdd(t, new EraTalentDefinition(t, EraTalentKind.Bool));
-        }
+        _host.AddTalents(talents);
+        _project?.AddTalents(talents);
 
         if (talents.Length > 0) Interlocked.Increment(ref _version);
         return this;
     }
 
     public IReadOnlySet<string> GetConfigKeys(string kind) =>
-        _configKeysByKind.TryGetValue(kind, out var set) ? set : new HashSet<string>(StringComparer.Ordinal);
+        Symbols.KeysByKind.TryGetValue(kind, out var set) ? set : new HashSet<string>(StringComparer.Ordinal);
 
     public HostTypeCatalog AddDefaultExpressions(params string[] expressions)
     {
@@ -218,9 +211,9 @@ public sealed partial class HostTypeCatalog
 
         foreach (var cmd in descriptor.Commands)
         {
-            if (cmd.RegisterGlobal && (overwriteExistingGlobals || !_globals.ContainsKey(cmd.FunctionName)))
+            if (cmd.RegisterGlobal && (overwriteExistingGlobals || !Symbols.Globals.ContainsKey(cmd.FunctionName)))
             {
-                _globals[cmd.FunctionName] = cmd.Signature;
+                SetGlobal(cmd.FunctionName, cmd.Signature);
             }
 
             if (cmd.IsLocalized)
