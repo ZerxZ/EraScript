@@ -612,6 +612,7 @@ public sealed class VirtualFileSystemAndModTests
         rt.RegisterFunction("bgm", (_, _) => ValueTask.FromResult(0));
         var stage = new List<string>();
         new RecordingCast(stage).InstallToBackend(rt.Backend);
+        new EraScript.Kojo.EraSceneCommands(cue => stage.Add($"{cue.Effect}:{cue.Target}:{cue.Preset}")).InstallToBackend(rt.Backend);
         new RecordingCaptions(stage).InstallToBackend(rt.Backend);
         rt.RegisterFunction("ask", (ctx, _) =>
         {
@@ -654,12 +655,15 @@ public sealed class VirtualFileSystemAndModTests
         // 加载全部 .erk 并触发 Talk：验证高优先级秋日茶会(500) -> 美嘉茶席(260) -> 本体开店(250) -> 夜间打烊(200)
         foreach (var kojo in build.Units.Where(u => u.FileKind == EraScript.Ast.EraFileKind.Kojo))
         {
-            await rt.State.DoStringAsync(kojo.CompileResult.LuaCode, kojo.VirtualPath);
+            if (kojo.CompileResult.Ast is not { IsFragmentLibrary: true })
+                await rt.ExecuteCompiledAsync(kojo.CompileResult, kojo.VirtualPath);
         }
 
         int fired = await rt.Hooks.InvokeAsync(rt.State, "Talk", [], stopOnHandled: false);
         Assert.Equal(4, fired);
         Assert.Contains("秋日茶会", spoken[0]);
-        Assert.Equal(["第一幕 开店前的风铃", "aria:smile:left", "清晨，星光咖啡馆"], stage);
+        Assert.Equal(["ChangeScene:starlight_counter:fade", "hide all", "第一幕 开店前的风铃", "aria:smile:center",
+            "ChangeAppearance:aria:apron", "MoveCharacter:aria:left", "FrameCamera:left:1.12", "清晨，星光咖啡馆",
+            "MoveCharacter:leo:right", "FrameCamera:right:1.12", "ChangeExpression:leo:normal", "FrameCamera:center:1"], stage);
     }
 }

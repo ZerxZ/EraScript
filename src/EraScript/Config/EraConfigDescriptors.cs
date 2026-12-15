@@ -10,6 +10,9 @@ public sealed record EraConfigVerbDescriptor(
     string Documentation,
     string Snippet);
 
+/// <summary>引用的目标类型与部分工作区的缺省行为。</summary>
+public sealed record EraConfigReference(string Kind, bool AllowEmptyCatalog = false);
+
 /// <summary>由 <c>EraConfigGenerator</c> 自动生成的配置块字段去糖与类型描述符。</summary>
 public sealed record EraConfigFieldDescriptor(
     string Name,
@@ -21,10 +24,20 @@ public sealed record EraConfigFieldDescriptor(
     bool AllowRemoveVerb,
     string Description)
 {
+    /// <summary>未指定时按兼容规则处理 name、title、labels 等字段。</summary>
+    public bool? Localized { get; init; }
     public bool Required { get; init; }
     public (long Min, long Max)? Range { get; init; }
     public (long Min, long Max)? ElementRange { get; init; }
     public (int Min, int Max)? Length { get; init; }
+    public IReadOnlyList<string> AllowedValues { get; init; } = [];
+    public bool IgnoreCase { get; init; }
+    public EraConfigReference? ValueReference { get; init; }
+    public EraConfigReference? KeyReference { get; init; }
+    public EraType? MapValueType { get; init; }
+
+    /// <summary>可移植目录用此标识区分同为 int 的不同数值范围。仅允许内置字面量读取器。</summary>
+    public string? LiteralReader { get; init; }
 
     /// <summary>由源生成器复用水合读取器检查单个字面量，包括集合元素和映射值。</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -64,7 +77,14 @@ public sealed record EraConfigKindDescriptor(
     IReadOnlyDictionary<string, EraConfigFieldDescriptor> Fields,
     IReadOnlyDictionary<string, EraConfigCompositeVerbDescriptor> CompositeVerbs,
     IReadOnlyDictionary<string, EraConfigMapVerbDescriptor> MapEntryVerbs,
-    IReadOnlyList<EraConfigVerbDescriptor> Verbs);
+    IReadOnlyList<EraConfigVerbDescriptor> Verbs)
+{
+    /// <summary>生成器组装好字段、别名和多参数动词后，统一补充各参数的约束。</summary>
+    public EraConfigKindDescriptor WithFieldDocumentation() => this with
+    {
+        Verbs = Verbs.Select(verb => EraConfigVerbs.Document(this, verb)).ToArray()
+    };
+}
 
 /// <summary>
 /// <c>.erc</c> Xmake DSL 表驱动去糖与元数据注册表：

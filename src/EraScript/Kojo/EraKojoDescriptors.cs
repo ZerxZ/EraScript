@@ -56,6 +56,12 @@ public sealed record EraKojoActionCommandDescriptor(
     string SnippetWithoutAt)
 {
     public EraKojoArgumentStyle ArgumentStyle { get; init; }
+    public bool AllowInline { get; init; }
+    public bool SupportsInline => AllowInline && ExposeDirective && !string.IsNullOrEmpty(DirectiveName) &&
+        (ArgumentStyle == EraKojoArgumentStyle.Names || (Signature.Parameters.Count == 0 && !Signature.IsVariadic));
+
+    internal bool AcceptsCount(int count) => count >= Signature.Parameters.Count(p => !p.Optional) &&
+        (Signature.IsVariadic || count <= Signature.Parameters.Count);
 
     internal string[] ReadLiteralArguments(string body) => ArgumentStyle switch
     {

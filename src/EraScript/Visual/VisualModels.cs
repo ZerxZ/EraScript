@@ -4,6 +4,7 @@ namespace EraScript.Visual;
 
 public sealed class VisualDiagnosticDto
 {
+    public string? SourceFile { get; set; }
     public string Code { get; set; } = "";
     public string Severity { get; set; } = "Error";
     public string Message { get; set; } = "";
@@ -16,11 +17,18 @@ public sealed class VisualDiagnosticDto
 public sealed class ErkVisualDocument
 {
     internal Semantics.HostTypeCatalog? SourceCatalog { get; init; }
+    internal IReadOnlyList<Ast.KojoLocal> Locals { get; set; } = [];
+    internal IReadOnlyList<Ast.KojoStateDecl> States { get; set; } = [];
+    public List<string> StateDeclarations { get; set; } = [];
+    internal Dictionary<string, ErkVisualDocument> Fragments { get; } = new(StringComparer.Ordinal);
     public string FilePath { get; set; } = "";
     public string? BoundCharacter { get; set; }
     public List<string> HeaderComments { get; set; } = [];
+    public IReadOnlyList<string> FileTags { get; set; } = [];
     public List<string> Imports { get; set; } = [];
     public Dictionary<string, string> Texts { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> SpeakerAliases { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> AliasExpressions { get; set; } = new(StringComparer.Ordinal);
     public List<ErkVisualSection> Sections { get; set; } = [];
     public List<VisualDiagnosticDto> Diagnostics { get; set; } = [];
     public VisualFlowGraph FlowGraph { get; set; } = new();
@@ -43,8 +51,12 @@ public sealed class ErkVisualSection
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "main";
+    public bool IsFragment { get; set; }
+    public bool IsPreset { get; set; }
+    internal string Header => IsPreset ? "@PRESET " : IsFragment ? "@FRAGMENT " : "@KOJO ";
     public List<string> Parameters { get; set; } = [];
     public List<ErkVisualAttribute> Attributes { get; set; } = [];
+    public IReadOnlyList<string> EventTags { get; internal set; } = [];
     public List<ErkVisualBlock> Blocks { get; set; } = [];
     public int StartLine { get; set; } = 1;
 }
@@ -54,7 +66,7 @@ public sealed class ErkVisualBlock
     public string Id { get; set; } = "";
     /// <summary>
     /// 块类型：<c>narration</c> | <c>speaker</c> | <c>dialogue</c> | <c>action</c> | <c>action_block</c> |
-    /// <c>condition</c> | <c>choice_group</c> | <c>return</c> | <c>comment</c>
+    /// <c>condition</c> | <c>while</c> | <c>choice_group</c> | <c>return</c> | <c>comment</c>
     /// </summary>
     public string Kind { get; set; } = "narration";
     public int Line { get; set; }
@@ -84,6 +96,8 @@ public sealed class ErkConditionBranch
     public string Id { get; set; } = "";
     /// <summary>条件表达式；为空或 null 表示 ELSE 分支。</summary>
     public string? Condition { get; set; }
+    /// <summary>随机池中，null 表示单行候选，空字符串表示无参数的 @CASE。</summary>
+    public string? CaseHeader { get; set; }
     public int Line { get; set; }
     public List<ErkVisualBlock> Blocks { get; set; } = [];
 }
@@ -93,6 +107,7 @@ public sealed class ErkChoiceItem
     public string Id { get; set; } = "";
     public string ChoiceId { get; set; } = "";
     public string Label { get; set; } = "";
+    public string? TagsSource { get; set; }
     public string? When { get; set; }
     public string? Lock { get; set; }
     public string? Reason { get; set; }
@@ -112,7 +127,7 @@ public sealed class VisualFlowNode
 {
     public string Id { get; set; } = "";
     public string? BlockId { get; set; }
-    /// <summary><c>section</c> | <c>dialogue</c> | <c>narration</c> | <c>action</c> | <c>condition</c> | <c>choice</c> | <c>return</c></summary>
+    /// <summary><c>section</c> | <c>dialogue</c> | <c>narration</c> | <c>action</c> | <c>condition</c> | <c>while</c> | <c>choice</c> | <c>return</c></summary>
     public string Kind { get; set; } = "dialogue";
     public string Title { get; set; } = "";
     public string Subtitle { get; set; } = "";
@@ -140,11 +155,14 @@ public sealed class ErkStageSnapshot
     public string SectionName { get; set; } = "";
     public string Background { get; set; } = "default_stage";
     public string? Transition { get; set; }
+    public double TransitionSeconds { get; set; }
     public string? Bgm { get; set; }
     public string? Voice { get; set; }
     public string? Title { get; set; }
     public string? Caption { get; set; }
     public double CameraZoom { get; set; } = 1.0;
+    public string CameraAnchor { get; set; } = "center";
+    public double CameraSeconds { get; set; }
     public List<StageCharacterState> CharactersOnStage { get; set; } = [];
     public string? SpeakerKey { get; set; }
     public string? SpeakerName { get; set; }
@@ -162,6 +180,11 @@ public sealed class StageCharacterState
     public string Expression { get; set; } = "normal";
     public string? Position { get; set; }
     public bool IsSpeaking { get; set; }
+    public string? Motion { get; set; }
+    public double MotionSeconds { get; set; }
+    public double MoveSeconds { get; set; }
+    public string Appearance { get; set; } = "default";
+    public double AppearanceSeconds { get; set; }
 }
 
 public sealed class StageChoicePreview

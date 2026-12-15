@@ -19,6 +19,7 @@ public sealed class EraDiagnosticsGenerator : IIncrementalGenerator
     private static readonly DiagnosticDescriptor Construction = Rule("ERAGEN006", "无法构造对象", "无法为 '{0}' 找到参数可映射的公共构造函数");
     internal static readonly DiagnosticDescriptor Directive = Rule("ERAGEN007", "口上指令重复", "口上指令或别名 '{0}' 重复");
     private static readonly DiagnosticDescriptor Formatter = Rule("ERAGEN008", "不支持的序列化形状", "无法为 '{0}' 生成格式化器，请使用受支持的集合或 [EraIgnore]");
+    private static readonly DiagnosticDescriptor Constraint = Rule("ERAGEN009", "配置约束无效", "配置字段 '{0}' 的约束无效。{1}");
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -55,6 +56,10 @@ public sealed class EraDiagnosticsGenerator : IIncrementalGenerator
             foreach (var p in properties)
             {
                 if (kind == "Config" && p.SetMethod?.IsInitOnly == true) Report(Unsupported, p);
+                if (kind == "Config")
+                    EraConfigGenerator.CheckRules(p, (attr, reason) => errors.Add(Diagnostic.Create(Constraint,
+                        attr.ApplicationSyntaxReference?.GetSyntax().GetLocation() ?? p.Locations.FirstOrDefault(),
+                        p.Name, reason)));
                 if (kind == "Config" && FindAttribute(p, "ConfigKey") is not null) continue;
                 string name = FirstString(FindAttribute(p, "Name")) ?? ToSnakeCase(p.Name);
                 if (!names.Add(name)) Report(kind == "Config" ? Field : Duplicate, p, name);

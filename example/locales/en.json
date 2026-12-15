@@ -1,0 +1,20 @@
+[
+  {
+    "key": "kojo.aria.opening.text.greeting",
+    "original": "早安！靠窗的位置给你留着呢。",
+    "translation": "Good morning! I saved you the window seat.",
+    "context": ""
+  },
+  {
+    "key": "kojo.aria.opening.text.menu.latte",
+    "original": "点一杯焦糖拿铁",
+    "translation": "Order a caramel latte",
+    "context": ""
+  },
+  {
+    "key": "kojo.aria.opening.line.cafe.serve",
+    "original": "{table_number} 号桌，久等了，{player}，请慢用！",
+    "translation": "Table {table_number}! Thanks for waiting, {player}. Enjoy!",
+    "context": ""
+  }
+]

@@ -2,6 +2,7 @@ using System.Globalization;
 using EraScript.CodeGen;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
+using EraScript.Kojo;
 using EraScript.Runtime.Abstractions;
 using EraScript.Runtime.CoreStd;
 using EraScript.Runtime.Workspace;
@@ -34,6 +35,7 @@ public sealed class EraRuntime : IDisposable
     private readonly Stack<string> _executingFileStack = new();
     private EraBuildDslGlobals? _buildDsl;
     private IEraFileSystem? _fileSystem;
+    private (Packaging.EraBundle Bundle, string From)? _loadingEntry;
     private Func<string, string?>? _moduleResolver;
     private Func<EraSayRequest, CancellationToken, ValueTask>? _sayHandler;
 
@@ -41,20 +43,32 @@ public sealed class EraRuntime : IDisposable
 
     /// <summary>与 State 共用同一裸机和生命周期，供跨后端组件的 InstallToBackend 使用。</summary>
     public IEraLuaBackend Backend { get; }
+    public EraStoryState StoryState { get; }
     public EraCompiler Compiler => _compiler;
     public IEraFileSystem? FileSystem => _fileSystem;
     public EraHookRegistry Hooks { get; } = new();
+    public EraEventFilter EventFilter => Hooks.EventFilter;
     public EraConfigRegistry Configs { get; } = new();
     public List<EraSayRequest> SayHistory { get; } = [];
+
+    /// <summary>按事件标识分发。过滤或已消耗的候选会让位给同一事件的下一个段落。</summary>
+    public ValueTask<int> InvokeEventAsync(string eventId, LuaValue[]? args = null,
+        bool stopOnHandled = true, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventId);
+        return Hooks.InvokeAsync(State, "Event", args, entry => entry.EventId == eventId, stopOnHandled, ct);
+    }
 
     public EraRuntime(HostTypeCatalog? catalog = null)
     {
         // 裸机沙箱：不调用 OpenStandardLibraries()，彻底零 Lua 标准库暴露！
         var backend = new LuaCSharpBackend();
         Backend = backend;
+        StoryState = new EraStoryState(backend);
         _state = backend.State;
         _compiler = new EraCompiler(catalog ?? HostTypeCatalog.CreateDefault());
         InstallRuntimeIntrinsics();
+        EventFilter.Install(backend);
     }
 
     /// <summary>
@@ -393,20 +407,28 @@ public sealed class EraRuntime : IDisposable
     /// 若编译期存在错误且 <paramref name="throwOnCompileErrors"/> 为真，抛出 <see cref="EraCompilationException"/>；
     /// 若运行期报错，自动通过 <see cref="EraSourceMap"/> 将报错行号还原为原始源文件行号。
     /// </summary>
-    public async ValueTask<(EraCompileResult CompileResult, LuaValue[] ReturnValues)> ExecuteAsync(
+    public ValueTask<(EraCompileResult CompileResult, LuaValue[] ReturnValues)> ExecuteAsync(
         string eraSource,
         string filePath = "<eval>.ers",
         bool throwOnCompileErrors = true,
         CancellationToken ct = default,
         bool strictFileSeparation = false)
+        => ExecuteSourceAsync(eraSource, filePath, throwOnCompileErrors, ct, strictFileSeparation, importing: false);
+
+    private async ValueTask<(EraCompileResult CompileResult, LuaValue[] ReturnValues)> ExecuteSourceAsync(
+        string eraSource, string filePath, bool throwOnCompileErrors, CancellationToken ct,
+        bool strictFileSeparation, bool importing)
     {
         var compiled = _compiler.Compile(
             eraSource,
             filePath,
             emitOptions: EraEmitOptions.ForTarget(LuaTarget.Lua52, emitSandboxGuard: _sandboxGuard.IsEnabled),
+            fragmentResolver: _moduleResolver,
             strictFileSeparation: strictFileSeparation,
             fileSystem: _fileSystem,
             enforceWorkspaceBoundary: _fileSystem is not null);
+        if (importing && compiled.FileKind == EraScript.Ast.EraFileKind.Kojo && compiled.Ast is not { IsFragmentLibrary: true })
+            throw new InvalidOperationException($"只能导入独立的 @FRAGMENT 库：{filePath}");
         if (!compiled.Success)
         {
             if (throwOnCompileErrors)
@@ -626,6 +648,12 @@ public sealed class EraRuntime : IDisposable
         _state.Environment["__era_import"] = new LuaFunction(async (ctx, ct) =>
         {
             string modulePath = ctx.GetArgument<string>(0);
+            if (_loadingEntry is { } entry && entry.Bundle.ResolveFragment(modulePath, entry.From) is { } library)
+            {
+                if (!_moduleCache.TryGetValue(library, out var fragments))
+                    throw new InvalidDataException($"片段库 {library} 必须在 {entry.From} 之前加载。");
+                return ctx.Return(fragments);
+            }
             string? currentFile = _executingFileStack.Count > 0 ? _executingFileStack.Peek() : null;
             string cacheKey = modulePath;
             string? source;
@@ -678,7 +706,7 @@ public sealed class EraRuntime : IDisposable
             }
             else
             {
-                var (_, results) = await ExecuteAsync(source, cacheKey, throwOnCompileErrors: true, ct);
+                var (_, results) = await ExecuteSourceAsync(source, cacheKey, true, ct, strictFileSeparation: false, importing: true);
                 exported = results.Length > 0 ? results[0] : new LuaTable();
             }
 
@@ -799,10 +827,14 @@ public sealed class EraRuntime : IDisposable
         foreach (var entry in bundle.Entries)
         {
             _sourceMaps[entry.VirtualPath] = entry.SourceMap;
+            var previous = _loadingEntry;
+            _loadingEntry = (bundle, entry.VirtualPath);
             _executingFileStack.Push(entry.VirtualPath);
             try
             {
                 var retVals = await _state.DoStringAsync(entry.LuaCode, chunkName: entry.VirtualPath, ct);
+                if (entry.IsFragmentLibrary && retVals.Length > 0)
+                    _moduleCache[entry.VirtualPath] = retVals[0];
                 if (entry.FileKind == Ast.EraFileKind.Script && retVals.Length > 0)
                 {
                     _moduleCache[entry.VirtualPath] = retVals[0];
@@ -816,6 +848,7 @@ public sealed class EraRuntime : IDisposable
             }
             finally
             {
+                _loadingEntry = previous;
                 if (_executingFileStack.Count > 0) _executingFileStack.Pop();
             }
         }

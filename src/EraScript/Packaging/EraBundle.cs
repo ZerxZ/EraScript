@@ -2,6 +2,8 @@ using System.Text;
 using EraScript.Ast;
 using EraScript.CodeGen;
 using EraScript.Diagnostics;
+using EraScript.FileSystem;
+using EraScript.Kojo;
 using EraScript.Workspace;
 
 namespace EraScript.Packaging;
@@ -13,6 +15,11 @@ public sealed record EraBundleEntry(
     EraSourceMap SourceMap)
 {
     public IReadOnlyList<KojoTextDecl> KojoTexts { get; init; } = [];
+    public IReadOnlyList<string> KojoFileTags { get; init; } = [];
+    public bool IsFragmentLibrary { get; init; }
+
+    public IReadOnlyList<KojoTextDecl> GetVisibleKojoTexts(EraEventFilter filter) =>
+        filter.Allows(KojoFileTags) ? KojoTexts : [];
 }
 
 /// <summary>
@@ -24,17 +31,26 @@ public sealed class EraBundle
     private static readonly byte[] Magic = "ERAB"u8.ToArray();
     private const byte OriginalVersion = 1;
     private const byte TextVersion = 2;
+    private const byte FragmentVersion = 3;
+    private const byte FileTagVersion = 4;
+    private readonly HashSet<string> _fragments;
 
     public EraBundle(string workspaceName, LuaTarget targetLua, IReadOnlyList<EraBundleEntry> entries)
     {
         WorkspaceName = workspaceName;
         TargetLua = targetLua;
         Entries = entries;
+        _fragments = entries.Where(e => e.IsFragmentLibrary).Select(e => e.VirtualPath).ToHashSet(StringComparer.Ordinal);
     }
 
     public string WorkspaceName { get; }
     public LuaTarget TargetLua { get; }
     public IReadOnlyList<EraBundleEntry> Entries { get; }
+
+    /// <summary>按导入方在包内的位置解析，允许不同目录各有一份同名片段库。</summary>
+    public string? ResolveFragment(string specifier, string from) =>
+        _fragments.Count > 0 && specifier.EndsWith(".erk", StringComparison.OrdinalIgnoreCase)
+            ? ImportCandidates.FindInProject(specifier, from, _fragments) : null;
 
     public static EraBundle FromBuildResult(EraWorkspaceBuildResult buildResult, LuaTarget targetLua = LuaTarget.Lua54)
     {
@@ -53,6 +69,8 @@ public sealed class EraBundle
                 u.CompileResult.LuaCode,
                 u.CompileResult.SourceMap)
             {
+                IsFragmentLibrary = u.CompileResult.Ast is { IsFragmentLibrary: true },
+                KojoFileTags = u.CompileResult.KojoFileTags,
                 KojoTexts = u.CompileResult.KojoTexts.ToArray()
             });
         }
@@ -66,8 +84,11 @@ public sealed class EraBundle
         using var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
 
         bw.Write(Magic);
-        // 没有静态正文时保持旧版字节布局，旧宿主仍可直接加载。
-        byte version = Entries.Any(e => e.KojoTexts.Count != 0) ? TextVersion : OriginalVersion;
+        // 仅声明了文件级标签的项目需要 v4，其余保持原有布局。
+        byte version = Entries.Any(e => e.KojoFileTags.Count > 0) ? FileTagVersion
+            : _fragments.Count > 0 ? FragmentVersion
+            : Entries.Any(e => e.KojoTexts.Count != 0) ? TextVersion
+            : OriginalVersion;
         bw.Write(version);
         bw.Write((byte)TargetLua);
         bw.Write(WorkspaceName);
@@ -97,6 +118,12 @@ public sealed class EraBundle
             }
 
             if (version >= TextVersion) WriteKojoTexts(bw, entry.KojoTexts);
+            if (version >= FragmentVersion) bw.Write(entry.IsFragmentLibrary);
+            if (version >= FileTagVersion)
+            {
+                bw.Write(entry.KojoFileTags.Count);
+                foreach (string tag in entry.KojoFileTags) bw.Write(tag);
+            }
         }
 
         bw.Flush();
@@ -116,9 +143,9 @@ public sealed class EraBundle
 
         _ = br.ReadBytes(4); // Magic
         byte ver = br.ReadByte();
-        if (ver is not (OriginalVersion or TextVersion))
+        if (ver is < OriginalVersion or > FileTagVersion)
         {
-            throw new InvalidDataException($"不支持的 EraBundle 格式版本: {ver}（当前支持 {OriginalVersion} 和 {TextVersion}）。");
+            throw new InvalidDataException($"不支持的 EraBundle 格式版本: {ver}（当前支持 {OriginalVersion} 到 {FileTagVersion}）。");
         }
 
         var target = (LuaTarget)br.ReadByte();
@@ -152,11 +179,29 @@ public sealed class EraBundle
 
             entries.Add(new EraBundleEntry(vPath, kind, luaCode, map)
             {
-                KojoTexts = ver >= TextVersion ? ReadKojoTexts(br, vPath) : []
+                KojoTexts = ver >= TextVersion ? ReadKojoTexts(br, vPath) : [],
+                IsFragmentLibrary = ver >= FragmentVersion && br.ReadBoolean(),
+                KojoFileTags = ver >= FileTagVersion ? ReadFileTags(br, vPath) : []
             });
         }
 
         return new EraBundle(wsName, target, entries);
+    }
+
+    private static IReadOnlyList<string> ReadFileTags(BinaryReader reader, string path)
+    {
+        int count = reader.ReadInt32();
+        if (count < 0) throw new InvalidDataException($"{path} 的 @FILE_TAGS 数量无效。");
+        if (count == 0) return [];
+        var tags = new List<string>();
+        for (int i = 0; i < count; i++)
+        {
+            string tag = reader.ReadString();
+            if (string.IsNullOrWhiteSpace(tag) || tag.Any(char.IsControl))
+                throw new InvalidDataException($"{path} 的 @FILE_TAGS 内容无效。");
+            tags.Add(tag);
+        }
+        return tags.AsReadOnly();
     }
 
     private static void WriteKojoTexts(BinaryWriter writer, IReadOnlyList<KojoTextDecl> texts)

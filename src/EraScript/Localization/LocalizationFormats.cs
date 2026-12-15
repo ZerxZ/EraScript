@@ -37,13 +37,19 @@ public static partial class LocalizationCodec
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, null),
     };
 
-    public static IReadOnlyList<ParaTranzEntry> Deserialize(string content, LocalizationFormat format) => format switch
+    public static IReadOnlyList<ParaTranzEntry> Deserialize(string content, LocalizationFormat format) =>
+        Deserialize(content, format, strict: false);
+
+    /// <summary>增量比较时启用 strict，避免把损坏的文件解释成空表或缺失的译文。</summary>
+    public static IReadOnlyList<ParaTranzEntry> Deserialize(string content, LocalizationFormat format, bool strict) => format switch
     {
+        LocalizationFormat.ParaTranzJson when strict && !content.AsSpan().TrimStart().StartsWith("[", StringComparison.Ordinal)
+            => throw new InvalidDataException("ParaTranz JSON 需要词条数组。"),
         LocalizationFormat.ParaTranzJson => ParaTranzExtractor.FromJson(content),
-        LocalizationFormat.GettextPo => FromPo(content),
-        LocalizationFormat.Csv => FromCsv(content),
-        LocalizationFormat.Tsv => FromTsv(content),
-        LocalizationFormat.GodotCsv => FromGodotCsv(content),
+        LocalizationFormat.GettextPo => ReadPo(content, strict),
+        LocalizationFormat.Csv => FromDelimited(content, ',', strict),
+        LocalizationFormat.Tsv => FromDelimited(content, '\t', strict),
+        LocalizationFormat.GodotCsv => ReadGodotCsv(content, strict),
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, null),
     };
 
@@ -124,7 +130,9 @@ public static partial class LocalizationCodec
         return sb.ToString();
     }
 
-    public static IReadOnlyList<ParaTranzEntry> FromPo(string poContent)
+    public static IReadOnlyList<ParaTranzEntry> FromPo(string poContent) => ReadPo(poContent, strict: false);
+
+    private static IReadOnlyList<ParaTranzEntry> ReadPo(string poContent, bool strict)
     {
         var entries = new List<ParaTranzEntry>();
         var contextLines = new List<string>();
@@ -133,11 +141,23 @@ public static partial class LocalizationCodec
         StringBuilder? msgstr = null;
         int stage = 0;
         string? activeField = null;
+        bool hasRecord = false;
+        int lineNumber = 0;
+
+        string ReadValue(string text)
+        {
+            if (strict && (text.Length < 2 || text[0] != '"' || text[^1] != '"'))
+                throw new InvalidDataException($"PO 第 {lineNumber} 行缺少成对引号。");
+            return UnquotePo(text);
+        }
 
         void Flush()
         {
+            if (strict && activeField != null && (msgid == null || msgstr == null))
+                throw new InvalidDataException($"PO 第 {lineNumber} 行附近缺少 msgid 或 msgstr。");
             if (msgid is not null && msgstr is not null)
             {
+                hasRecord = true;
                 string id = msgid.ToString();
                 string str = msgstr.ToString();
                 // 跳过文件头元信息块（msgctxt 为空且 msgid 为空）
@@ -164,6 +184,7 @@ public static partial class LocalizationCodec
         string? rawLine;
         while ((rawLine = reader.ReadLine()) is not null)
         {
+            lineNumber++;
             string line = rawLine.Trim();
             if (line.Length == 0)
             {
@@ -197,29 +218,35 @@ public static partial class LocalizationCodec
 
             if (line.StartsWith("msgctxt ", StringComparison.Ordinal))
             {
-                msgctxt = UnquotePo(line[8..].Trim());
+                if (strict && activeField != null) Flush();
+                msgctxt = ReadValue(line[8..].Trim());
                 activeField = "msgctxt";
             }
             else if (line.StartsWith("msgid ", StringComparison.Ordinal))
             {
-                msgid = new StringBuilder(UnquotePo(line[6..].Trim()));
+                if (strict && msgid != null) Flush();
+                msgid = new StringBuilder(ReadValue(line[6..].Trim()));
                 activeField = "msgid";
             }
             else if (line.StartsWith("msgstr ", StringComparison.Ordinal))
             {
-                msgstr = new StringBuilder(UnquotePo(line[7..].Trim()));
+                if (strict && (msgid == null || msgstr != null))
+                    throw new InvalidDataException($"PO 第 {lineNumber} 行的 msgstr 缺少对应的 msgid。");
+                msgstr = new StringBuilder(ReadValue(line[7..].Trim()));
                 activeField = "msgstr";
             }
-            else if (line.StartsWith('"'))
+            else if (line.StartsWith('"') && activeField != null)
             {
-                string cont = UnquotePo(line);
+                string cont = ReadValue(line);
                 if (activeField == "msgctxt") msgctxt = (msgctxt ?? "") + cont;
                 else if (activeField == "msgid" && msgid is not null) msgid.Append(cont);
                 else if (activeField == "msgstr" && msgstr is not null) msgstr.Append(cont);
             }
+            else if (strict) throw new InvalidDataException($"PO 第 {lineNumber} 行不是支持的单数词条。");
         }
 
         Flush();
+        if (strict && !hasRecord) throw new InvalidDataException("PO 缺少文件头或有效词条。");
         return entries;
     }
 
@@ -261,9 +288,12 @@ public static partial class LocalizationCodec
         return sb.ToString();
     }
 
-    public static IReadOnlyList<ParaTranzEntry> FromGodotCsv(string csvContent)
+    public static IReadOnlyList<ParaTranzEntry> FromGodotCsv(string csvContent) => ReadGodotCsv(csvContent, strict: false);
+
+    private static IReadOnlyList<ParaTranzEntry> ReadGodotCsv(string csvContent, bool strict)
     {
-        var rows = ParseDelimitedRows(csvContent, ',');
+        var rows = ParseDelimitedRows(csvContent, ',', strict);
+        if (strict) CheckTable(rows, godot: true);
         var entries = new List<ParaTranzEntry>();
         for (int i = 1; i < rows.Count; i++)
         {
@@ -343,9 +373,34 @@ public static partial class LocalizationCodec
         return sb.ToString();
     }
 
-    private static IReadOnlyList<ParaTranzEntry> FromDelimited(string content, char delimiter)
+    private static void CheckTable(List<List<string>> rows, bool godot)
     {
-        var rows = ParseDelimitedRows(content, delimiter);
+        if (rows.Count == 0) throw new InvalidDataException("缺少本地化表头。");
+        var header = rows[0];
+        if (godot)
+        {
+            if (header.Count != 3 || !header[0].Equals("keys", StringComparison.OrdinalIgnoreCase)
+                || header.Any(string.IsNullOrWhiteSpace))
+                throw new InvalidDataException("Godot CSV 需要 keys、原文语言和单个目标语言三列。");
+        }
+        else
+        {
+            var names = header.Select(name => name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (names.Count != header.Count || !names.IsSupersetOf(["key", "original", "translation"]))
+                throw new InvalidDataException("CSV/TSV 表头需要 key、original、translation 且列名不能重复。");
+        }
+        for (int i = 1; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.Count != header.Count && row is not [""])
+                throw new InvalidDataException($"第 {i + 1} 行列数与表头不一致。");
+        }
+    }
+
+    private static IReadOnlyList<ParaTranzEntry> FromDelimited(string content, char delimiter, bool strict = false)
+    {
+        var rows = ParseDelimitedRows(content, delimiter, strict);
+        if (strict) CheckTable(rows, godot: false);
         var entries = new List<ParaTranzEntry>();
         if (rows.Count <= 1) return entries;
 
@@ -354,8 +409,8 @@ public static partial class LocalizationCodec
         int keyCol = FindCol(header, "key", 0);
         int origCol = FindCol(header, "original", 1);
         int transCol = FindCol(header, "translation", 2);
-        int ctxCol = FindCol(header, "context", 3);
-        int stageCol = FindCol(header, "stage", 4);
+        int ctxCol = FindCol(header, "context", strict ? -1 : 3);
+        int stageCol = FindCol(header, "stage", strict ? -1 : 4);
 
         for (int i = 1; i < rows.Count; i++)
         {
@@ -365,7 +420,10 @@ public static partial class LocalizationCodec
             string orig = GetCell(r, origCol);
             string trans = GetCell(r, transCol);
             string ctx = GetCell(r, ctxCol);
-            int stage = int.TryParse(GetCell(r, stageCol), NumberStyles.Integer, CultureInfo.InvariantCulture, out int st) ? st : 0;
+            string stageText = GetCell(r, stageCol);
+            if (!int.TryParse(stageText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int stage)
+                && strict && !string.IsNullOrWhiteSpace(stageText))
+                throw new InvalidDataException($"第 {i + 1} 行 stage 需要整数。");
             entries.Add(new ParaTranzEntry(key, orig, trans, ctx, stage));
         }
 
@@ -411,7 +469,7 @@ public static partial class LocalizationCodec
         return "\"" + value.Replace("\"", "\"\"") + "\"";
     }
 
-    private static List<List<string>> ParseDelimitedRows(string content, char delimiter)
+    private static List<List<string>> ParseDelimitedRows(string content, char delimiter, bool strict)
     {
         if (delimiter == '\t')
         {
@@ -472,6 +530,7 @@ public static partial class LocalizationCodec
             }
         }
 
+        if (strict && inQuotes) throw new InvalidDataException("CSV 存在未闭合的引号。");
         if (cell.Length > 0 || row.Count > 0)
         {
             row.Add(cell.ToString());

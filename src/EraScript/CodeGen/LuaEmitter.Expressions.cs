@@ -13,6 +13,7 @@ public sealed partial class LuaEmitter
         IntLiteralExpr i => i.Value.ToString(CultureInfo.InvariantCulture),
         FloatLiteralExpr f => f.Value.ToString("R", CultureInfo.InvariantCulture),
         BoolLiteralExpr b => b.Value ? "true" : "false",
+        EventTagCheckExpr check => EmitEventTagCheck(check.Tags),
         StringLiteralExpr s => Quote(s.Value),
         NullLiteralExpr => "nil",
         ThisExpr => "self",
@@ -93,7 +94,13 @@ public sealed partial class LuaEmitter
         return $"__era_spread_array({{ {string.Join(", ", parts)} }})";
     }
 
-    private string EmitObjectLiteral(ObjectLiteralExpr obj) => EmitObjectEntries(obj.Entries);
+    private string EmitObjectLiteral(ObjectLiteralExpr obj)
+    {
+        string fields = EmitObjectEntries(obj.Entries);
+        // 保留连续的选项下标。关闭时不求值文案插值、条件或锁定原因。
+        return obj.ChoiceTags.Count == 0 ? fields
+            : $"({EmitEventTagCheck(obj.ChoiceTags)} and {fields} or {{ when = false }})";
+    }
 
     private string EmitObjectEntries(IReadOnlyList<ObjectEntry> entries)
     {
@@ -116,6 +123,9 @@ public sealed partial class LuaEmitter
         string condClose = comp.Condition is not null ? " end" : "";
         return $"(function() local {resVar} = {{}} for _, {comp.VarName} in __era_iter({EmitExpr(comp.Iterable)}) do {condOpen}{resVar}[#{resVar} + 1] = {EmitExpr(comp.Projection)}{condClose} end return {resVar} end)()";
     }
+
+    private static string EmitEventTagCheck(IReadOnlyList<string> tags) =>
+        $"__era_tags_enabled({string.Join(", ", tags.Select(Quote))})";
 
     private string EmitBinary(BinaryExpr b)
     {
@@ -433,6 +443,8 @@ public sealed partial class LuaEmitter
 
     private string EmitCall(CallExpr call)
     {
+        if (_typeInfo.FragmentArguments.TryGetValue(call, out var bound))
+            return $"{EmitExpr(call.Callee)}({EmitCallArgs(bound)})";
         if (call.IsKojoChoice) return EmitKojoChoice(call);
         // 原生 Lua 冒号调用 obj:method(args) 直接保持冒号调用语义
         if (call.IsColonCall && call.Callee is MemberExpr { IsOptional: false } colonMem)

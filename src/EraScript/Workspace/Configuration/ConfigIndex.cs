@@ -50,7 +50,7 @@ internal sealed class ConfigIndex(HostTypeCatalog catalog, bool autoIncludeDefau
         }
 
         project?.Publish();
-        new ConfigIntegrityValidator(catalog, diagnostics).Validate(files);
+        new ConfigIntegrityValidator(catalog, diagnostics).Validate(files, inherited, bases);
         return inherited.ToDictionary(pair => pair.Key, pair => new ResolvedConfig(pair.Value, bases),
             StringComparer.OrdinalIgnoreCase);
     }

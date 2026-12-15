@@ -258,5 +258,26 @@ internal static class ScriptSyntax
         _ => "any",
     };
 
+    internal static bool TryGetWordRangeAt(string line, int col, out string word, out int start, out int end)
+    {
+        col = Math.Clamp(col, 0, line.Length);
+        if (col == line.Length && col > 0 && IsIdentChar(line[col - 1])) col--;
+        else if (col > 0 && col < line.Length && !IsIdentChar(line[col]) && IsIdentChar(line[col - 1])) col--;
+
+        if (col >= line.Length || !IsIdentChar(line[col]))
+        {
+            word = "";
+            start = end = col;
+            return false;
+        }
+
+        start = col;
+        while (start > 0 && IsIdentChar(line[start - 1])) start--;
+        end = col + 1;
+        while (end < line.Length && IsIdentChar(line[end])) end++;
+        word = line[start..end];
+        return word.Length > 0;
+    }
+
     internal static bool IsIdentChar(char c) => c == '_' || char.IsLetterOrDigit(c);
 }

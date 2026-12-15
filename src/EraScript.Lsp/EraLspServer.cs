@@ -50,6 +50,7 @@ public static class EraLspServer
                 .WithHandler<EraDefinitionHandler>()
                 .WithHandler<EraReferencesHandler>()
                 .WithHandler<EraRenameHandler>()
+                .WithHandler<EraCodeActionHandler>()
                 .WithHandler<EraDocumentFormattingHandler>()
                 .WithHandler<EraSignatureHelpHandler>()
                 .WithHandler<EraDocumentSymbolHandler>()

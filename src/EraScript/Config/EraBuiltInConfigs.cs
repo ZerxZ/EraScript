@@ -108,6 +108,7 @@ public sealed partial class EraCharaConfig
         ValueParam = "affinity",
         Description = "设置与单个角色的关系相性",
         Snippet = "set_relation(${1:aria}, ${2:100})")]
+    [EraReference("chara", MapKey = true, AllowEmptyCatalog = true)]
     public Dictionary<string, int> Relations { get; set; } = new(StringComparer.Ordinal);
 
     [EraConfigField(Description = "设置初始好感度", Snippet = "set_favor(${1:0})")]
@@ -131,6 +132,7 @@ public sealed partial class EraCharaConfig
         SymbolicValue = true,
         Description = "设置单个时段的所在地点",
         Snippet = "set_schedule_slot(${1|morning,afternoon,evening,night|}, ${2:counter})")]
+    [EraReference("location", AllowEmptyCatalog = true)]
     public Dictionary<string, string> Schedule { get; set; } = new(StringComparer.Ordinal);
 }
 
@@ -170,10 +172,8 @@ public sealed partial class EraTalentConfig
     [EraConfigField(Description = "设置显示排序权重", Snippet = "set_order(${1:10})")]
     public int Order { get; set; }
 
-    [EraConfigField(
-        Symbolic = true,
-        Description = "设置素質形态：bool / graded / enum（免引号）",
-        Snippet = "set_kind(${1|bool,graded,enum|})")]
+    [EraConfigField(Symbolic = true, Description = "设置素質形态（int 兼容 graded）")]
+    [EraAllowedValues("bool", "graded", "enum", "int", IgnoreCase = true)]
     public string? Kind { get; set; }
 
     [EraConfigField(Description = "设置 graded 素質最小值下限", Snippet = "set_min(${1:-1})")]
@@ -241,16 +241,12 @@ public sealed partial class EraFlagConfig
     [EraConfigField(Description = "设置标志显示名称", Snippet = "set_name(\"${1:名称}\")")]
     public string? Name { get; set; }
 
-    [EraConfigField(
-        Symbolic = true,
-        Description = "设置作用域（global / chara / session，免引号）",
-        Snippet = "set_scope(${1|global,chara,session|})")]
+    [EraConfigField(Symbolic = true, Description = "设置标志作用域")]
+    [EraAllowedValues("global", "chara", "session", IgnoreCase = true)]
     public string Scope { get; set; } = "global";
 
-    [EraConfigField(
-        Symbolic = true,
-        Description = "设置标志类型（bool / int / float / string，免引号）",
-        Snippet = "set_type(${1|bool,int,float,string|})")]
+    [EraConfigField(Symbolic = true, Description = "设置标志类型")]
+    [EraAllowedValues("bool", "int", "float", "string", IgnoreCase = true)]
     public string? Type { get; set; }
 
     [EraConfigField(Symbolic = true, Description = "设置默认值", Snippet = "set_default(${1:false})")]
@@ -261,14 +257,7 @@ public sealed partial class EraFlagConfig
 
     public EraFlagDefinition ToFlagDefinition(ConfigDecl cfg)
     {
-        EraType valueType = (Type?.ToLowerInvariant()) switch
-        {
-            "bool" => EraType.Bool,
-            "int" => EraType.Int,
-            "float" => EraType.Float,
-            "string" => EraType.String,
-            _ => EraType.Any,
-        };
+        EraType valueType = ResolveType(Type) ?? EraType.Any;
 
         if (valueType == EraType.Any)
         {
@@ -281,6 +270,15 @@ public sealed partial class EraFlagConfig
 
         return new EraFlagDefinition(Key, Scope.ToLowerInvariant(), valueType, Name);
     }
+
+    internal static EraType? ResolveType(string? type) => type?.ToLowerInvariant() switch
+    {
+        "bool" => EraType.Bool,
+        "int" => EraType.Int,
+        "float" => EraType.Float,
+        "string" => EraType.String,
+        _ => null,
+    };
 }
 
 /// <summary>
@@ -311,12 +309,14 @@ public sealed partial class EraItemConfig
     public bool Consumable { get; set; } = true;
 
     [EraConfigField(Description = "最大堆叠上限", Snippet = "set_max_stack(${1:99})")]
+    [EraRange(1, int.MaxValue)]
     public int MaxStack { get; set; } = 99;
 
     [EraConfigField(Description = "设置道具说明", Snippet = "set_desc(\"${1:说明}\")")]
     public string Desc { get; set; } = "";
 
     [EraConfigField(Description = "设置价格", Snippet = "set_price(${1:100})")]
+    [EraRange(0, int.MaxValue)]
     public int Price { get; set; }
 
     [EraConfigField(
@@ -353,6 +353,7 @@ public sealed partial class EraLocationConfig
         AllowRemoveVerb = true,
         Description = "覆写相邻可通行地点列表（免引号）",
         Snippet = "set_connections(${1:counter})")]
+    [EraReference("location", AllowEmptyCatalog = true)]
     public List<string> Connections { get; set; } = [];
 
     [EraConfigField(

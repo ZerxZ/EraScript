@@ -23,6 +23,8 @@ public sealed record LspTextEdit(LspRange Range, string NewText);
 
 public sealed record LspWorkspaceEdit(IReadOnlyDictionary<string, IReadOnlyList<LspTextEdit>> Changes);
 
+public sealed record LspCodeAction(string Title, LspWorkspaceEdit Edit);
+
 public sealed record LspDiagnostic(
     LspRange Range,
     int Severity,
@@ -50,7 +52,8 @@ public sealed record LspCompletionItem(
     string? InsertText = null,
     int? InsertTextFormat = null,
     string? SortText = null,
-    string? FilterText = null);
+    string? FilterText = null,
+    LspTextEdit? TextEdit = null);
 
 public sealed record LspCompletionList(bool IsIncomplete, IReadOnlyList<LspCompletionItem> Items);
 

@@ -18,7 +18,7 @@ public abstract partial class EraCaptionCommands
         SnippetWithoutAt = "CAPTION ${1:三天后}")]
     public abstract void Caption(string text);
 
-    [EraKojoCommand("CLEAR", FunctionName = "stage_clear", StageEffect = EraKojoStageEffect.ClearDialogue,
+    [EraKojoCommand("CLEAR", AllowInline = true, FunctionName = "stage_clear", StageEffect = EraKojoStageEffect.ClearDialogue,
         Detail = "清空当前对话框，保留角色、历史和背景", SnippetWithoutAt = "CLEAR")]
     public abstract void Clear();
 }

@@ -1,4 +1,5 @@
 using EraScript.Ast;
+using EraScript.Attributes;
 using EraScript.Diagnostics;
 using EraScript.Kojo;
 
@@ -6,12 +7,50 @@ namespace EraScript.Parsing;
 
 public static partial class ErkKojoParser
 {
+    private static bool IsAlias(EraKojoCatalog rules, string line, out string declaration) =>
+        rules.TryStripDirective(line, EraKojoDirectiveKind.SpeakerAlias, out declaration, allowEmptyTail: true);
+
+    private static void ReadSpeakerAliases(ParserState state)
+    {
+        foreach (var line in state.Lines)
+        {
+            if (line.Indent != 0 || !IsAlias(state.KojoRules, line.Trimmed, out var declaration)) continue;
+            string[] parts = declaration.Split('=', StringSplitOptions.TrimEntries);
+            string[] target = parts.Length == 2 ? parts[1].Split('.') : [];
+            string? error = null;
+            if (target.Length is < 1 or > 2 || !IsSimpleIdent(parts[0]) || !target.All(IsSimpleIdent))
+                error = "发言人别名写作 @ALIAS 店长 = aria 或 @ALIAS 店长 = aria.smile。";
+            else if (parts[0] == "self" || parts[0] == target[0] ||
+                state.Aliases.ContainsKey(target[0]) || state.Aliases.ContainsValue(parts[0]))
+                error = "别名不能覆盖 self、指向自身或串联其他别名。";
+            else if (!state.Aliases.TryAdd(parts[0], target[0]))
+                error = $"发言人别名 {parts[0]} 重复声明。";
+            else
+            {
+                state.AliasSites.Add(new(parts[0], NameSpan(state, line, declaration, parts[0]), Declaration: true));
+                if (target.Length == 2) state.DefaultExpressions.Add(parts[0], target[1]);
+            }
+            if (error is not null)
+                state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, error, state.LineSpan(line)));
+        }
+    }
+
     // 空字段表示沿用外层。没有外层时，省略角色绑定 self，省略表情取 normal。
     internal readonly record struct DialogueCue(string Speaker, string Expression)
     {
-        internal DialogueCue Resolve(DialogueCue? parent, string self) => new(
-            Speaker.Length > 0 ? Speaker : parent?.Speaker ?? self,
-            Expression.Length > 0 ? Expression : parent?.Expression ?? "normal");
+        internal DialogueCue Resolve(DialogueCue? parent, string self, IReadOnlyDictionary<string, string> aliases,
+            IReadOnlyDictionary<string, string> expressions)
+        {
+            string actor = Speaker.Length > 0 ? CanonicalSpeaker(Speaker, aliases) : parent?.Speaker ?? self;
+            if (Expression.Length > 0) return new(actor, Expression);
+            // 合说跟随首位角色的默认表情。嵌套发言沿用已经解析好的外层表情。
+            int comma = Speaker.IndexOf(',');
+            string primary = comma < 0 ? Speaker : Speaker[..comma];
+            return new(actor, parent?.Expression ?? expressions.GetValueOrDefault(primary, "normal"));
+        }
+
+        private static string CanonicalSpeaker(string speaker, IReadOnlyDictionary<string, string> aliases) =>
+            aliases.Count == 0 ? speaker : string.Join(",", speaker.Split(',').Select(id => aliases.GetValueOrDefault(id, id)));
     }
 
     /// <summary>编译、可视化和语言服务共享的发言前缀。空正文代表一个缩进块。</summary>
@@ -76,10 +115,23 @@ public static partial class ErkKojoParser
         string? group = null;
         if (dialogue)
         {
-            var voice = cue.Resolve(parent, "self");
+            if (state.Aliases.Count > 0 && cue.Speaker.Length > 0)
+            {
+                // 合说前缀已去除空格并统一了逗号，源码列应从原始发言人列表读取。
+                int offset = 0;
+                foreach (string speaker in cue.Speaker.Split(','))
+                {
+                    int start = line.Raw.IndexOf(speaker, offset, StringComparison.Ordinal);
+                    if (start < 0) break;
+                    if (state.Aliases.ContainsKey(speaker))
+                        state.AliasSites.Add(new(speaker, new(state.FilePath, line.LineNumber, start + 1, speaker.Length)));
+                    offset = start + speaker.Length;
+                }
+            }
+            var voice = cue.Resolve(parent, "self", state.Aliases, state.DefaultExpressions);
             if (cue.Speaker.Contains(','))
             {
-                var ids = cue.Speaker.Split(',');
+                var ids = voice.Speaker.Split(',');
                 if (ids.Distinct(StringComparer.Ordinal).Count() != ids.Length)
                     state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
                         "同一句合说不能重复指定同一角色。", span));
@@ -93,7 +145,10 @@ public static partial class ErkKojoParser
                 if (body.Count == 0)
                     state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
                         "发言人后需要缩进的台词，或在冒号后直接写台词。", span));
-                statements.AddRange(body);
+                // Lua 也要限制发言块内声明的剧本变量，否则同名变量会覆盖块外的引用。
+                if (body.Any(stmt => stmt is VarDeclStmt && state.LocalSites.Any(v => v.Span.Line == stmt.Span.Line)))
+                    statements.Add(new BlockStmt(body, span));
+                else statements.AddRange(body);
                 return;
             }
 
@@ -110,6 +165,14 @@ public static partial class ErkKojoParser
 
         var metadata = dialogue ? ReadDialogueOptions(state, ref text, span) : null;
         if (group is not null) metadata = KojoSpeakerGroup.Attach(metadata, group, span);
+        if (text.Contains("[@", StringComparison.Ordinal))
+        {
+            int offset = line.Raw.IndexOf(text, StringComparison.Ordinal);
+            EraInlineAction.Project(text, state.KojoRules, error: (index, message) =>
+                state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, message,
+                    offset < 0 ? span : new SourceSpan(state.FilePath, line.LineNumber, offset + index + 1, 2))),
+                parameters: state.ParameterNames);
+        }
         var argument = new EraCallArg(null, BuildErkTextExpr(text, span, state), span);
         EraCallArg[] arguments = metadata is null ? [argument] : [argument, new(null, metadata, span)];
         statements.Add(new ExprStmt(new CallExpr(callee, arguments, false, span), span));

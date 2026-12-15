@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using EraScript.CodeGen;
 using EraScript.Diagnostics;
+using EraScript.Kojo;
 using EraScript.Semantics;
 
 namespace EraScript.Runtime.Abstractions;
@@ -17,6 +18,8 @@ public sealed class EraEngineHookRecord
     public required int Priority { get; init; }
     public required bool Once { get; init; }
     public required object Handler { get; init; }
+    public string? EventId { get; init; }
+    public IReadOnlyList<string> Tags { get; init; } = [];
     public bool HasFired { get; internal set; }
 }
 
@@ -49,11 +52,14 @@ public sealed class EraEngine : IDisposable
     private readonly Dictionary<string, object> _configRegistries = new(StringComparer.Ordinal);
     private readonly EraSandboxGuard _sandboxGuard = new();
     private EraFlowController? _flow;
+    private (Packaging.EraBundle Bundle, string From)? _loadingEntry;
     private Func<string, string?>? _moduleResolver;
     private Func<EraEngineSayRecord, CancellationToken, ValueTask>? _sayHandler;
     private bool _bootstrapped;
 
     public IEraLuaBackend Backend => _backend;
+    public EraStoryState StoryState { get; }
+    public EraEventFilter EventFilter { get; } = new();
     public EraCompiler Compiler => _compiler;
     public LuaTarget TargetLua { get; set; }
     public List<EraEngineSayRecord> SayHistory { get; } = [];
@@ -62,9 +68,11 @@ public sealed class EraEngine : IDisposable
     public EraEngine(IEraLuaBackend backend, HostTypeCatalog? catalog = null)
     {
         _backend = backend;
+        StoryState = new EraStoryState(backend);
         _compiler = new EraCompiler(catalog ?? HostTypeCatalog.CreateDefault());
         TargetLua = backend.TargetLua;
         InstallHostBridgeFunctions();
+        EventFilter.Install(backend);
     }
 
     /// <summary>
@@ -251,12 +259,17 @@ public sealed class EraEngine : IDisposable
         CancellationToken ct = default) =>
         ExecuteAsync(kojoSource, EraRuntimeHelpers.EnsureExtension(filePath, ".erk"), throwOnCompileErrors, ct);
 
-    public async ValueTask<(EraCompileResult CompileResult, object?[] ReturnValues)> ExecuteAsync(
+    public ValueTask<(EraCompileResult CompileResult, object?[] ReturnValues)> ExecuteAsync(
         string eraSource,
         string filePath = "<eval>.ers",
         bool throwOnCompileErrors = true,
         CancellationToken ct = default,
         bool strictFileSeparation = false)
+        => ExecuteSourceAsync(eraSource, filePath, throwOnCompileErrors, ct, strictFileSeparation, importing: false);
+
+    private async ValueTask<(EraCompileResult CompileResult, object?[] ReturnValues)> ExecuteSourceAsync(
+        string eraSource, string filePath, bool throwOnCompileErrors, CancellationToken ct,
+        bool strictFileSeparation, bool importing)
     {
         await EnsureBootstrappedAsync(ct);
 
@@ -264,7 +277,10 @@ public sealed class EraEngine : IDisposable
             eraSource,
             filePath,
             emitOptions: EraEmitOptions.ForTarget(TargetLua, emitSandboxGuard: _sandboxGuard.IsEnabled),
+            fragmentResolver: _moduleResolver,
             strictFileSeparation: strictFileSeparation);
+        if (importing && compiled.FileKind == EraScript.Ast.EraFileKind.Kojo && compiled.Ast is not { IsFragmentLibrary: true })
+            throw new InvalidOperationException($"只能导入独立的 @FRAGMENT 库：{filePath}");
         if (!compiled.Success)
         {
             if (throwOnCompileErrors) throw new EraEngineCompilationException(compiled.Diagnostics);
@@ -301,11 +317,32 @@ public sealed class EraEngine : IDisposable
         }
     }
 
-    public async ValueTask<int> InvokeHooksAsync(
+    public IReadOnlyList<EraEngineHookRecord> GetHooks(string attributeName) =>
+        _hooks.TryGetValue(attributeName, out var list) ? list : [];
+
+    private bool Eligible(EraEngineHookRecord entry) =>
+        !(entry.Once && entry.HasFired) && EventFilter.Allows(entry.Tags);
+
+    public IReadOnlyList<EraEngineHookRecord> GetEligibleHooks(string attributeName) =>
+        GetHooks(attributeName).Where(Eligible).ToArray();
+
+    /// <summary>按事件标识分发。过滤或已消耗的候选会让位给同一事件的下一个段落。</summary>
+    public ValueTask<int> InvokeEventAsync(string eventId, object?[]? args = null,
+        bool stopOnHandled = true, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventId);
+        return DispatchHooksAsync("Event", eventId, args, stopOnHandled, ct);
+    }
+
+    public ValueTask<int> InvokeHooksAsync(
         string attributeName,
         object?[]? args = null,
         bool stopOnHandled = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        DispatchHooksAsync(attributeName, null, args, stopOnHandled, ct);
+
+    private async ValueTask<int> DispatchHooksAsync(string attributeName, string? eventId,
+        object?[]? args, bool stopOnHandled, CancellationToken ct)
     {
         if (!_hooks.TryGetValue(attributeName, out var list) || list.Count == 0) return 0;
 
@@ -313,7 +350,8 @@ public sealed class EraEngine : IDisposable
         var callArgs = args ?? [];
         foreach (var entry in list.ToArray())
         {
-            if (entry.Once && entry.HasFired) continue;
+            if (eventId != null && entry.EventId != eventId) continue;
+            if (!Eligible(entry)) continue;
             entry.HasFired = true;
             invoked++;
 
@@ -384,11 +422,18 @@ public sealed class EraEngine : IDisposable
 
             int priority = 0;
             bool once = false;
+            string? eventId = null;
+            IReadOnlyList<string> tags = [];
             if (argsTbl is not null)
             {
                 var dict = _backend.ReadDictionary(argsTbl);
+                if (attrName == "Event")
+                    eventId = dict.TryGetValue("event_id", out var id)
+                        ? id as string : _backend.ReadArray(argsTbl).FirstOrDefault() as string;
                 if (dict.TryGetValue("priority", out var pv) && pv is not null) priority = (int)Convert.ToDouble(pv, CultureInfo.InvariantCulture);
                 if (dict.TryGetValue("once", out var ov) && ov is bool ob) once = ob;
+                if (dict.TryGetValue("tags", out var values) && values is not null)
+                    tags = _backend.ReadArray(values).OfType<string>().ToList().AsReadOnly();
             }
 
             if (!_hooks.TryGetValue(attrName, out var list))
@@ -403,6 +448,8 @@ public sealed class EraEngine : IDisposable
                 FunctionName = fnName,
                 Priority = priority,
                 Once = once,
+                EventId = eventId,
+                Tags = tags,
                 Handler = handler,
             });
             list.Sort((a, b) => b.Priority.CompareTo(a.Priority));
@@ -422,6 +469,12 @@ public sealed class EraEngine : IDisposable
         _backend.RegisterFunction("__era_import", async (args, ct) =>
         {
             string modulePath = ToStr(args, 0);
+            if (_loadingEntry is { } entry && entry.Bundle.ResolveFragment(modulePath, entry.From) is { } library)
+            {
+                if (!_moduleCache.TryGetValue(library, out var fragments))
+                    throw new InvalidDataException($"片段库 {library} 必须在 {entry.From} 之前加载。");
+                return fragments;
+            }
             if (_moduleCache.TryGetValue(modulePath, out var cached)) return cached;
             if (_moduleResolver is null) throw new InvalidOperationException($"无法解析模块 '{modulePath}'：未配置 ModuleResolver。");
             string? src = _moduleResolver(modulePath) ?? throw new FileNotFoundException($"找不到 EraScript 模块 '{modulePath}'。");
@@ -433,7 +486,7 @@ public sealed class EraEngine : IDisposable
             }
             else
             {
-                var (_, results) = await ExecuteAsync(src, modulePath, throwOnCompileErrors: true, ct);
+                var (_, results) = await ExecuteSourceAsync(src, modulePath, true, ct, strictFileSeparation: false, importing: true);
                 exported = results.Length > 0 ? results[0] : _backend.CreateTable();
             }
 
@@ -569,9 +622,13 @@ public sealed class EraEngine : IDisposable
         foreach (var entry in bundle.Entries)
         {
             _sourceMaps[entry.VirtualPath] = entry.SourceMap;
+            var previous = _loadingEntry;
+            _loadingEntry = (bundle, entry.VirtualPath);
             try
             {
                 var retVals = await _backend.ExecuteLuaAsync(entry.LuaCode, entry.VirtualPath, ct);
+                if (entry.IsFragmentLibrary && retVals.Length > 0)
+                    _moduleCache[entry.VirtualPath] = retVals[0]!;
                 if (entry.FileKind == Ast.EraFileKind.Script && retVals.Length > 0 && retVals[0] is not null)
                 {
                     _moduleCache[entry.VirtualPath] = retVals[0]!;
@@ -583,6 +640,7 @@ public sealed class EraEngine : IDisposable
             {
                 throw RemapRuntimeException(entry.VirtualPath, rawMsg, ex);
             }
+            finally { _loadingEntry = previous; }
         }
     }
 

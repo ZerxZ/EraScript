@@ -32,7 +32,7 @@ EraScript 原生按职责将源码拆分为三种独立文件，并由编译器�
 | 文件后缀 | `EraFileKind` | 适用内容 | 编译期边界与自动能力 |
 | :--- | :--- | :--- | :--- |
 | **`.erc`** | `Config` | 6 种核心配置块 `game` / `chara` / `talent` / `flag` / `item` / `location` + `mod.erc` + `defaults(...)` / `no_auto_defaults()` / `includes(...)` / `extends(...)` / `enum` / `const` / `#assert` | **纯 Xmake 函数调用式 DSL**（已彻底废除旧关键字+花括号配置块，词法层零 `.erc` 专属关键字）；宿主用 `[EraConfig]` 声明自定义配置块、别名与字段，再调用生成的 `RegisterToCatalog`；禁止顶层脚本函数/口上运行语句（**`ERA217`**）；`EraWorkspace` 最先编译 `.erc` 并自动将 `talent`/`chara`/`flag` 同步到类型检查器白名单 |
-| **`.erk`** | `Kojo` | `@TEXT` 具名静态台词、`@TALK` / `@EVENT` / `@COMMAND` / `@DAILY` + `@KOJO` 角色口上与演出钩子、对话分支、点号表情直呼与选项 | 统一采用 **`@` 前缀 + 全大写英文口上指令**（`@KOJO`、`@IF`/`@ELSEIF`/`@ELSE`、`@MATCH`/`@CASE`、`@RANDOM`、`@WHILE`、`@CALL`/`@JUMP`、`@CHOICE` + `[WHEN:/LOCK:/REASON:]`、`@DO`、`@RETURN`、`@IMPORT`），静态台词保留在编译结果中，演出钩子归一化为标准名称（`Talk`/`Event`/`Command` 等）；禁止声明静态配置块（**`ERA218`**）；位于 `kojo/<chara_key>/*.erk` 时自动绑定 `self`/`<chara_key>` 为 `Chara`，ParaTranz 自动生成 `kojo.<chara_key>.*` 词条键 |
+| **`.erk`** | `Kojo` | `@TEXT` 具名静态台词、`@TALK` / `@EVENT` / `@COMMAND` / `@DAILY` + `@KOJO` 角色口上与演出钩子、对话分支、点号表情直呼与选项 | 统一采用 **`@` 前缀 + 全大写英文口上指令**（`@KOJO`、`@IF`/`@ELSEIF`/`@ELSE`、`@MATCH`/`@CASE`、`@RANDOM`、`@WHILE`、`@FRAGMENT`、`@LABEL`、`@CALL`/`@JUMP`、`@CHOICE` + `[WHEN:/LOCK:/REASON:]`、`@DO`、`@RETURN`、`@IMPORT`），静态台词保留在编译结果中，演出钩子归一化为标准名称（`Talk`/`Event`/`Command` 等）；禁止声明静态配置块（**`ERA218`**）；位于 `kojo/<chara_key>/*.erk` 时自动绑定 `self`/`<chara_key>` 为 `Chara`，ParaTranz 自动生成 `kojo.<chara_key>.*` 词条键 |
 | **`.ers`** | `Script` | 通用脚本逻辑、`export function`、`record`/`partial class`/`interface`/`enum`、`build.ers` 元编程构建与源码生成器 | 兼容标准 Lua 语法（合法可运行但**不推荐**，产出非阻塞 `ERA401` Info 提示）；位于 `.erc` 与 `.erk` 之间编译；禁止自定义 `<T>` 泛型与底层元表操作（**`ERA223`**）；启用 `StrictFileSeparation` 时禁止混入配置作用域与口上钩子（**`ERA219`**） |
 
 ### 2.2 静态配置与角色声明（`.erc` — 纯 Xmake DSL、精简 6 块、零词法关键字冲突、目录级 `_defaults.erc` 自动继承）
@@ -134,6 +134,8 @@ flag("vip_guest")
 
 `KeyOptional = false` 要求非空键。`AllowExtends = false` 禁止 `extends` 和 `inherit`。字段别名在去糖时映射到主键，`[EraRequired]`、`[EraRange]`、`[EraLength]` 和 `[EraElementRange]` 检查合并后的静态值。
 
+`[EraAllowedValues]` 限定字符串、列表元素或映射值，默认区分大小写。`[EraReference("item")]` 将对应位置声明为道具键。`MapKey = true` 选中映射键，键和值可分别声明。工作台按最终有效值检查引用，缺失报告 `ERA229`，仅显式设置 `AllowEmptyCatalog = true` 时才允许整个目标目录为空。单文件编译保留跨文件引用供工作台检查。参见[字段声明与示例](GENERATORS_AND_LOCALIZATION.md#跨实体引用与配置手册)和[内置配置参考](CONFIG_REFERENCE.md)。
+
 强类型列表字段支持单值、多个位置实参和数组字面量。`set_` 替换，`add_` 保留原顺序和重复项，`remove_` 删除所有匹配的字面量。注册的数值字段、列表元素和映射值在编译时按 C# 类型检查字面量，越界报告 `ERA222`。只注册块名时，单值 `set_` 保持标量，后续追加会把原有字面量作为首项。具体类型见[生成器指南](GENERATORS_AND_LOCALIZATION.md)。
 
 单文件编译和 `LoadConfigAsync` 允许 `extends` 引用同文件中稍后声明的同类实体。默认值只应用一次，随后依次合并各级父实体与当前实体。循环继承报告 `ERA229`。单文件中找不到的父实体会留给 `EraWorkspace` 解析，多文件项目应在工作台中检查缺失引用。
@@ -224,6 +226,218 @@ flag("vip_guest")
 - 连续同级 `@CHOICE` 组成一组，省略 ID 时按原始次序生成 `choice_1`、`choice_2` 等。`WHEN` 为假时选项从传给 `ask` 的列表移除。`LOCK` 为真时仍可展示 `REASON`，但不可选。所有条件只求值一次，没有可选项时跳过 `ask`。宿主返回隐藏、锁定、未知 ID 或空值都不会执行分支，剧情从整组之后继续。
 - **宿主迁移**　根据选项的 `id` 返回结果。筛选后数组下标会变化。手写脚本直接调用 `ask(...)` 的行为由宿主决定。
 
+#### 段内跳转与复用演出
+
+```text
+@ALIAS 店长 = mei.smile
+
+@TALK
+@KOJO visit
+    @CHOICE "seat" 找个位置
+        @JUMP #seat
+    @CHOICE "later" 下次再来
+        店长: 明天见！
+        @RETURN
+    @RETURN
+
+    @LABEL seat
+    @CALL welcome(clip: "shop.bell")
+    店长: 想喝点什么？
+
+@FRAGMENT welcome(clip: string)
+    店长:
+        欢迎光临。[-][@VOICE {clip}]请往这边走。
+        .normal: 当心台阶。
+        这里可以看到海。
+```
+
+- `@LABEL seat` 只标记当前位置，顺序走到这里会继续。`@JUMP #seat` 跳到当前段落的标记处，保留段落参数和公共初始化，允许向前或向后跳。标签写在段落正文的第一层，不能写在发言块、条件或选项内部。分支内部可以跳出去。同一段内重名、缺失或试图用 `@CALL #seat` 调用标签会报 `ERA100`。
+- 需要跨标签保留的局部变量放在第一个标签和首次可能跳转之前。标签分隔的各段有自己的局部作用域。反复跳转要有退出条件。静态预览遇到循环上限会报告 `Limit`。
+- `@FRAGMENT` 是没有钩子的可调用片段，与 `@KOJO` 共享命名空间和参数绑定。不能附加 `@TALK` 等钩子。`@CALL welcome(...)` 执行结束后回到下一行。`@JUMP welcome(...)` 直接用目标的结果结束当前段。两者都支持前向引用。
+- `@ALIAS 店长 = mei.smile` 让 `店长:` 继承微笑表情。显式表情优先，像上例中的 `.normal:` 只改变该行，下一句自动恢复。合说跟随首位发言人的默认表情。原来的 `mei:` 仍使用 `normal`。
+- `[@VOICE shop.bell]` 把语音放在本句指定位置。`[-]` 要求确认后才播放后面的语音。行内还可以写 `[@STOP_VOICE]`、`[@SHOW mei smile left]`、`[@HIDE mei]`、`[@HIDE_ALL]`、`[@CLEAR]` 和 `[@STOP_BGM]`。`\[@VOICE bell]` 显示原样文字。
+- 行内命令只接受已登记的名称参数或无参命令。可用显式形参或可见的剧本局部变量提供完整名称。禁止行内脚本、函数调用和控制流。宿主按顺序消费演出数据，整句仍然只产生一条发言和一个翻译词条。独立的 `@SHOW {actor} {face} left` 与 `@CAPTION 欢迎 {guest}` 也能引用显式形参，字面量命令中的 `${...}` 保持原文。
+
+
+#### 剧本局部变量和条件
+
+```erk
+@KOJO closing
+    @LET cups = 2
+    @WHILE cups > 0
+        @LET next = cups - 1
+        mei: 还有 {cups} 杯。
+        @SET cups = next
+    mei: 收工了。
+```
+
+- `@LET name = expr` 从声明后的下一行生效。段落、片段、发言块、条件分支、循环体和选项各自限定作用域。内层可以用同名变量，初始值在外层环境中计算。退出时恢复外层绑定，下一轮循环重新初始化。
+- `@SET name = expr` 修改最近一层可见的 `@LET` 或本文件声明的 `@STATE`。段落形参和宿主状态不能作为目标。`@CALL` 返回后恢复调用方的局部变量，保留对共享状态的修改。与 `@JUMP #label` 配合时，把段落级声明放在第一个标签和段内跳转之前。
+- 正文、选项及演出参数用 `{cups}`，条件及调用实参用 `cups`。尚未绑定的普通占位符如 `{player}` 留给宿主。`ERA240` 提示同层重名、缺失初值、越界引用和不可写的目标。
+- `@IF`、`@ELSEIF`、`@WHILE`、`@CASE` 守卫和选项的 `WHEN`、`LOCK` 需要布尔结果。`ERA241` 提示空条件、赋值和已知非布尔结果，也检查 `!`、`&&`、`||` 的操作数。比较用 `==`，计数写成 `cups > 0`。选项字段的类型不匹配沿用 `ERA204`。宿主动态字段保留到运行时，试走缺值时停在条件所在行。
+
+#### 跨章节状态
+
+同一 VM 的章节可以共享少量剧情进度。在每个需要读写的章节开头，用相同名称和初值声明一次。下面是[回访](../example/story/return.erk)的简化写法。
+
+```erk
+@STATE visits = 0
+@EVENT
+@KOJO returnVisit
+    @SET visits = visits + 1
+    @IF visits > 1
+        aria: 今天是第{visits}次，盖个章吧。
+    @ELSE
+        aria: 需要一张集点卡吗？
+```
+
+- 初值限布尔、字符串和数字字面量，可用负数。声明要放在首个段落或演出之前。名称区分大小写，不能以 `__` 开头，也不能与局部变量、段落、参数或导入的片段重名。
+- 首次声明时才初始化。重新加载同一章或进入另一章时保留 `false`、`0` 和空字符串。工作台会检查同一批文件中的初值冲突，声明错误见 `ERA243`。
+- 在同一文件的段落与片段中，正文用 `{visits}`，表达式用 `visits`。独立片段库通过形参接收值。多条路线共用一个 VM 时，为独立进度取不同的状态名。
+- 状态键会写入快照。更名时同步迁移已有存档。宿主负责持久化和重开游戏，接口见[读写剧本进度](CSHARP_INTEROP.md#读写剧本进度)。命令行示例见[跨章节试走](../example/README.md#跨章节试走)。
+
+#### 声明演出预设
+
+`@PRESET` 与 `@KOJO`、`@FRAGMENT` 共享名称和调用规则。每行可以写一条允许行内使用的演出指令，也可以用 `@CALL` 组合本文件或已导入的其他预设。演出指令写 `{actor}`，转发实参写 `actor`。默认值和直接传入的常量限标量字面量。
+
+```erk
+@PRESET welcome(actor: string, side: string = "left")
+    @SHOW {actor} smile center
+    @CALL takePlace(actor, side)
+
+@PRESET takePlace(actor: string, side: string)
+    @MOVE {actor} {side} 0.3
+    @CAMERA {side} 1.12 0.35
+```
+
+调用 `@CALL welcome("aria")` 会依次登场、走位、取景。空预设、钩子、台词、控制流、递归、调用普通片段或宿主函数、引用形参之外的变量和计算表达式会触发 `ERA242`。需要这些剧情逻辑时使用 `@FRAGMENT`。
+
+#### 流程诊断
+
+| 编号 | 何时提示 | 修改方法 |
+|---|---|---|
+| `ERA244` | 同文件的段落调用或段内标签跳转形成无条件闭环 | 根据诊断中的调用路径，在进入下一段之前加入退出条件 |
+| `ERA245` | 当前块在 `@RETURN`、`@JUMP`、`@BREAK`、`@CONTINUE` 或所有分支都离开后仍有正文 | 把正文移到退出前，或为另一条路线设置独立的入口 |
+
+两项都是警告。段落调用和段内标签分别检查。遇到条件、选项或循环时停止推断后续跳转。段内标签可以重新进入，连续不可达的内容只提示第一行。对有条件的循环仍需结合 `ers preview` 试走。
+
+#### 跨文件复用片段
+
+把常用演出写在独立文件，例如 [counter.erk](../example/content/kojo/aria/counter.erk)。
+
+```erk
+@FRAGMENT counter(actor: string, expression: string = "smile")
+    @SHOW {actor} {expression} center
+    @CALL focus(actor, "left")
+    @CAPTION 清晨，星光咖啡馆
+
+@PRESET focus(actor: string, side: string)
+    @MOVE {actor} {side} 0.3
+    @CAMERA {side} 1.12 0.35
+```
+
+在同一目录的开场剧本中导入片段。下例先等待玩家确认，再同时显示里奥和停止当前配音。
+
+```erk
+@IMPORT { counter, focus } FROM "./counter.erk"
+@TALK
+@KOJO opening
+    @CALL counter(actor: "aria")
+    aria.smile: 来得正好。[-][@SHOW leo smirk right & @STOP_VOICE]咖啡刚磨好。
+    @CALL focus("leo", "right")
+    leo: 试试今天的豆子。
+    @CAMERA center
+```
+
+- 独立片段库至少包含一个 `@FRAGMENT` 或 `@PRESET`，还可以写 `@TEXT` 和 `@ALIAS`。库内片段可以互相调用。只导出片段名和预设名，文案键、发言人别名和段内标签仍在各自的作用域生效。带 `@STATE`、事件、顶层演出、其他导入或辅助代码声明的文件不能作为片段库导入。
+- 写出 `.erk` 后缀。`@CALL` 和 `@JUMP` 都能使用位置参数、命名参数和默认值，作用同本地段落。导入名不能与本地段落或另一个片段重名。工作台应同时登记主剧本与库。直接执行源码时需提供[模块解析器或虚拟文件系统](CSHARP_INTEROP.md)。
+- `&` 只用于同一个方括号中的行内命令，各命令保留 `@`。同一组可同时操作不同角色、清屏和切换声音。不能同时操作同一个角色、既全员退场又指定角色、反复设置同一通道或同时开始和停止同一音轨。相邻的两个方括号按顺序执行。
+- 编译器对非法组合报 `ERA100`。播放时会重新检查译文及参数替换后的整组内容。无效组合保留原样，不执行部分命令。组内命令都完成后才继续显示下一段字。
+
+
+#### 给段落传参、给角色起别名
+
+```text
+@ALIAS 店长 = mei
+
+@KOJO start
+    @CALL greet(count: 2, guest: "小星")
+    @JUMP greet("月")
+
+@KOJO greet(guest: string, drink: string = "茶", count: int = 1)
+    店长.smile:
+        {guest}，你的{drink}到了，共 {count} 杯。 [ID: tea.arrived]
+        @RANDOM
+            小心烫。
+            慢慢喝。
+```
+
+- 上例会先给小星上两杯茶，再给月上一杯茶。位置参数写在命名参数前。同文件的 `@CALL` 与 `@JUMP` 按声明匹配，缺少必填项、重复、未知名称和多余参数报 `ERA100`。导入函数继续遵循脚本调用规则。
+- 只有显式形参能直接写成 `{guest}`。未声明的 `{player}` 留给宿主。`{#key}` 仍然只引用本文件的静态文案。参数内容不会重新解析成其他段落参数。翻译时保留占位符，避免将整句台词作为实参传递。
+- `@ALIAS` 在文件顶层定义，作用于整份文件的发言位置。`店长,lin:` 会绑定 `mei,lin`，合说不能重复同一人。不能串联别名、覆盖 `self` 或指向自己。角色注册、`@SHOW` 和脚本表达式仍用原 ID。只改本句显示名时用 `AS`。
+- 编辑器可从发言人跳到别名，再进入角色配置。组合预设和片段支持按声明文件查找引用。详见[剧本导航与快速修复](LSP_AND_DEBUGGER.md#剧本导航与快速修复)。
+- `@RANDOM` 下的同级单行台词等概率抽取一句。需要多句一起播、加条件或调整概率时，用下面的分支形式，两种写法不能混排。运行时要求宿主提供 `Rng.next_int`。预览使用 [`--seed`](LSP_AND_DEBUGGER.md) 独立抽取。
+
+```text
+@KOJO tip(regular: bool)
+    @RANDOM
+        @CASE [WHEN: regular, WEIGHT: 3]
+            mei: 还是靠窗的位置？
+            mei: 已经留好了。
+        @CASE
+            mei: 请随便坐。
+```
+
+每项只检查一次 `WHEN`，条件成立才求一次 `WEIGHT`。默认权重为 1，非正数、非整数或使累计值超过 32 位有符号整数上限的候选跳过。所有候选都不可用时继续执行下一行，不消耗随机数。`@MATCH` 下的 `@CASE` 仍按模式匹配。
+
+试走前面的乘船示例可在 [`ers preview`](LSP_AND_DEBUGGER.md) 中指定 `--set mei.favor=25 --set world.flags.has_secret=false --choose ship`。预览沿第一条成立的分支推进。变量不足时停在条件所在行，不猜测 `@ELSE`。
+
+#### 事件标签与玩家偏好
+
+整份剧本共享一组标签时，在首个非空、非注释行写一次 `@FILE_TAGS`，放在 `@IMPORT`、`@STATE` 和 `@TEXT` 之前。它覆盖开场、全部事件、本地段落、片段和预设。可以在具体段落上用 `@TAGS` 追加限制，不能取消文件标签。
+
+```text
+@FILE_TAGS("NTR")
+
+@EVENT("letter_found")
+@KOJO discovery
+    aria: 我找到了那封信。
+
+@EVENT("letter_reply")
+@TAGS("日常")
+@KOJO reply
+    aria: 我今天不想打开它。
+```
+
+关闭 NTR 会跳过整份剧本。只关闭日常时仍可触发 `discovery`。片段遵守定义文件的标签，调用方的其他段落不继承这些标签。加载时仍会注册钩子、导入和 `@STATE` 初值，重新开启后可以直接触发事件，已经跳过的开场不会自动重播。静态界面文案按[宿主读取规则](CSHARP_INTEROP.md#事件开关)过滤。
+
+在 `@KOJO` 上方单独写一行 `@TAGS("纯爱", "NTL", "后宫")`，只标记紧接着的那个段落。它可以放在 `@EVENT` 等钩子的前面或后面，也可以标记没有钩子的本地段落。下面两个段落处理同一事件，关闭 `NTR` 后会选中第二个段落。
+
+```text
+@EVENT("visit", PRIORITY: 100, ONCE: true)
+@TAGS("NTR")
+@KOJO letter
+    mei: 我收到了他的来信。
+
+@EVENT("visit")
+@KOJO welcome
+    @CHOICE "walk" 去散步 [TAGS: "纯爱"]
+        mei: 等我拿件外套。
+    @CHOICE "rest" 坐一会儿
+        @RANDOM
+            @CASE [TAGS: ["纯爱", "日常"], WEIGHT: 3]
+                mei: 给你留了靠窗的位子。
+            @CASE
+                mei: 要喝茶吗？
+```
+
+- `@TAGS` 需要一个或多个用逗号分隔的非空字符串字面量。它不注册新钩子。写在正文里、缺少对应段落、传入空白、控制字符或动态表达式都报 `ERA100`。`@FRAGMENT` 和 `@PRESET` 沿用原有段头限制。
+- 钩子参数 `@EVENT("visit", TAGS: ["日常", "纯爱"])` 也可用。选项和随机分支使用方括号中的 `TAGS:`，值可以是一个字符串或字符串数组。同一个参数列表里只能写一次 `TAGS:`。标签由项目自由命名，去掉两端空白后忽略大小写、合并重复值。`NTL` 和 `NTR` 是两个独立的标签。
+- 默认全部开启。一个条目需要它的**所有标签**都开启，未标记条目始终通过标签检查。多个钩子指向同一个段落时，所有入口使用该段的标签并集。
+- [宿主按 ID 触发](CSHARP_INTEROP.md#事件开关)时，已关闭的段落不计入触发数，不消耗 `ONCE`，不阻止同一 ID 的低优先级段落。所有候选被排除时返回 0。直接调用被过滤的段落返回 `false`，`@CALL` 继续下一行，`@JUMP` 结束当前段落并转交该结果。
+- `@CHOICE` 过滤后才计算选项文案、条件和锁定信息。隐藏项不会交给 `ask`，全部隐藏时自动继续。`@RANDOM` 中被排除的 `@CASE` 不计算 `WHEN` 或 `WEIGHT`，空池不抽签。需要隐藏指向某段落的入口时，给选项或随机候选本身也写上标签。
+- 偏好在下次进入段落、生成菜单或抽签时生效。已开始的段落不会被中途打断。静态 `@TEXT`、语言包、资源清单和已生成的演出数据仍保留全部内容。打包、导出翻译和类型检查覆盖所有路线。
+
 
 #### 台词 ID、配音与句内节奏
 
@@ -257,6 +471,12 @@ flag("vip_guest")
 
 `等我[-]一下。[>]` 只在「等我」之后等一次。`[>]` 和 `AUTO: true` 都不会取消显式确认或定时等待。已注册的其他标签交给宿主处理，未知标签原样显示。标签保留在整句翻译和 `SayHistory` 中，译者可以按语言调整位置。行末参数只进入发言选项。只需展示正文时读取 `plan.VisibleText`。
 
+**自动播放与已读跳过**
+
+- 作者写的 `[>]` 或 `AUTO: true` 保持自动结束。玩家开启自动播放时，[播放游标](CSHARP_INTEROP.md)只把默认句尾确认换成阅读时间，按每秒 12 个字符乘 `SPEED` 计算，最短 1 秒。`[WAIT 0.3]`、`[-]` 和 `[PAUSE]` 不变。
+- 播放器以完整成功播放过的同一版本为已读。是否进回看由 `LOG` 决定，两者独立。换正文、语音或停顿后不沿用旧书签。宿主在选项、交易和活动结算前单独保留确认步骤。
+
+
 **旧稿迁移**　这次直接切换语义。要保留旧效果，先把旧 `[-]` 改成 `[WAIT 0.25]`，再把旧 `[>]` 改成 `[-]` 或 `[PAUSE]`。译文中的标签也要一起改。静态 `@TEXT` 文案按字面读取。
 
 只有第一个键为已注册的台词参数，才会识别整个尾块。重复键、非法值、重复 ID、已识别块中的未知键报告 `ERA100`。使用可选播放器时，写 `\[PAUSE\]` 或 `\[ID: intro\]` 可原样显示方括号内容。转义符保留在原始台词，播放时去掉。单独的 `@VOICE` 和 `@WAIT` 仍然是舞台命令。行内标记不会调用 Lua。接入过程见 [C# 指南](CSHARP_INTEROP.md)。
@@ -268,9 +488,10 @@ flag("vip_guest")
 - **口上段落头与目录自动绑定**：`@TALK(PRIORITY: 250, ONCE: true)` + `@KOJO first_meet`；位于 `kojo/<chara_key>/*.erk` 时自动将 `self` 与 `<chara_key>` 绑定为该角色的强类型对象（含专属 `expressions` 白名单），并自动派生 `kojo.<chara_key>.*` 本地化键；
 - **零引号台词、点号表情与 `${expr}` 插值**：发言块外的纯文本行作为旁白输出（`> 文本` 可显式转义以 `@` 或含冒号开头的纯旁白）；`alice.surprised: 台词` / `rival.smirk：台词`（兼容中英文冒号）、`.smile: 省略角色直呼`、`alice: 默认表情`；可翻译台词推荐 `{placeholder}` 命名占位符。`${expr}` 实时插值可能触发 `ERA301`，使 `ers check --strict` 失败。
 - **完整控制流与演出指令**：
+  - `@LET` 声明局部变量，`@STATE` 声明跨章状态，`@SET` 更新可写值，`@PRESET` 声明可组合的参数化演出。
   - `@IF` / `@ELSEIF` / `@ELSE` 条件分支；
   - `@MATCH expr` / `@CASE pat` 多路分支；
-  - `@RANDOM` 下用 `@CASE [WEIGHT: n]` 定义带权重的分支；
+  - `@RANDOM` 下直接缩进台词，或用 `@CASE [WEIGHT: n]` 定义带权重的分支。
   - `@WHILE cond` / `@BREAK` / `@CONTINUE` 循环控制；
   - `@CALL section(args)`（调用子口上段）与 `@JUMP section(args)`（尾跳转并直接返回）；
   - `@CHOICE ["id"] 选项文本 [WHEN: ..., LOCK: ..., REASON: "..."]`（静态校验重复选项 ID `ERA228` 与元数据布尔/字符串类型 `ERA204`）；
@@ -349,11 +570,65 @@ flag("vip_guest")
 | 组件 | 写法 | 宿主职责 |
 |---|---|---|
 | [人物](../src/EraScript/Kojo/Stage/EraCastCommands.cs) | `@SHOW mei smile left`、`@HIDE mei`、`@HIDE_ALL` | 按角色 ID 登场或退场。表情和站位可依次省略 |
+| [场景与动作](../src/EraScript/Kojo/Stage/EraSceneCommands.cs) | `@SCENE harbor fade 0.4`、`@ANIMATE mei nod 0.3` | 切换背景，或让指定角色播放一次动作。两者都可写在句中 |
+| [镜头与走位](../src/EraScript/Kojo/Stage/EraSceneCommands.cs) | `@CAMERA right 1.15 0.4`、`@MOVE mei right 0.3` | 调整取景或移动已登场的角色，支持句中并行 |
+| [外观与表情](../src/EraScript/Kojo/Stage/EraSceneCommands.cs) | `@LOOK mei uniform`、`@FACE mei smile` | 保留在场角色的位置，切换外观或表情。可选最后一个参数指定秒数 |
 | [字幕](../src/EraScript/Kojo/Stage/EraCaptionCommands.cs) | `@TITLE 第一幕`、`@CAPTION 三天后`、`@CLEAR` | 标题和字幕按整行提取翻译。清空当前对话框时保留角色和历史 |
 | [节奏](../src/EraScript/Kojo/Stage/EraPacingCommands.cs) | `@WAIT 0.5`、`@PAUSE` | 按秒停顿或等待玩家确认。计时、跳过和取消由宿主控制 |
 | [声音](../src/EraScript/Kojo/Stage/EraAudioCommands.cs) | `@VOICE arrive_01`、`@STOP_VOICE`、`@STOP_BGM` | 解析语音资源 ID，控制语音及背景音乐 |
 
 `@SHOW`、`@HIDE` 和 `@VOICE` 的名称用空白分隔。`@TITLE` 和 `@CAPTION` 后的空格引出整行原文，保留标点、引号和占位符。需要传入脚本表达式时，在指令后紧接括号，如 `@SHOW("mei", mood, "left")`。站位与资源 ID 由项目自行定义。未安装组件的宿主无法执行对应命令。详见 [C# 安装与异步等待](CSHARP_INTEROP.md)。
+
+#### 场景切换与角色动作
+
+```erk
+@KOJO arrival
+    @SCENE harbor fade 0.4
+    @SHOW mei smile left
+    mei: 到了。[-][@ANIMATE mei nod 0.3 & @VOICE arrival]我们走吧。
+    @SCENE shop
+```
+
+- `@SCENE 背景键 [过渡 [秒数]]` 只替换背景。省略过渡时使用 `cut`，立即切换。其他过渡默认 0.35 秒。角色退场另写 `@HIDE_ALL`，声音独立控制。
+- `@ANIMATE 角色键 动作 [秒数]` 默认 0.3 秒。动作不改变角色的站位、表情或发言人。宿主决定可用的动作、过渡和资源键。
+- 时长为非负有限十进制数，`cut` 只接受 0 秒。片段可用 `@ANIMATE {actor} nod {duration}` 绑定参数。角色键使用角色 ID。一个并行组只能切换一次背景，也不能让同一角色同时做动作和退场。
+- `@SCENE` 只改变演出画面。剧情跳转用 `@JUMP`，场景结算边界由宿主决定。详见[整句存档](CSHARP_INTEROP.md)与[静态时间线](LSP_AND_DEBUGGER.md)。
+
+
+#### 镜头与多人站位
+
+```erk
+@KOJO crossing
+    @SHOW mei smile left
+    @SHOW jo normal right
+    mei: 换个位置。[-][@MOVE mei right 0.4 & @MOVE jo left 0.4 & @CAMERA right 1.15 0.3]这样呢？
+    @CAMERA center
+```
+
+- `@MOVE 角色键 站位 [秒数]` 默认 0.3 秒。仅修改已经登场的角色，保留表情和发言标记。舞台投影会忽略尚未登场的角色，宿主也可以在载入时拒绝这类指令。
+- `@CAMERA 焦点 [倍率 [秒数]]` 默认倍率 1、时长 0.35 秒。倍率为有限正数，秒数为有限非负数。`@CAMERA center` 恢复居中原景。`@CAMERA_ZOOM 1.15` 仍使用原有脚本式宿主函数。
+- 同一组允许多名角色换位和一个镜头变化。每个角色在同组只能执行一次登场、退场、走位、动作、表情或外观变化。宿主可以在整组处理完后检查最终站位，避免误报同时换位。
+- 组合预设用 `@PRESET` 声明。用 `@CALL` 传角色 ID、站位等参数，跨文件用 `@IMPORT`。可用位置、焦点和资源由项目提供。见[静态资源检查](LSP_AND_DEBUGGER.md)与[快照和书签](CSHARP_INTEROP.md)。
+
+
+#### 外观与表情
+
+```erk
+@KOJO arrival
+    @SHOW mei normal left
+    @SHOW jo normal right
+    @LOOK mei uniform 0.3
+    mei.smile: 这件怎么样？
+    jo: 很合适。[-][@FACE mei shy 0.18 & @CAMERA left 1.1]就穿这件吧。
+    @LOOK mei default
+    @SCENE shop wipe_left 0.4
+    mei: 那就出发吧。
+```
+
+- 发言时在角色名后写表情。听者用 `@FACE 角色键 表情键 [秒数]`，默认 0.18 秒。对话、别名和发言块的表情解析规则保持不变。
+- `@LOOK 角色键 外观键 [秒数]` 默认 0.3 秒。初始外观为 `default`，切换后保留原表情和站位。再次 `@SHOW` 会保留已有外观，退场后重新登场使用默认外观。
+- 这两条指令作用于已登场的角色。宿主负责选择图片、缺图回退和混合方式。`@SCENE` 的转场键也交给宿主解析。上例需要宿主实现 `wipe_left`。
+- [资源清单](LSP_AND_DEBUGGER.md)用 `Expression` 校验表情，包括解析别名后得到的表情和默认的 `normal`。`Appearance` 校验显式外观键。角色和外观是否实际拥有某张图片由宿主确认。
 
 ### 2.4 现代 C# + 现代 JavaScript/TS 核心特性融合
 
@@ -624,7 +899,7 @@ flowchart LR
 | 生成器 | 输入 | 主要输出 |
 | --- | --- | --- |
 | `EraRegistryGenerator` | `[EraRegistry]`、`[EraRegistryGroup]` | 生成当前程序集或指定分组的描述符、目录注册及安装入口 |
-| `EraDiagnosticsGenerator` | 宿主 C# 声明 | [`ERAGEN001` 至 `ERAGEN008`](GENERATORS_AND_LOCALIZATION.md) |
+| `EraDiagnosticsGenerator` | 宿主 C# 声明 | [`ERAGEN001` 至 `ERAGEN009`](GENERATORS_AND_LOCALIZATION.md) |
 | `EraBindingGenerator` | `[EraModule]`、`[EraGlobal]`、`[EraHostType]` | 类型目录注册，模块或全局函数的安装方法，宿主对象的表代理 |
 | `EraConfigGenerator` | `[EraConfig]` | `ConfigDescriptor`、`RegisterToCatalog`、`ApplyConfigEntries` 和可构造模型的 `FromConfigDecl` |
 | `EraKojoGenerator` | `[EraKojoHook]`、`[EraKojoLibrary]` | `HookDescriptor`、`FromAttribute`、`KojoDescriptor`、注册方法和非 `SchemaOnly` 命令库的安装方法 |
@@ -649,6 +924,8 @@ C# 宿主通过 `UseWorkspace(contentRoot)` 和 `RunBuildScriptAsync` 运行脚�
 
 ### 7.5 多格式本地化导出/导入（ParaTranz JSON / GNU Gettext `.po` / `.csv` / `.tsv` / Godot `.csv`）
 
+配置字段可用 `[EraConfigField(Localized = true)]` 纳入提取，`false` 排除，省略时保留默认字段规则。标量键为 `类型.ID.字段`，列表追加从 1 起的元素位置，映射追加原键。使用字段别名时按规范名生成。详见[声明与回填](GENERATORS_AND_LOCALIZATION.md#声明可翻译的配置字段)。
+
 通过 [LocalizationFormats.cs](../src/EraScript/Localization/LocalizationFormats.cs) 的 `LocalizationCodec` 与 `EraWorkspace` 无缝打通：
 
 - **ParaTranz JSON**（`.paratranz.json`）：原生对接 paratranz.cn 协作翻译平台；
@@ -656,6 +933,7 @@ C# 宿主通过 `UseWorkspace(contentRoot)` 和 `RunBuildScriptAsync` 运行脚�
 - **RFC 4180 `.csv` & `.tsv`**（`ToCsv` / `FromCsv` / `ToTsv` / `FromTsv`）：完整支持跨行文本、引号、逗号与制表符转义；
 - **Godot 4 原生多语言 `.csv`**（`ToGodotCsv` / `FromGodotCsv`，格式 `keys,zh_CN,en`）：可直接拖入 Godot 4.7 生成 `.translation` 资源；
 - **译文一致性校验**：`LocalizationCodec.ValidateTranslations` 自动比对原文与译文的 `{placeholder}` 与 `[tag]` 集合（不一致报 `ERA302` / `ERA303`）；
+- **增量维护**。`EraTranslationCatalog.Compare` 按键比对当前原文与旧译文。`Synchronize()` 沿用最新上下文，只保留原文一致且校验通过的翻译。见[状态、复核和发布检查](GENERATORS_AND_LOCALIZATION.md#增量维护译文)。
 - **工作台与 `build.ers` 联动**：在 `EraWorkspaceOptions.ExportLocalizationFormats` 添加格式，或在 `build.ers` 中调用 `add_i18n(I18n.Po, I18n.Csv, I18n.Tsv, I18n.GodotCsv)` 即可一次构建多格式同步导出。
 
 

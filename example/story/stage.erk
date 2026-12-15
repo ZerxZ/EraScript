@@ -1,0 +1,7 @@
+@PRESET welcome(actor: string, side: string = "left")
+    @SHOW {actor} smile center
+    @CALL takePlace(actor, side)
+
+@PRESET takePlace(actor: string, side: string)
+    @MOVE {actor} {side} 0.3
+    @CAMERA {side} 1.12 0.35

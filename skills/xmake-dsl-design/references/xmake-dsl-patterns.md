@@ -102,3 +102,5 @@ All 6 built-in `.erc` blocks (`EraBuiltInConfigs`), `EraModManifest` (`mod.erc`)
 When the host registers `配方` as an alias for `recipe`, `defaults("配方")` and `defaults(配方)` both select recipe fields. Close either form with `defaults_end()`. Keep the primary entity name in the generated descriptor and supply aliases through the attribute. Check `LspDescriptorTests.cs` if hover and signature help disagree.
 
 For example, `[EraConfigCompositeVerb("set_range", "min", "max")]` belongs on a type, while `[EraConfigMapVerb("set_ingredient", KeyParam = "item", ValueParam = "amount")]` belongs on a map property. `FromConfigDecl(decl, inheritedDefaults)` applies entries supplied by the caller. It does not search the file system for defaults or the parent entity.
+
+For a recipe ingredient map, put `[EraReference("item", MapKey = true)]` and `[EraElementRange(1, 999)]` on the same property. The workspace validates the item ID and the amount separately. Register both kinds before parsing. `EraConfigDocumentation.ToJson(catalog.ConfigDesugarCatalog.Descriptors.Values)` exports references, choices, field aliases and verb signatures for custom authoring tools.

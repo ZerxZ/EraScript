@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using EraScript.Ast;
+using EraScript.Kojo;
 using EraScript.Lsp.Protocol;
 using EraScript.Parsing;
 
@@ -56,16 +57,16 @@ internal static class KojoTextSymbols
         ErkKojoParser.IsTextKey(replacement) && doc.CompileResult.KojoTexts.Any(t => t.Key == key) &&
         !doc.CompileResult.KojoTexts.Any(t => t.Key == replacement && t.Key != key);
 
-    private static bool IsStaticText(AnalyzedDocument doc, int line)
+    internal static bool IsStaticText(string[] lines, EraKojoCatalog rules, int line)
     {
-        for (int i = line; i >= 0; i--)
+        for (int i = Math.Min(line, lines.Length - 1); i >= 0; i--)
         {
-            string raw = doc.Lines[i];
+            string raw = lines[i];
             if (string.IsNullOrWhiteSpace(raw) || char.IsWhiteSpace(raw[0]) ||
                 raw.StartsWith("//", StringComparison.Ordinal) || raw.StartsWith("--", StringComparison.Ordinal))
                 continue;
-            return doc.Catalog.KojoCatalog.TryStripDirective(raw, Attributes.EraKojoDirectiveKind.TextBlock,
-                out _, allowEmptyTail: true);
+            return rules.TryStripDirective(raw, Attributes.EraKojoDirectiveKind.TextBlock,
+                out _, allowEmptyTail: true, extraDelimiter: '(');
         }
         return false;
     }
@@ -73,7 +74,7 @@ internal static class KojoTextSymbols
     internal static LspCompletionList? Complete(AnalyzedDocument doc, LspPosition pos, string prefix)
     {
         var match = Regex.Match(prefix, @"(?<!\\)\{#([\p{L}\p{Nd}_.]*)$");
-        if (!match.Success || IsStaticText(doc, pos.Line)) return null;
+        if (!match.Success || IsStaticText(doc.Lines, doc.Catalog.KojoCatalog, pos.Line)) return null;
         string typed = match.Groups[1].Value;
         int part = typed.LastIndexOf('.') + 1;
         string suffix = doc.Lines[pos.Line].AsSpan(pos.Character).StartsWith("}", StringComparison.Ordinal) ? "" : "}";

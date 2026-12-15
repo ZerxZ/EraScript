@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using EraScript.Ast;
+using EraScript.Config;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
 using EraScript.Lsp.Services.Compatibility;
@@ -96,6 +97,7 @@ public sealed partial class EraLspWorkspace
         lock (_sync)
         {
             _externalModules.Clear();
+            _stageManifests.Clear();
             foreach (var (alias, dir) in mounts)
             {
                 string clean = alias.Trim().TrimStart('@');
@@ -109,7 +111,33 @@ public sealed partial class EraLspWorkspace
         }
     }
 
-    public IReadOnlyDictionary<string, ErcEntityInfo> Characters => Entities.OfKind("chara");
+    private string[] _actorConfigKinds = [];
+
+    /// <summary>将宿主的配置实体作为剧本角色索引。内置 chara 优先，其余按传入顺序匹配。</summary>
+    public void SetActorConfigKinds(IEnumerable<string> kinds)
+    {
+        var selected = kinds.Select(k => k.Trim()).Where(k => k.Length > 0 && k != "chara" &&
+            (k[0] == '_' || char.IsLetter(k[0])) && k.All(c => c == '_' || char.IsLetterOrDigit(c)))
+            .Distinct(StringComparer.Ordinal).ToArray();
+        lock (_sync)
+        {
+            if (_actorConfigKinds.SequenceEqual(selected)) return;
+            _actorConfigKinds = selected;
+            RebuildWorkspaceIndexUnsafe();
+        }
+    }
+
+    private void ConfigureHostCatalog(HostTypeCatalog catalog, IReadOnlyList<EraConfigKindDescriptor>? schema)
+    {
+        ConfigureCatalog?.Invoke(catalog);
+        if (schema is not null)
+            foreach (var descriptor in schema)
+                catalog.RegisterConfigDescriptor(descriptor);
+        foreach (var kind in _actorConfigKinds)
+            if (!catalog.ConfigDesugarCatalog.IsConfigKind(kind)) catalog.RegisterConfigKind(kind);
+    }
+
+    public IReadOnlyDictionary<string, ErcEntityInfo> Characters => Entities.Actors;
     public IReadOnlyDictionary<string, ErcEntityInfo> Talents => Entities.OfKind("talent");
     public IReadOnlyDictionary<string, ErcEntityInfo> Flags => Entities.OfKind("flag");
     public IReadOnlyDictionary<string, ErcEntityInfo> Items => Entities.OfKind("item");
@@ -240,11 +268,13 @@ public sealed partial class EraLspWorkspace
     private LspModuleAnalyzer Analyzer(LspProjectFiles files) =>
         new(files, _cache, BuildCatalogForFile, new EraDiagnosticOptions { EnableInfoHints = EnableInfoHints });
 
-    internal string? ResolvePath(AnalyzedDocument doc, string specifier)
+    internal string? ResolvePath(AnalyzedDocument doc, string specifier) => ResolvePath(doc.FilePath, specifier);
+
+    internal string? ResolvePath(string filePath, string specifier)
     {
         lock (_sync)
         {
-            var files = ProjectFiles(doc.FilePath);
+            var files = ProjectFiles(filePath);
             return files.Resolve(files.Entry, specifier)?.Physical;
         }
     }
@@ -365,6 +395,10 @@ public sealed partial class EraLspWorkspace
 
     private string[] Invalidate(string[] paths)
     {
+        foreach (string path in paths)
+            if (Path.GetFileName(path).Equals(StageManifestName, StringComparison.OrdinalIgnoreCase))
+                _stageManifests.Remove(path);
+
         if (paths.Any(AffectsProjectIndex))
         {
             RebuildWorkspaceIndexUnsafe();
@@ -375,6 +409,7 @@ public sealed partial class EraLspWorkspace
     }
 
     private static bool AffectsProjectIndex(string path) =>
+        Path.GetFileName(path).Equals(EraConfigSchema.FileName, StringComparison.OrdinalIgnoreCase) ||
         path.EndsWith(".erc", StringComparison.OrdinalIgnoreCase) ||
         path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ||
         path.EndsWith(".luarc.json", StringComparison.OrdinalIgnoreCase) ||

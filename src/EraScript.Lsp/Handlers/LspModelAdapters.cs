@@ -65,6 +65,7 @@ internal static class LspModelAdapters
         InsertTextFormat = item.InsertTextFormat is int fmt ? (InsertTextFormat)fmt : InsertTextFormat.PlainText,
         SortText = item.SortText,
         FilterText = item.FilterText,
+        TextEdit = item.TextEdit is { } edit ? new TextEditOrInsertReplaceEdit(edit.ToOmni()) : null,
     };
 
     public static Hover ToOmni(this LspHover hover) => new()

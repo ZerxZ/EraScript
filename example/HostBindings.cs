@@ -90,6 +90,8 @@ public static partial class CafeRegistry
         InstallToLua(rt.State, new CafeApiModule(), stage);
         new CafeCaptions(stage.Timeline).InstallToBackend(rt.Backend);
         new CafeCast(stage.Timeline).InstallToBackend(rt.Backend);
+        new EraSceneCommands(cue => stage.Timeline.Add($"演出 {cue.Target} · {cue.Preset} · {cue.Seconds}s"))
+            .InstallToBackend(rt.Backend);
 
         var guest = new GuestProfile { Name = "星野", Coins = 300, Reputation = 10 };
         CafeDialogue.Install(rt, guest, stage);

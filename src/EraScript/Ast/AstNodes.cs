@@ -11,8 +11,31 @@ public sealed record EraScriptFile(
     EraFileKind FileKind = EraFileKind.Script)
 {
     public IReadOnlyList<KojoTextReference> KojoTextReferences { get; init; } = [];
+    public IReadOnlyDictionary<string, string> KojoSpeakerAliases { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, string> KojoAliasExpressions { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyList<KojoLabelSite> KojoLabels { get; init; } = [];
+    internal IReadOnlyList<KojoSectionSite> KojoSections { get; init; } = [];
+    internal IReadOnlyList<KojoAliasSite> KojoAliases { get; init; } = [];
+    public IReadOnlyList<KojoLocal> KojoLocals { get; init; } = [];
+    /// <summary>整个文件必须满足的标签，包括没有钩子的开场与静态文本。</summary>
+    public IReadOnlyList<string> KojoFileTags { get; init; } = [];
+    /// <summary>文件和各段落、随机分支、选项声明的全部标签，供设置菜单使用。</summary>
+    public IReadOnlyList<string> KojoEventTags { get; init; } = [];
+    internal IReadOnlyList<KojoCondition> KojoConditions { get; init; } = [];
     internal bool HasKojoChoices { get; init; }
+    public bool IsFragmentLibrary { get; init; }
 }
+
+/// <summary>同一游戏会话内共享的标量。Span 仅覆盖状态名。</summary>
+public sealed record KojoStateDecl(string Name, EraExpr Initializer, object DefaultValue, SourceSpan Span) : EraDecl(Span);
+
+public sealed record KojoLocal(string Name, SourceSpan Span, int EndLine, int SectionLine)
+{
+    public bool VisibleAt(int line) => Span.Line < line && line <= EndLine;
+    public bool IsStoryState => SectionLine == 0;
+}
+
+internal sealed record KojoCondition(string Directive, EraExpr Value, SourceSpan Span);
 
 /// <summary>
 /// 声明式特性节点（<c>.ers</c> 中采用 <c>@Talk(priority: 250, once: true)</c> / <c>@Duel("summon")</c>，
@@ -26,7 +49,10 @@ public sealed record EraAttribute(
 public sealed record EraCallArg(
     string? Name,
     EraExpr Value,
-    SourceSpan Span);
+    SourceSpan Span)
+{
+    internal bool UseDefault { get; init; }
+}
 
 // ==================== 类型标注与泛型参数节点 ====================
 
@@ -64,10 +90,22 @@ public sealed record KojoTextDecl(string Key, string Text, SourceSpan Span) : Er
 /// <summary>文件内静态文案引用，位置只覆盖键，便于编辑器精确重命名。</summary>
 public sealed record KojoTextReference(string Key, SourceSpan Span);
 
+/// <summary>保留去糖前的标签位置。不同段落可以使用同名标签。</summary>
+public sealed record KojoLabelSite(string Name, int SectionLine, bool Declaration, SourceSpan Span);
+
+/// <summary>发言人别名在当前文件中的声明和显式使用，不包含台词正文。</summary>
+internal sealed record KojoAliasSite(string Name, SourceSpan Span, bool Declaration = false);
+
+/// <summary>降级前的段名位置。ModulePath 仅用于显式导入，直接调用按文件内绑定解析。</summary>
+internal sealed record KojoSectionSite(string Name, SourceSpan Span, bool Declaration = false, string? ModulePath = null);
+
 public sealed record ImportDecl(
     IReadOnlyList<string> Names,
     string ModulePath,
-    SourceSpan Span) : EraDecl(Span);
+    SourceSpan Span) : EraDecl(Span)
+{
+    internal bool IsFragmentImport => ModulePath.EndsWith(".erk", StringComparison.OrdinalIgnoreCase);
+}
 
 public sealed record IncludeDecl(
     string Path,
@@ -104,7 +142,12 @@ public sealed record FunctionDecl(
     EraTypeRef? ReturnType,
     BlockStmt Body,
     SourceSpan Span,
-    IReadOnlyList<EraTypeParam>? TypeParameters = null) : EraDecl(Span);
+    IReadOnlyList<EraTypeParam>? TypeParameters = null) : EraDecl(Span)
+{
+    internal bool IsFragment { get; init; }
+    public bool IsPreset { get; init; }
+    public IReadOnlyList<string> EventTags { get; init; } = [];
+}
 
 public sealed record RecordDecl(
     IReadOnlyList<EraAttribute> Attributes,
@@ -338,6 +381,7 @@ public sealed record IdentExpr(string Name, SourceSpan Span) : EraExpr(Span);
 
 public sealed record TemplatePart(bool IsExpression, string RawText, EraExpr? Expression)
 {
+    internal bool IsKojoParameter { get; init; }
     public KojoTextReference? TextReference { get; init; }
 }
 public sealed record TemplateStringExpr(IReadOnlyList<TemplatePart> Parts, SourceSpan Span) : EraExpr(Span);
@@ -345,8 +389,15 @@ public sealed record TemplateStringExpr(IReadOnlyList<TemplatePart> Parts, Sourc
 public sealed record ArrayElement(bool IsSpread, EraExpr Expression);
 public sealed record ArrayLiteralExpr(IReadOnlyList<ArrayElement> Elements, SourceSpan Span) : EraExpr(Span);
 
-public sealed record ObjectEntry(bool IsSpread, string? Key, EraExpr Value, SourceSpan Span);
-public sealed record ObjectLiteralExpr(IReadOnlyList<ObjectEntry> Entries, SourceSpan Span) : EraExpr(Span);
+public sealed record ObjectEntry(bool IsSpread, string? Key, EraExpr Value, SourceSpan Span)
+{
+    /// <summary>仅键的源码位置，供映射引用诊断和重命名使用。</summary>
+    internal SourceSpan? KeySpan { get; init; }
+}
+public sealed record ObjectLiteralExpr(IReadOnlyList<ObjectEntry> Entries, SourceSpan Span) : EraExpr(Span)
+{
+    internal IReadOnlyList<string> ChoiceTags { get; init; } = [];
+}
 
 public sealed record ListCompExpr(
     EraExpr Projection,
@@ -356,6 +407,8 @@ public sealed record ListCompExpr(
     SourceSpan Span) : EraExpr(Span);
 
 public sealed record UnaryExpr(string Operator, EraExpr Operand, SourceSpan Span) : EraExpr(Span);
+internal sealed record EventTagCheckExpr(IReadOnlyList<string> Tags, SourceSpan Span) : EraExpr(Span);
+
 public sealed record BinaryExpr(string Operator, EraExpr Left, EraExpr Right, SourceSpan Span) : EraExpr(Span);
 public sealed record ChainedComparisonExpr(
     IReadOnlyList<EraExpr> Operands,
@@ -365,7 +418,10 @@ public sealed record ChainedComparisonExpr(
 public sealed record InExpr(EraExpr Item, EraExpr Collection, bool Negated, SourceSpan Span) : EraExpr(Span);
 public sealed record IsNullExpr(EraExpr Target, bool Negated, SourceSpan Span) : EraExpr(Span);
 public sealed record PipeExpr(EraExpr Input, EraExpr Target, SourceSpan Span) : EraExpr(Span);
-public sealed record AssignExpr(string Operator, EraExpr Target, EraExpr Value, SourceSpan Span) : EraExpr(Span);
+public sealed record AssignExpr(string Operator, EraExpr Target, EraExpr Value, SourceSpan Span) : EraExpr(Span)
+{
+    internal bool IsStoryStateWrite { get; init; }
+}
 public sealed record ConditionalExpr(EraExpr Condition, EraExpr WhenTrue, EraExpr WhenFalse, SourceSpan Span) : EraExpr(Span);
 public sealed record IfExpr(EraExpr Condition, BlockStmt ThenBranch, BlockStmt ElseBranch, SourceSpan Span) : EraExpr(Span);
 public sealed record SwitchExpr(EraExpr Subject, IReadOnlyList<SwitchArm> Arms, SourceSpan Span, bool IsComplete = false) : EraExpr(Span);
@@ -383,6 +439,7 @@ public sealed record CallExpr(
     bool IsColonCall = false) : EraExpr(Span)
 {
     internal bool IsKojoChoice { get; init; }
+    internal SourceSpan? KojoTransfer { get; init; }
 }
 
 public sealed record NewExpr(

@@ -20,6 +20,11 @@ internal static class Program
     {
         Console.OutputEncoding = Encoding.UTF8;
         bool interactive = args.Any(a => a.Equals("--interactive", StringComparison.OrdinalIgnoreCase) || a == "-i");
+        if (args.Contains("--events"))
+        {
+            await CafeEvents.RunAsync(interactive);
+            return 0;
+        }
 
         string contentRoot = ResolveContentRoot();
         string distRoot = Path.Combine(Path.GetDirectoryName(contentRoot)!, "dist");
@@ -266,11 +271,13 @@ internal static class Program
 
         // F. 加载并触发两份 .erk 口上（按优先级 250 -> 200 依次触发）
         Console.WriteLine("\n  --- 触发 .erk 角色口上演出 ---");
+        rt.UseFileSystem(new EraPhysicalFileSystem(Path.Combine(contentRoot, "kojo")));
         foreach (var kojoUnit in liveBuild.Units.Where(u => u.FileKind == EraFileKind.Kojo))
         {
             foreach (var line in kojoUnit.CompileResult.KojoTexts)
                 Console.WriteLine($"  界面台词 [{line.Key}] {line.Text}");
-            await rt.State.DoStringAsync(kojoUnit.CompileResult.LuaCode, kojoUnit.VirtualPath);
+            if (kojoUnit.CompileResult.Ast is not { IsFragmentLibrary: true })
+                await rt.ExecuteCompiledAsync(kojoUnit.CompileResult, kojoUnit.VirtualPath);
         }
 
         int fired = await rt.Hooks.InvokeAsync(rt.State, "Talk", [], stopOnHandled: false);
@@ -571,7 +578,8 @@ internal static class Program
         Console.WriteLine("\n  --- 触发「本体 + Mod」按优先级自动排程的 .erk 口上 ---");
         foreach (var kojoUnit in modBuild.Units.Where(u => u.FileKind == EraFileKind.Kojo))
         {
-            await rt.State.DoStringAsync(kojoUnit.CompileResult.LuaCode, kojoUnit.VirtualPath);
+            if (kojoUnit.CompileResult.Ast is not { IsFragmentLibrary: true })
+                await rt.ExecuteCompiledAsync(kojoUnit.CompileResult, kojoUnit.VirtualPath);
         }
 
         int modFired = await rt.Hooks.InvokeAsync(rt.State, "Talk", [], stopOnHandled: false);

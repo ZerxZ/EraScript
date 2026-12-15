@@ -127,13 +127,15 @@ public static partial class ErkKojoParser
         rules.TryStripDirective(trimmed, EraKojoDirectiveKind.TopLevelImport, out rest);
 
     private static bool TryStripKojoHeader(EraKojoCatalog rules, string trimmed, out string rest) =>
-        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.SectionHeader, out rest);
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.SectionHeader, out rest) ||
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.Fragment, out rest, allowEmptyTail: true) ||
+        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.Preset, out rest, allowEmptyTail: true);
 
     private static bool TryStripIf(EraKojoCatalog rules, string trimmed, out string cond) =>
-        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.ConditionIf, out cond, extraDelimiter: '(');
+        rules.TryStripDirective(trimmed.TrimEnd(':'), EraKojoDirectiveKind.ConditionIf, out cond, allowEmptyTail: true, extraDelimiter: '(');
 
     private static bool TryStripElseIf(EraKojoCatalog rules, string trimmed, out string cond) =>
-        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.ConditionElseIf, out cond, extraDelimiter: '(');
+        rules.TryStripDirective(trimmed.TrimEnd(':'), EraKojoDirectiveKind.ConditionElseIf, out cond, allowEmptyTail: true, extraDelimiter: '(');
 
     private static bool IsElseLine(EraKojoCatalog rules, string trimmed) =>
         rules.IsBareDirective(trimmed, EraKojoDirectiveKind.ConditionElse, allowTrailingColon: true);
@@ -144,20 +146,20 @@ public static partial class ErkKojoParser
     private static bool TryStripMatchLine(EraKojoCatalog rules, string trimmed, out string rest) =>
         rules.TryStripDirective(trimmed, EraKojoDirectiveKind.MatchBlock, out rest);
 
-    private static bool TryStripCaseLine(EraKojoCatalog rules, string trimmed, out string rest) =>
+    internal static bool TryStripCaseLine(EraKojoCatalog rules, string trimmed, out string rest) =>
         rules.TryStripDirective(trimmed, EraKojoDirectiveKind.CaseBranch, out rest, allowEmptyTail: true, extraDelimiter: '[') ||
         rules.IsBareDirective(trimmed, EraKojoDirectiveKind.CaseBranch, allowTrailingColon: true);
 
-    private static bool IsRandomLine(EraKojoCatalog rules, string trimmed) =>
+    internal static bool IsRandomLine(EraKojoCatalog rules, string trimmed) =>
         rules.IsBareDirective(trimmed, EraKojoDirectiveKind.RandomBlock, allowTrailingColon: true);
 
-    private static bool TryStripWhileLine(EraKojoCatalog rules, string trimmed, out string rest) =>
-        rules.TryStripDirective(trimmed, EraKojoDirectiveKind.WhileLoop, out rest, extraDelimiter: '(');
+    internal static bool TryStripWhileLine(EraKojoCatalog rules, string trimmed, out string rest) =>
+        rules.TryStripDirective(trimmed.TrimEnd(':'), EraKojoDirectiveKind.WhileLoop, out rest, allowEmptyTail: true, extraDelimiter: '(');
 
-    private static bool IsBreakLine(EraKojoCatalog rules, string trimmed) =>
+    internal static bool IsBreakLine(EraKojoCatalog rules, string trimmed) =>
         rules.IsBareDirective(trimmed, EraKojoDirectiveKind.BreakLoop);
 
-    private static bool IsContinueLine(EraKojoCatalog rules, string trimmed) =>
+    internal static bool IsContinueLine(EraKojoCatalog rules, string trimmed) =>
         rules.IsBareDirective(trimmed, EraKojoDirectiveKind.ContinueLoop);
 
     private static bool TryStripCallLine(EraKojoCatalog rules, string trimmed, out string rest) =>
@@ -184,7 +186,7 @@ public static partial class ErkKojoParser
         return rest;
     }
 
-    private static bool IsAttributeLine(string trimmed, EraKojoCatalog rules, HostTypeCatalog? catalog) =>
+    internal static bool IsAttributeLine(string trimmed, EraKojoCatalog rules, HostTypeCatalog? catalog) =>
         TryConsumeAttributesPrefix(trimmed, rules, catalog, out int endPos) && endPos == trimmed.Length;
 
     private static bool TryConsumeAttributesPrefix(
@@ -210,7 +212,7 @@ public static partial class ErkKojoParser
             while (nameEnd < trimmed.Length && IsIdentChar(trimmed[nameEnd])) nameEnd++;
             string name = trimmed[nameStart..nameEnd];
 
-            if (rules.IsNonHookDirectiveName(name))
+            if (rules.IsNonHookDirectiveName(name) && !IsTagDirective(rules, name))
             {
                 return false;
             }
@@ -282,6 +284,38 @@ public static partial class ErkKojoParser
                check.StartsWith("interface ", StringComparison.Ordinal);
     }
 
+    // 预览和编译共用选项边界。先拆掉元数据，避免把只有引号文案的选项误认作显式 ID。
+    internal static (string? Id, string Label, string? Metadata) SplitChoiceHeader(
+        string rest, EraKojoCatalog rules)
+    {
+        string? metadata = null;
+        if (rest.EndsWith(']'))
+        {
+            int open = FindMatchingOpeningBracketFromEnd(rest);
+            if (open > 0 && char.IsWhiteSpace(rest[open - 1]))
+            {
+                string body = rest[(open + 1)..^1].Trim();
+                if (rules.LooksLikeChoiceMetaBlock(body))
+                {
+                    rest = rest[..open].Trim();
+                    metadata = body;
+                }
+            }
+        }
+
+        string? id = null;
+        if (rest.StartsWith('"'))
+        {
+            int end = FindClosingQuote(rest, 0);
+            if (end > 0 && end + 1 < rest.Length && char.IsWhiteSpace(rest[end + 1]))
+            {
+                id = UnquoteIfWrapped(rest[..(end + 1)]);
+                rest = rest[(end + 1)..].Trim();
+            }
+        }
+        return (id, UnquoteIfWrapped(rest.Trim()), metadata);
+    }
+
     private static int FindClosingQuote(string text, int startQuote)
     {
         for (int i = startQuote + 1; i < text.Length; i++)
@@ -332,7 +366,7 @@ public static partial class ErkKojoParser
         return -1;
     }
 
-    private static string UnquoteIfWrapped(string s)
+    internal static string UnquoteIfWrapped(string s)
     {
         if (s.Length >= 2 && s[0] == '"' && s[^1] == '"')
         {

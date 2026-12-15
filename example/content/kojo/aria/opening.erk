@@ -1,28 +1,40 @@
 // example/content/kojo/aria/opening.erk
 // 现代 EraBasic 文本优先口上（.erk）：统一 @ 前缀大写英文指令，自动提取本地化词条并静态校验表情/素質
 
+@IMPORT { counter, focus } FROM "./counter.erk"
+@ALIAS 店长 = aria.smile
+
 @TEXT
     greeting: 早安！靠窗的位置给你留着呢。
     menu.latte: 点一杯焦糖拿铁
 
 @TALK(PRIORITY: 250, ONCE: true)
 @KOJO morning_opening
-    @TRANS "fade", { time: 1.2, bg: "starlight_counter", clear_chars: true }
+    @SCENE starlight_counter fade 1.2
+    @HIDE_ALL
     @BGM "morning_bossa"
     @TITLE 第一幕 开店前的风铃
-    @SHOW aria smile left
-    @CAPTION 清晨，星光咖啡馆
+    @LET side = "left"
+    @CALL counter(actor: "aria", side: side)
 
     风铃轻轻晃动，柔和的晨光洒在木质吧台上。
-    aria.surprised: 欢迎光临！[WAIT 0.3]今天起得真早呢，{player}。 [ID: cafe.welcome, SPEED: 1.2]
+    店长.surprised: 欢迎光临！[WAIT 0.3][@SHOW leo smirk right & @ANIMATE aria nod 0.3 & @STOP_VOICE]今天起得真早呢，{player}。 [ID: cafe.welcome, SPEED: 1.2]
+    @SET side = "right"
+    @CALL focus("leo", side)
     leo.smirk：哼，刚磨好的豆子可别浪费了。
-    .smile: 别理他啦，先坐下来休息一会儿吧！[PAUSE]
+    @FACE leo normal 0.18
+    @CAMERA center
+    店长:
+        @RANDOM
+            别理他啦，先坐下来休息一会儿吧！[PAUSE]
+            先坐会儿吧，刚好能看到窗外的花。[PAUSE]
 
     @IF aria.talents.barista_ace
         .happy: 今天由首席咖啡师亲自为你手冲哦。
-    @ELSE
-        .normal: 我来为你准备今天的招牌咖啡。
+        @JUMP #menu
+    .normal: 我来为你准备今天的招牌咖啡。
 
+    @LABEL menu
     @CHOICE "latte" {#menu.latte}
         aria.smile: 好的，立刻为你拉花！
         @DO aria.favor += 8
@@ -41,7 +53,7 @@
         world.dp += bonus
     }
 
-    @CALL serve
+    @CALL serve(table_number: 3)
 
-@KOJO serve
-    aria,leo.normal: 久等了，{player}，请慢用！ [AS: 咖啡馆全员, ID: cafe.serve]
+@FRAGMENT serve(table_number: int)
+    店长,leo.normal: {table_number} 号桌，久等了，{player}，请慢用！ [AS: 咖啡馆全员, ID: cafe.serve]

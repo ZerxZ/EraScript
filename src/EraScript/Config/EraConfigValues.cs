@@ -17,6 +17,21 @@ internal static class EraConfigValues
         }
     }
 
+    internal static IEnumerable<(ConfigDecl Entity, EraConfigKindDescriptor Descriptor, Dictionary<string, EraExpr> Fields)>
+        EffectiveConfigs(EraScriptFile file, EraConfigDesugarCatalog catalog, IEnumerable<ConfigEntry> inheritedDefaults,
+            IReadOnlyDictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>? bases,
+            Func<EraConfigFieldDescriptor, bool> needsCheck)
+    {
+        var defaults = new List<ConfigEntry>(inheritedDefaults);
+        foreach (var declaration in file.Declarations)
+        {
+            if (declaration is DefaultsDecl d) AppendDefaults(defaults, d);
+            if (declaration is ConfigDecl cfg && catalog.TryGetDescriptor(cfg.Kind, out var descriptor) &&
+                descriptor.Fields.Values.Any(needsCheck))
+                yield return (cfg, descriptor, Merge(cfg, defaults, bases));
+        }
+    }
+
     internal static Dictionary<string, EraExpr> Merge(ConfigDecl cfg, IEnumerable<ConfigEntry> defaults,
         IReadOnlyDictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>? bases)
     {
@@ -165,7 +180,7 @@ internal static class EraConfigValues
         }
     }
 
-    private static IReadOnlyList<ObjectEntry> DeduplicateObjectEntries(List<ObjectEntry> entries)
+    internal static IReadOnlyList<ObjectEntry> DeduplicateObjectEntries(IReadOnlyList<ObjectEntry> entries)
     {
         var result = new List<ObjectEntry>(entries.Count);
         var keyIndex = new Dictionary<string, int>(StringComparer.Ordinal);

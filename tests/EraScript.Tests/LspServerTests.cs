@@ -225,9 +225,15 @@ public sealed class LspServerTests
         var serverToClient = new Pipe();
         var publishedDiags = new TaskCompletionSource<PublishDiagnosticsParams>(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        // 主内容包与独立章节示例共享 example 下的资源清单。
+        string exampleRoot = Path.Combine(FindRepoRoot(), "example");
+        var configUri = DocumentUri.FromFileSystemPath(Path.Combine(exampleRoot, "content", "data", "activity.erc"));
+        var configDiagnostics = new TaskCompletionSource<PublishDiagnosticsParams>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workspace = new EraLspWorkspace();
+        workspace.SetWorkspaceRoots([exampleRoot]);
         var serverTask = EraLspServer.StartAsync(
             clientToServer.Reader.AsStream(),
-            serverToClient.Writer.AsStream());
+            serverToClient.Writer.AsStream(), workspace: workspace);
 
         var clientTask = LanguageClient.From(options =>
         {
@@ -236,7 +242,8 @@ public sealed class LspServerTests
                 .WithOutput(clientToServer.Writer.AsStream())
                 .OnPublishDiagnostics(p =>
                 {
-                    publishedDiags.TrySetResult(p);
+                    if (p.Uri.Equals(configUri)) configDiagnostics.TrySetResult(p);
+                    else publishedDiags.TrySetResult(p);
                 });
         });
 
@@ -244,8 +251,6 @@ public sealed class LspServerTests
         using var server = await serverTask;
         using var client = await clientTask;
 
-        // 让首个虚拟文档和后续 .erc / .erk 使用同一个示例根，避免索引整个系统临时目录。
-        string exampleRoot = Path.Combine(FindRepoRoot(), "example");
         string docPath = Path.Combine(exampleRoot, "content", "scripts", "omnisharp_rpc_demo.ers");
         var docUri = DocumentUri.FromFileSystemPath(docPath);
 
@@ -278,6 +283,25 @@ public sealed class LspServerTests
         });
         Assert.Contains(completion.Items, i => i.Label == "append_line");
         Assert.Contains(completion.Items, i => i.Label == "to_string");
+
+        // 仅打开内容目录时，客户端仍应拿到自定义配置的大纲，且选中范围不能超出声明范围。
+        client.TextDocument.DidOpenTextDocument(new DidOpenTextDocumentParams
+        {
+            TextDocument = new TextDocumentItem
+            {
+                Uri = configUri, LanguageId = "eraconfig", Version = 1,
+                Text = "activity(\"shiori\")\n    set_title(\"热可可\")\n    set_dp_change(-80)",
+            },
+        });
+        Assert.Empty((await configDiagnostics.Task.WaitAsync(TimeSpan.FromSeconds(5))).Diagnostics);
+        var outline = await client.TextDocument.RequestDocumentSymbol(new DocumentSymbolParams
+        {
+            TextDocument = new TextDocumentIdentifier(configUri),
+        });
+        var activity = Assert.Single(outline!).DocumentSymbol!;
+        Assert.Equal("activity(\"shiori\")", activity.Name);
+        Assert.True(activity.Range.Start.Character <= activity.SelectionRange.Start.Character);
+        Assert.True(activity.Range.End.Character >= activity.SelectionRange.End.Character);
 
         // 同样通过真实 OmniSharp 协议验证 .erc 与 .erk 文件的补全与悬停！
         string ercPath = Path.Combine(exampleRoot, "content", "data", "chara", "aria.erc");
@@ -360,6 +384,35 @@ public sealed class LspServerTests
             Position = new Position(erkLinesCount - 2, 10),
         });
         Assert.Contains(erkPhComp.Items, i => i.Label == "player");
+
+        var story = DocumentUri.FromFileSystemPath(Path.Combine(exampleRoot, "story", "editing.erk"));
+        client.TextDocument.DidOpenTextDocument(new DidOpenTextDocumentParams
+        {
+            TextDocument = new TextDocumentItem
+            {
+                Uri = story,
+                LanguageId = "erakojo",
+                Version = 1,
+                Text = "@KOJO start\n    @SET count = 2\n    @MOVE aria r",
+            },
+        });
+        var positions = await client.TextDocument.RequestCompletion(new CompletionParams
+        {
+            TextDocument = new TextDocumentIdentifier(story),
+            Position = new Position(2, 16),
+            Context = new CompletionContext { TriggerKind = CompletionTriggerKind.TriggerCharacter, TriggerCharacter = " " },
+        });
+        var right = Assert.Single(positions.Items, item => item.Label == "right");
+        Assert.Equal("right", right.TextEdit?.TextEdit?.NewText);
+        var fixes = await client.TextDocument.RequestCodeAction(new CodeActionParams
+        {
+            TextDocument = new TextDocumentIdentifier(story),
+            Range = new(new Position(1, 4), new Position(1, 8)),
+            Context = new CodeActionContext { Diagnostics = new Container<Diagnostic>(), Only = new Container<CodeActionKind>(CodeActionKind.QuickFix) },
+        });
+        var fix = Assert.Single(fixes!).CodeAction!;
+        Assert.Equal(CodeActionKind.QuickFix, fix.Kind);
+        Assert.Equal("@LET", Assert.Single(fix.Edit!.Changes![story]).NewText);
 
         await client.Shutdown();
         await clientToServer.Writer.CompleteAsync();

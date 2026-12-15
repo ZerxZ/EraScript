@@ -66,7 +66,8 @@ public sealed partial class EraLspWorkspace
         }
 
         // 6.6 应用嵌入式宿主注入的自定义配置块/模块（如 [EraConfig] 生成的 RegisterToCatalog）
-        ConfigureCatalog?.Invoke(catalog);
+        ConfigureHostCatalog(catalog, ConfigSchema(filePath));
+        Entities.RegisterInferredKinds(filePath, catalog);
 
         // 7. 按需补齐通用舞台全局函数签名（由 [EraKojoLibrary] EraCommonStageCommands 单点真源提供）
         EraBuiltInKojo.RegisterCommonStageGlobalsIfMissing(catalog);

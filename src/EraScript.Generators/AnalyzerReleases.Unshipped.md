@@ -10,3 +10,4 @@ ERAGEN005 | EraScript | Error | Duplicate configuration field
 ERAGEN006 | EraScript | Error | Constructor binding
 ERAGEN007 | EraScript | Error | Duplicate directive
 ERAGEN008 | EraScript | Error | Unsupported serializer shape
+ERAGEN009 | EraScript | Error | Invalid configuration constraint

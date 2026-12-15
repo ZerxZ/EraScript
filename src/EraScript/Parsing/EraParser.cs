@@ -84,9 +84,9 @@ public static partial class EraParser
                 (sp, val) => new ObjectEntry(true, null, val, sp.Span.Merge(val.Span))),
             Try(OneOf(IdentOrKeywordAsName, Tok(EraTokenKind.StringLiteral))
                 .Before(Tok(EraTokenKind.Colon))
-                .Then(lazyExpr, (k, v) => new ObjectEntry(false, k.Text, v, k.Span.Merge(v.Span)))),
+                .Then(lazyExpr, (k, v) => new ObjectEntry(false, k.Text, v, k.Span.Merge(v.Span)) { KeySpan = k.Span })),
             ExprIdent.Select(k =>
-                new ObjectEntry(false, k.Text, new IdentExpr(k.Text, k.Span), k.Span)));
+                new ObjectEntry(false, k.Text, new IdentExpr(k.Text, k.Span), k.Span) { KeySpan = k.Span }));
 
         // 对象/Lua 表条目：{ a = 1, ["k"] = 2, b: 3, c, ...spread }
         var tableEntry = OneOf(
@@ -95,12 +95,12 @@ public static partial class EraParser
             Try(Tok(EraTokenKind.StringLiteral)
                 .Between(Tok(EraTokenKind.LBracket), Tok(EraTokenKind.RBracket))
                 .Before(Tok(EraTokenKind.Assign))
-                .Then(lazyExpr, (k, v) => new ObjectEntry(false, k.Text, v, k.Span.Merge(v.Span)))),
+                .Then(lazyExpr, (k, v) => new ObjectEntry(false, k.Text, v, k.Span.Merge(v.Span)) { KeySpan = k.Span })),
             Try(OneOf(IdentOrKeywordAsName, Tok(EraTokenKind.StringLiteral))
                 .Before(OneOf(Tok(EraTokenKind.Colon), Tok(EraTokenKind.Assign)))
-                .Then(lazyExpr, (k, v) => new ObjectEntry(false, k.Text, v, k.Span.Merge(v.Span)))),
+                .Then(lazyExpr, (k, v) => new ObjectEntry(false, k.Text, v, k.Span.Merge(v.Span)) { KeySpan = k.Span })),
             ExprIdent.Select(k =>
-                new ObjectEntry(false, k.Text, new IdentExpr(k.Text, k.Span), k.Span)));
+                new ObjectEntry(false, k.Text, new IdentExpr(k.Text, k.Span), k.Span) { KeySpan = k.Span }));
 
         var luaArrayTable = Try(Map(
             (open, elems, close) => (EraExpr)new ArrayLiteralExpr(elems.ToArray(), open.Span.Merge(close.Span)),
@@ -1181,7 +1181,8 @@ public static partial class EraParser
         int startLine = 1,
         IReadOnlySet<string>? customConfigKinds = null,
         IReadOnlyDictionary<string, string>? customConfigKindAliases = null,
-        Config.EraConfigDesugarCatalog? configDesugarCatalog = null)
+        Config.EraConfigDesugarCatalog? configDesugarCatalog = null,
+        Func<IReadOnlyList<EraDecl>, IReadOnlySet<string>?>? resolveConfigKinds = null)
     {
         var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine, customConfigKindAliases);
         if (lexDiags.Count > 0)
@@ -1191,7 +1192,8 @@ public static partial class EraParser
 
         // 完整解析与语法恢复共用相同的配置目录、别名和去糖入口。
         IReadOnlyList<EraDecl> DesugarConfig(IReadOnlyList<EraDecl> declarations, List<EraDiagnostic> diagnostics) =>
-            ErcXmakeDesugarer.Desugar(declarations, configDesugarCatalog, customConfigKinds, customConfigKindAliases, diagnostics);
+            ErcXmakeDesugarer.Desugar(declarations, configDesugarCatalog,
+                resolveConfigKinds?.Invoke(declarations) ?? customConfigKinds, customConfigKindAliases, diagnostics);
 
         var result = FileDeclsParser.Parse(tokens);
         if (result.Success)

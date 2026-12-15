@@ -1,0 +1,8 @@
+@IMPORT { welcome } FROM "./stage.erk"
+@STATE visits = 0
+
+@TALK
+@KOJO first
+    @CALL welcome("aria")
+    @SET visits = visits + 1
+    aria: 第{visits}次来？这张集点卡送给你。

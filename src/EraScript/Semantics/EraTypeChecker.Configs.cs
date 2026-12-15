@@ -81,38 +81,9 @@ public sealed partial class EraTypeChecker
         {
             switch (e.Key)
             {
-                case "scope" when e.Value is StringLiteralExpr sc:
-                {
-                    string s = sc.Value.ToLowerInvariant();
-                    if (s is not ("global" or "session" or "chara"))
-                    {
-                        Report("ERA222", DiagnosticSeverity.Error,
-                            $"标志 '{cfg.Key}' 的 scope '{sc.Value}' 非法（仅支持 \"global\" / \"session\" / \"chara\"）。",
-                            e.Span);
-                    }
-
-                    break;
-                }
                 case "type" when e.Value is StringLiteralExpr tp:
-                {
-                    string t = tp.Value.ToLowerInvariant();
-                    declaredType = t switch
-                    {
-                        "bool" => EraType.Bool,
-                        "int" => EraType.Int,
-                        "float" => EraType.Float,
-                        "string" => EraType.String,
-                        _ => null,
-                    };
-                    if (declaredType is null)
-                    {
-                        Report("ERA222", DiagnosticSeverity.Error,
-                            $"标志 '{cfg.Key}' 的 type '{tp.Value}' 非法（仅支持 \"bool\" / \"int\" / \"float\" / \"string\"）。",
-                            e.Span);
-                    }
-
+                    declaredType = EraFlagConfig.ResolveType(tp.Value);
                     break;
-                }
                 case "default":
                     defaultExpr = e.Value;
                     defaultSpan = e.Span;
@@ -128,25 +99,6 @@ public sealed partial class EraTypeChecker
             Report("ERA222", DiagnosticSeverity.Error,
                 $"标志 '{cfg.Key}' 的默认值类型 '{defType}' 与声明类型 '{declaredType}' 不匹配。",
                 defaultSpan);
-        }
-    }
-
-    private void ValidateItemConfigDecl(ConfigDecl cfg)
-    {
-        foreach (var e in cfg.Entries)
-        {
-            if (e.Key == "price" && HostTypeCatalog.TryReadConstInt(e.Value, out int price) && price < 0)
-            {
-                Report("ERA222", DiagnosticSeverity.Error,
-                    $"道具 '{cfg.Key}' 的 price ({price}) 不能为负数。",
-                    e.Span);
-            }
-            else if (e.Key == "max_stack" && HostTypeCatalog.TryReadConstInt(e.Value, out int stack) && stack < 1)
-            {
-                Report("ERA222", DiagnosticSeverity.Error,
-                    $"道具 '{cfg.Key}' 的 max_stack ({stack}) 必须 >= 1。",
-                    e.Span);
-            }
         }
     }
 
@@ -195,13 +147,6 @@ public sealed partial class EraTypeChecker
             {
                 case "kind" when e.Value is StringLiteralExpr ks:
                     explicitKind = ks.Value.ToLowerInvariant();
-                    if (explicitKind is not ("bool" or "graded" or "int" or "enum"))
-                    {
-                        Report("ERA222", DiagnosticSeverity.Error,
-                            $"素質 '{cfg.Key}' 的 kind '{ks.Value}' 非法（仅支持 \"bool\" / \"graded\" / \"enum\"）。",
-                            e.Span);
-                    }
-
                     break;
                 case "min" when HostTypeCatalog.TryReadConstInt(e.Value, out int mv):
                     min = mv;

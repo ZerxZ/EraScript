@@ -1,0 +1,11 @@
+@IMPORT { welcome } FROM "./stage.erk"
+@STATE visits = 0
+
+@EVENT
+@KOJO returnVisit
+    @CALL welcome("aria", side: "right")
+    @IF visits == 0
+        aria: 欢迎光临。需要一张集点卡吗？
+    @ELSE
+        @SET visits = visits + 1
+        aria: 欢迎回来！今天是第{visits}次，盖个章吧。

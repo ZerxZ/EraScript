@@ -6,6 +6,7 @@ using EraScript.CodeGen;
 using EraScript.Compilation;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
+using EraScript.Kojo;
 using EraScript.Localization;
 using EraScript.Parsing;
 using EraScript.Semantics;
@@ -23,6 +24,11 @@ public sealed record EraCompileResult(
 {
     /// <summary>当前文件的 @TEXT 段。宿主在编译成功后即可读取，无需执行脚本。</summary>
     public IEnumerable<KojoTextDecl> KojoTexts => Ast?.Declarations.OfType<KojoTextDecl>() ?? [];
+    public IReadOnlyList<string> KojoFileTags => Ast?.KojoFileTags ?? [];
+
+    /// <summary>按当前玩家偏好读取整份文件的静态文案。翻译工具仍可读取完整的 KojoTexts。</summary>
+    public IEnumerable<KojoTextDecl> GetVisibleKojoTexts(EraEventFilter filter) =>
+        filter.Allows(KojoFileTags) ? KojoTexts : [];
 
     public EraFileKind FileKind => Ast?.FileKind ?? EraFileKindExtensions.FromFilePath(SourceMap.FilePath);
 }
@@ -59,7 +65,8 @@ public sealed class EraCompiler
         EraDiagnosticOptions? diagnosticOptions = null,
         IEraFileSystem? fileSystem = null,
         bool enforceWorkspaceBoundary = false,
-        string? virtualFilePath = null)
+        string? virtualFilePath = null,
+        Func<string, string?>? fragmentResolver = null)
     {
         var opts = emitOptions ?? EraEmitOptions.Default;
         var diagOpts = diagnosticOptions ?? DiagnosticOptions;
@@ -82,13 +89,16 @@ public sealed class EraCompiler
         {
             Defines = comptimeDefines,
             Imports = importedModules,
+            FragmentResolver = fragmentResolver,
             FileSystem = fileSystem,
             VirtualFilePath = virtualFilePath,
             StrictFileSeparation = strictFileSeparation,
             EnforceWorkspaceBoundary = enforceWorkspaceBoundary,
         };
         var result = analyzer.AnalyzeSingle(ast, parseDiags).Emit(opts);
-        if (canCache && result.Success) _cache[cacheKey] = result;
+        // 片段签名来自外部源码，单文件哈希无法代表这条依赖。
+        if (canCache && result.Success && !ast.Declarations.Any(d => d is ImportDecl { IsFragmentImport: true }))
+            _cache[cacheKey] = result;
         return result;
     }
 

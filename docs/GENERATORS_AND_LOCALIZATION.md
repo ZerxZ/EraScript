@@ -246,10 +246,109 @@ loadout("demo")
 | `[EraRange(min, max)]` | 数值闭区间，边界使用整数常量 |
 | `[EraLength(min, max)]` | 字符串长度、数组元素数或映射项数，计入追加和删除 |
 | `[EraElementRange(min, max)]` | 列表元素或映射值的数值闭区间 |
+| `[EraAllowedValues("slow", "fast")]` | 字符串标量、列表元素或映射值的允许集合。默认区分大小写，`IgnoreCase = true` 可忽略大小写 |
 
 编译器和工作台针对可静态读取的值报告 `ERA222`。动态表达式和无法静态确定长度的展开项仍由宿主在执行后检查。直接读取 AST 时，可先调用 `EraConfigValidation.Validate(declaration, PackageConfig.ConfigDescriptor, inheritedEntries)` 检查上述声明式约束。字段类型检查仍需 `Compile`。
 
+#### 跨实体引用与配置手册
+
+为引用标明目标配置块，工作台就能检查键，编辑器也能按类型补全。下面的发货单引用仓库和道具。`set_cargo(north, box)` 的第一个参数是仓库键，第二个参数是道具键。
+
+```csharp
+[EraConfig("depot")]
+public sealed partial class DepotConfig
+{
+    [EraConfigKey] public string Key { get; set; } = "";
+}
+
+[EraConfig("shipment")]
+public sealed partial class ShipmentConfig
+{
+    [EraConfigField(Symbolic = true, Aliases = ["origin"])]
+    [EraReference("depot")]
+    public string? Start { get; set; }
+
+    [EraConfigField(Symbolic = true, AllowRemoveVerb = true)]
+    [EraReference("depot")]
+    public List<string> Stops { get; } = [];
+
+    [EraReference("depot", MapKey = true), EraReference("item")]
+    [EraConfigMapVerb("set_cargo", SymbolicValue = true)]
+    public Dictionary<string, string> Cargoes { get; } = [];
+
+    [EraConfigField(Symbolic = true)]
+    [EraAllowedValues("slow", "fast", IgnoreCase = true)]
+    public string? Mode { get; set; }
+}
+```
+
+```erc
+shipment(order)
+    set_origin(north)
+    add_stops(north, south)
+    remove_stops(north)
+    set_cargo(north, box)
+    set_mode(fast)
+
+depot(north)
+depot(south)
+item(box)
+```
+
+在解析前把两个自定义类型都注册到工作台。嵌入式语言服务器的 `ConfigureCatalog` 也要注册相同描述符。`Symbolic` 控制是否允许裸标识符，`EraReference` 控制键对应的类型，两者可以独立使用。
+
+```csharp
+var workspace = EraWorkspace.Create("transport");
+var catalog = workspace.Compiler.Catalog;
+DepotConfig.RegisterToCatalog(catalog);
+ShipmentConfig.RegisterToCatalog(catalog);
+workspace.AddBuildString("orders.erc", source);
+var report = await workspace.CheckAsync();
+var blocks = catalog.ConfigDesugarCatalog.Descriptors.Values;
+string manual = EraConfigDocumentation.ToMarkdown(blocks);
+string index = EraConfigDocumentation.ToJson(blocks);
+```
+
+- 工作台先登记整个批次，再校验合并了默认值、继承和增删操作的结果。允许跨文件前向引用。同一处继承的缺失键只在原始位置报告一次 `ERA229`。编辑器保留源码中的引用位置，移除操作也能跟随重命名。
+- `EraReference` 默认检查字符串标量、列表元素和映射值。`MapKey = true` 仅检查映射键。引用目标可用已注册的配置块别名，实体键按大小写精确匹配。默认即使目标目录为空也会报告缺失。确实允许单独加载部分数据时才使用 `AllowEmptyCatalog = true`。内置 `relations`、`schedule`、`connections` 保留了这一行为。
+- `EraCompiler.Compile` 和 `EraConfigValidation.Validate` 不收集其他文件。每次只编译单个文件的宿主应额外运行一次包含全部数据的工作台检查。计算表达式仍由宿主求值。`FromConfigDecl` 只负责读取。
+- 声明写错时，`ERAGEN009` 标在 C# 特性上。工作台不会加载未知程序集来猜测引用目标。可使用[生成器测试](../tests/EraScript.Tests/GeneratorDriverTests.cs)和[字段规则测试](../tests/EraScript.Tests/ConfigRuleTests.cs)检查修改。
+
+命令行内置六种配置块和 `mod.erc`。运行 `ers schema chara` 阅读某个配置块，`ers schema --json --out build/config.json` 导出机器可读手册。JSON 按块和字段名排序，主字段只出现一次，别名放入 `aliases`。宿主扩展可直接将自己的描述符传给上面的两个导出方法。
+
+为独立语言服务提供类型时，用 `EraConfigSchema.Export(blocks)` 写入 [`erascript.schema.json`](LSP_AND_DEBUGGER.md#12-让自定义声明出现在语言服务中)。该格式保留结构化参数、复合动词、映射动词和字面量读取器标识。内置块由服务器提供。`EraConfigSchema.Parse` 只还原受支持的静态读取器，宿主委托和游戏业务逻辑留在原进程。可用[往返测试](../tests/EraScript.Tests/ConfigSchemaTests.cs)验证导出结果。
+
+更新[内置配置参考](CONFIG_REFERENCE.md)时，从仓库根执行以下命令。
+
+```powershell
+dotnet run --project src/EraScript.Cli -- schema --out docs/CONFIG_REFERENCE.md
+```
+
 ### 1.4 `[EraKojoHook]` & `[EraKojoLibrary]` — `.erk` 口上单点真源去糖、跨后端演出绑定与 LSP 元数据
+
+`@TAGS("纯爱", "日常")` 是段头指令，由 `[EraKojoControlDirective]` 提供补全与说明。解析器将标签合并到段落和关联的钩子，运行时不会注册名为 `TAGS` 的事件。
+
+自定义钩子可以继承 `EraScript.Kojo.EraTaggedHook`。源生成器读取基类中显式标有 `[EraKojoHookParam]` 的公开属性，生成 `TAGS` 的参数说明、`string[]` 签名和 `FromAttribute` 读取逻辑。内置钩子共用这个声明，菜单与随机分支的 `TAGS` 由 `[EraKojoMetaKey]` 划定作用域。标签值是游戏设置使用的稳定键，翻译台词时保留原值。参见[事件标签与玩家偏好](ERASCRIPT_SPEC.md#事件标签与玩家偏好)。
+
+`@FRAGMENT` 与 `@LABEL` 来自控制指令描述符。`@FRAGMENT` 保留原文与固定翻译键，复用该片段不会重复导出词条。翻译时保留 `[@VOICE {clip}]` 里的命令和参数名。可以按译文调整命令与停顿的位置。
+
+独立的 `.erk` 片段库按来源文件提取一次。`@IMPORT` 只引入指定的片段，片段内的 `{#key}` 仍在库中解析。翻译 `[@SHOW mei smile left & @VOICE bell]` 时保留两个 `@` 和同一对方括号，拆成两个标签会改为顺序播放。可组合的命令继续由 `AllowInline` 和 `StageEffect` 描述，编辑器高亮使用相同目录。
+
+[场景组件](../src/EraScript/Kojo/Stage/EraSceneCommands.cs)用 `Names` 与 `AllowInline` 同时开放独立和句中写法。`ChangeScene` 和 `AnimateCharacter` 的预设、秒数由 `EraStageCue` 统一解释。翻译时保留角色键、预设、时长和并行关系。`Wait` 与 `Pause` 也由描述符标明，静态预览据此识别字面量等待和确认。
+
+镜头和走位沿用同一生成组件。`FrameCamera` 与 `MoveCharacter` 控制舞台投影、资源分类和并行冲突。保留 `[@MOVE mei right & @CAMERA right 1.15]` 的演员、位置、焦点和数字。纯演出用 `@PRESET`，需要台词和流程时用 `@FRAGMENT`。翻译词条归属实际写台词的文件。
+
+资源参数的类别由生成描述符的 `StageEffect` 决定。预览器和编辑器共用 [ResourceSlots](../src/EraScript/Visual/ErkStageResources.cs)，新增同类命令或别名时无需另写补全表。`erascript.actorConfigKinds` 指定参与剧本提示的额外实体类型。完整字段校验仍使用生成的 `RegisterToCatalog`。见[角色与资源补全](LSP_AND_DEBUGGER.md#角色与资源补全)。
+
+`@STATE`、`@LET`、`@SET` 和 `@PRESET` 通过 `EraKojoControlDirective` 进入编译器和编辑器。预设的命令取自 `SupportsInline`，沿用参数数量和舞台时长校验。组合预设的 `@CALL` 复用段落参数绑定。`@LET` 与 `@STATE` 的值随执行变化，译文保留 `{cups}` 这种名称。状态名同时是快照键，状态声明和预设调用本身不产生翻译词条。翻译键与资源键应保持稳定。配音、美术等资源的可用语言通过 [Locales 清单](LSP_AND_DEBUGGER.md#静态资源检查)管理，语言回退见[宿主接入](CSHARP_INTEROP.md)。
+
+`@FACE` 与 `@LOOK` 分别声明 `ChangeExpression` 和 `ChangeAppearance`，共用角色冲突和时长校验。翻译时保留同组指令、表情键、外观键与转场键。分支报告中的选项正文和锁定原因沿用脚本所属文件的 `@TEXT`。
+
+行内命令默认关闭。`[EraKojoCommand("DING", AllowInline = true, ArgumentStyle = EraKojoArgumentStyle.Names)]` 可把名称参数交给宿主。无参命令也可开启。`SupportsInline` 同时检查指令可见性和参数格式。源生成器追踪 `AllowInline` 的单独变更，编译、播放器、补全和三种高亮产物均使用同一份描述符。检查 [增量生成](../tests/EraScript.Tests/GeneratorDriverTests.cs)和[播放顺序](../tests/EraScript.Tests/KojoInlineActionTests.cs)。
+
+`@ALIAS` 使用 `EraKojoDirectiveKind.SpeakerAlias`，由 [内置口上库](../src/EraScript/Kojo/EraBuiltInKojo.cs)提供名称和补全。别名在发言位置还原成角色 ID，翻译上下文保留实际角色。`@RANDOM` 的权重和条件沿用 `RandomCase` 元数据，简写的每一句也独立提取。
+
+`@KOJO greet(guest: string)` 里写 `mei: 早安，{guest}。 [ID: visit, VOICE: hello]`，翻译原文保留 `{guest}`。多次调用复用同一条译文。`ID` 用于稳定键，`VOICE` 指向可复用的配音，语言回退由[宿主](CSHARP_INTEROP.md)决定。
 
 内置 `.erk` 的结构与控制指令、五种口上钩子（`EraTalkHook` / `EraEventHook` / `EraCommandHook` / `EraDailyHook` / `EraKojoAttrHook`）、6 项 `@CHOICE` / `@CASE` 元数据键、8 项行内节奏标签、通用舞台命令（`@TRANS` / `@TOAST` / `@BGM` / `@BG` / `@SFX` / `@SE` / `@CAMERA_ZOOM`）以及下游宿主扩展的口上钩子与演出指令，统一由 `EraKojoGenerator` 编译期生成单点真源描述符与运行时绑定：
 
@@ -356,6 +455,7 @@ public sealed partial class SignCommands
 | `ERAGEN006` | 为存档模型提供可映射的公共构造函数 |
 | `ERAGEN007` | 避免重复的口上指令、钩子和别名 |
 | `ERAGEN008` | 将多维数组换为嵌套的一维数组，移除无法序列化的引用结构 |
+| `ERAGEN009` | 检查字段形状、区间顺序、负长度、重复选项，以及同一引用位置是否声明了多个目标 |
 
 [GeneratorDriverTests](../tests/EraScript.Tests/GeneratorDriverTests.cs) 通过 Roslyn 跟踪输出缓存，检查无关编辑、声明变更和批量模型中的单项变更。[GeneratedContractsTests](../tests/EraScript.Tests/GeneratedContractsTests.cs) 验证实际的参数、序列化、约束、注册和跨 VM 调用。
 
@@ -421,6 +521,115 @@ target_end()
 在仓库根运行 `dotnet run --project example/EraScript.Example.csproj` 可验证包含 `includes` 的完整构建脚本。宿主可先 `UseWorkspace(contentRoot)`，再调用 `RunBuildScriptAsync(buildScriptPath, outputDirectory)`。未显式返回报告时会自动调用 `build_all()`。同时检查脚本编译结果和报表的 `success` 字段。需要给内容编译器注入上述自定义描述符时，直接创建带 `Catalog` 的 `EraWorkspaceOptions`。
 
 ## 3. 多格式本地化编解码（`LocalizationCodec`）
+
+### 声明可翻译的配置字段
+
+在宿主的 `[EraConfig]` 类型中标记展示字段，生成器会把选择写入 `ConfigDescriptor.Fields`。先调用 `Notice.RegisterToCatalog(compiler.Catalog)`，再编译配置。单文件和工作台共用相同的提取规则。
+
+```csharp
+[EraConfig("notice")]
+public sealed partial class Notice
+{
+    [EraConfigKey] public string Key { get; set; } = "";
+    [EraConfigField(Localized = false)] public string Name { get; set; } = "";
+    [EraConfigField(Localized = true)] public string Body { get; set; } = "";
+    [EraConfigField(Localized = true)] public List<string> Lines { get; set; } = [];
+    [EraConfigField(Localized = true)] public Dictionary<string, string> Captions { get; set; } = [];
+}
+```
+
+```lua
+notice("harbor")
+    set_name("dock_notice")
+    set_body("您好，{name}")
+    set_lines(["一", "二"])
+    set_captions({ dawn: "早上", night: "夜晚" })
+```
+
+`notice.harbor.body` 保存整句。数组按源码位置从 1 编号，例如 `notice.harbor.lines.2`。映射使用原键，例如 `notice.harbor.captions.dawn`。字段别名沿用规范字段名。只访问直接字符串字面量，跳过展开项、动态表达式和嵌套结构。调整数组顺序后请重新核对各索引对应的原文。
+
+`Localized = false` 排除字段。省略该属性时，编译器仍提取 `name`、`call_name`、`nickname`、`title`、`bio`、`desc`、`label` 标量和 `labels` 映射值。宿主可在回填时指定 `includeConventions: false`，只处理明确标记为 `true` 的字段。
+
+使用[配置文本映射](../src/EraScript/Localization/EraConfigLocalization.cs)回填已校验的翻译。下面的 `source` 是上例的 `ConfigDecl`，`translations` 是已注册译文的 `EraTranslationCatalog`。
+
+```csharp
+var display = EraConfigLocalization.Map(source, Notice.ConfigDescriptor,
+    (field, _) => translations.Resolve($"notice.{source.Key}.{field}", "ja-JP", "zh"));
+var notice = Notice.FromConfigDecl(display);
+```
+
+回调可读取原始字面量和源位置，返回 `null` 表示保留当前文字。只复制有改动的节点。脚本条件、存档标识和游戏规则应继续读取原始声明。见[字段与回填测试](../tests/EraScript.Tests/ConfigLocalizationTests.cs)和[生成器增量测试](../tests/EraScript.Tests/GeneratorDriverTests.cs)。
+
+
+### 增量维护译文
+
+从最新构建导出原文表，再与每种语言自己的译文表比较。用 `ers build example/content --out example/bin/i18n` 可以从仓库根执行示例的 `build.ers`，相对引入文件按脚本目录定位。`status`、`diff`、`check` 和 `sync` 的第一个文件都是当前原文，第二个文件是已有译文。旧命令 `validate 译文 [原文]` 保持原参数顺序。
+
+```powershell
+ers i18n status source.json ja.json
+ers i18n diff source.json ja.json --json
+ers i18n check source.json ja.json --allow-missing
+ers i18n sync source.json ja.json --out build/ja.json --review build/ja.review.json
+ers i18n check source.json build/ja.json
+```
+
+| 命令 | 结果 |
+|---|---|
+| `status` | 只打印统计。覆盖率按当前原文中可用的条数计算，空原文表为 100%。 |
+| `diff` | 按原文顺序列出所有未就绪的键，再按旧表顺序列出移除的键。对照原文、旧译和诊断。 |
+| `check` | 严格检查通过返回 0，未通过返回 1。`--allow-missing` 允许新增和空译文，仍拒绝未复核的原文变更、无效译文和已移除键。 |
+| `sync` | 按当前原文顺序写新表，并输出待复核项。可用 `--review` 单独保存这些条目的旧译、旧原文、上下文、阶段和诊断。 |
+
+四条命令都支持 `--json`，报告包含 `command`、`success`、`summary` 和 `items`。`success` 表示本次命令是否成功，只有 `check` 将翻译完整性作为退出条件。`diff` 包含所有差异，`status` 的 `items` 为空，`check` 只列阻塞项，`sync` 只列复核项。不能读取的文件、重复键和参数错误写到标准错误并返回 1。
+
+| 状态 | 判定 | 同步后的有效表 |
+|---|---|---|
+| `ready` | 同键、原文一致、译文非空且校验通过 | 沿用译文和 `stage`，使用最新上下文 |
+| `added` | 当前键在旧译文表中不存在 | 空译文 |
+| `untranslated` | 原文相同，译文为空或仅空白 | 空译文 |
+| `changed` | 同键但原文不同 | 空译文，旧译留待复核 |
+| `invalid` | 原文相同，译文的占位符或标签不符 | 空译文，报告 `ERA302` 或 `ERA303` |
+| `removed` | 旧键在当前原文中不存在 | 不写入新表，保留复核记录 |
+
+每个键只计入一个状态。`summary.missing` 等于 `added + untranslated`，`total` 排除 `removed`。原文变化同时引发占位符错误时，状态为 `changed`，诊断仍附在条目上。未分发完整模板的语言包会有较多 `added`，这个数字只反映当前两份文件之间的差异。键按大小写精确匹配，重命名视为移除和新增，不通过相似文本猜测对应关系。
+
+`sync` 只对 `ready` 保留可用译文，空译文的 `stage` 归零。输出与复核报告必须使用不同路径，且均不得覆盖输入文件。已有输出会被替换。复核报告是工作文件，应放在游戏语言目录之外。保留旧译文包和报告，人工核对变更后将确认的文字填入新表，再用严格的 `check` 验收。`--allow-missing` 适合检查部分译文，不能证明复核已经完成。不要用 `resolve` 填过回退文字的发行表统计覆盖率。
+
+文件扩展名决定编解码器，支持 ParaTranz JSON、单数 PO、CSV、TSV 和 `.godot.csv`。比较时使用严格读取，CSV 和 TSV 需要 `key`、`original`、`translation` 表头，Godot 表只接受 `keys`、原文和一种译文三列。同步到 PO 或 Godot 表时可传 `--locale ja`，Godot 原文列可传 `--source-locale zh`。默认目标语言是 `en`，原文语言是 `zh_CN`。Godot 表只承载键和双语文本，需保留上下文和阶段时请选择其他格式。
+
+```csharp
+var catalog = new EraTranslationCatalog(sourceEntries);
+var comparison = catalog.Compare(previousEntries);
+var needsReview = comparison.Items.Where(row => row.NeedsReview);
+var synchronized = comparison.Synchronize();
+bool readyForRelease = comparison.Summary.Passes();
+```
+
+[比较模块](../src/EraScript/Localization/EraTranslationComparison.cs)不修改传入的表，也不注册运行时语言。查看[比较测试](../tests/EraScript.Tests/TranslationComparisonTests.cs)、[命令行测试](../tests/EraScript.Tests/TranslationCliTests.cs)和[咖啡馆示例](../example/README.md#更新译文)。
+
+### 按语言合并译文
+
+```powershell
+ers i18n validate fr.csv source.json
+ers i18n resolve source.json --locale fr-CA --pack fr=fr.csv --pack en=en.po --fallback-locale en --out release.json
+```
+
+`validate` 的第一个文件提供译文，第二个文件提供当前原文。省略原文文件时按译文包内的原文校验。`resolve` 按源文件的键、上下文和顺序合成一份完整表。上例逐键查找 `fr-ca`、`fr` 和 `en`，空译文继续回退，全部缺失时使用原文。`--pack` 可以重复传入不同的语言，参数顺序不影响优先级。若输出为 `.godot.csv`，用 `--source-locale` 指定原文列的语言标签，默认 `zh_CN`。输出路径要与输入文件区分开。
+
+[EraTranslationCatalog](../src/EraScript/Localization/EraTranslationCatalog.cs) 的 `AddLocale` 先检查整包，再登记。重复的语言或键、原文中不存在的键、占位符丢失和演出标签不符均会导致失败。`Resolve(key, locale, fallbackLocale)` 查询单条，未知键返回 `null`。`ResolveAll` 输出整份表，交给 `LocalizationCodec.Serialize` 即可保存。[咖啡馆示例](../example/README.md#合并语言包)展示从构建产物开始的完整流程。
+
+### 宿主在演出计划生成后翻译
+
+先确定翻译发生在哪一步。`EraWorkspace` 从源码提取模板，保留 `{#reply}`、段落参数和句内标签。宿主也可以先生成 [EraDialoguePlan](../src/EraScript/Kojo/Playback/EraDialoguePlan.cs)，再按可见文字分段导出。两种流程的键、占位符和原文可能不同。译者应使用对应工具导出的模板。
+
+例如 EgoPro 工作台用 `--export-text '@base'` 或 `--export-text ryugu_sisters` 单独导出内容包。`scripts/scenes/welcome_ryugu.erk:line.welcome.chorus.1` 指向合说台词的第一段可见文字。此时 `{#reply}` 已展开，玩家占位符仍需保留。`--locale ja-JP --scene welcome_ryugu --preview` 可检阅结果。这些选项属于下游工作台。
+
+EgoPro 的配置键额外带有包内来源路径。`--card 90001001 --locale ja --preview` 检查扩展卡片的效果序号，`--activity shop --locale ja --preview` 检查活动说明。显式 `AS` 署名单独使用 `line.<ID>.speaker`，角色 ID 和原始演出计划保持稳定。
+
+宿主先按包校验来源路径，需要识别过期原文时再逐条比对 `Original`。`EraTranslationCatalog` 以调用方传入的当前原文为准，按键校验并合并各语言。只替换 `EraDialogueStepKind.Text`，保留动作、等待和语音步骤。用原始计划计算 `EraDialogueCursor.ContentKey`，可在切换语言后恢复原有阅读位置。
+
+### 设计稳定的翻译键
+
 
 `@TEXT` 是 `EraKojoDirectiveKind.TextBlock` 对应的顶层指令，声明位于 [EraBuiltInKojo.cs](../src/EraScript/Kojo/EraBuiltInKojo.cs)。[解析器](../src/EraScript/Parsing/ErkKojoParser.Text.cs)保留正文和段头位置。[翻译提取](../src/EraScript/Localization/ParaTranzExtractor.cs)把多行正文作为一条词条处理。
 

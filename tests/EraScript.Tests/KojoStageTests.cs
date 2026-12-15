@@ -57,6 +57,29 @@ public sealed class KojoStageTests
     }
 
     [Fact]
+    public async Task FragmentsBindLiteralStageArgumentsWithoutExecutingEmbeddedScript()
+    {
+        foreach (var backend in Backends())
+        {
+            using var vm = new EraEngine(backend);
+            var events = new List<string>();
+            new RecordingCast(events).InstallToBackend(backend);
+            new RecordingCaptions(events).InstallToBackend(backend);
+            await vm.LoadKojoAsync("""
+                @TALK
+                @KOJO opening
+                    @CALL arrive("mei")
+                    @CALL arrive(actor: "jo", face: "normal")
+                @FRAGMENT arrive(actor: string, face: string = "smile")
+                    @SHOW {actor} {face} left
+                    @CAPTION {actor} 到了。${unknown()}
+                """, "arrival.erk");
+            await vm.InvokeHooksAsync("Talk");
+            Assert.Equal(["mei:smile:left", "mei 到了。${unknown()}", "jo:normal:left", "jo 到了。${unknown()}"], events);
+        }
+    }
+
+    [Fact]
     public async Task RuntimeUsesTheSameStateAndLiteralTextCannotExecuteCode()
     {
         using var vm = new EraRuntime();

@@ -14,6 +14,8 @@ public static class EraRuntimeBootstrap
     /// </summary>
     public static IReadOnlyList<string> PureLuaIntrinsicNames { get; } =
     [
+        "__era_erk_define",
+        "__era_erk_set",
         "__era_opt",
         "__era_opt_call",
         "__era_coalesce",
@@ -59,6 +61,32 @@ public static class EraRuntimeBootstrap
         [.. PureLuaIntrinsicNames, .. HostBridgeIntrinsicNames];
 
     public const string PureLuaIntrinsicsChunk = """
+        -- One state table per VM. Re-loading a chapter must retain false and zero.
+        function __era_erk_set(key, value)
+          if type(value) ~= type(__era_erk_defaults[key]) or
+             (type(value) == "number" and value - value ~= 0) then
+            __era_panic("Incompatible @STATE value: " .. key)
+            return
+          end
+          __era_erk_state[key] = value
+        end
+
+        function __era_erk_define(key, initial)
+          __era_erk_defaults = __era_erk_defaults or {}
+          __era_erk_state = __era_erk_state or {}
+          local previous = __era_erk_defaults[key]
+          if previous ~= nil and previous ~= initial then
+            __era_panic("Conflicting @STATE default: " .. key)
+            return
+          end
+          local value = __era_erk_state[key]
+          if value ~= nil and type(value) ~= type(initial) then
+            __era_panic("Incompatible @STATE value: " .. key)
+          end
+          __era_erk_defaults[key] = initial
+          if value == nil then __era_erk_state[key] = initial end
+        end
+
         function __era_opt(obj, key)
           if obj == nil then return nil end
           return obj[key]

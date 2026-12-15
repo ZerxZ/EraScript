@@ -195,6 +195,18 @@ public sealed partial class EraTypeChecker
 
     private EraType CheckCall(CallExpr call, Scope scope)
     {
+        if (call.Callee is IdentExpr target && _importedFragments.TryGetValue(target.Name, out var signature) &&
+            ReferenceEquals(scope.Lookup(target.Name), _globalScope.Lookup(target.Name)))
+        {
+            if (ErkKojoParser.BindArguments(signature, call.Arguments, call.Span, out var arguments) is { } error)
+                Report("ERA100", DiagnosticSeverity.Error, $"片段 {target.Name} {error}", call.Span);
+            else
+            {
+                _fragmentArguments[call] = arguments;
+                call = call with { Arguments = arguments };
+            }
+        }
+
         if (call.TypeArguments is { Count: > 0 })
         {
             Report("ERA223", DiagnosticSeverity.Error,
@@ -244,6 +256,13 @@ public sealed partial class EraTypeChecker
                 {
                     if (entry.IsSpread || entry.Key is null) continue;
                     var valType = CheckExpr(entry.Value, scope);
+                    if (call.IsKojoChoice && entry.Key is "when" or "lock")
+                    {
+                        // 保留选项元数据原有的 ERA204，仅在一处检查布尔类型。
+                        var condition = new KojoCondition($"@CHOICE {entry.Key.ToUpperInvariant()}", entry.Value, optObj.Span);
+                        CheckCondition(condition, entry.Value, "ERA204");
+                        continue;
+                    }
                     if (valType == EraType.Any) continue;
                     if (entry.Key is "when" or "lock" && valType != EraType.Bool)
                     {
@@ -313,7 +332,8 @@ public sealed partial class EraTypeChecker
         }
 
         // 本地化守卫：台词演出调用内不建议使用反引号模板字符串
-        if (IsDialogueCall(call.Callee) && call.Arguments.Count > 0 && call.Arguments[0].Value is TemplateStringExpr tpl)
+        if (IsDialogueCall(call.Callee) && call.Arguments.Count > 0 && call.Arguments[0].Value is TemplateStringExpr tpl &&
+            tpl.Parts.Any(p => p.IsExpression && !p.IsKojoParameter))
         {
             Report("ERA301", DiagnosticSeverity.Warning, "台词演出建议使用双引号 + '{placeholder}' 命名占位符以支持 ParaTranz 提取，不建议使用反引号模板字符串。", tpl.Span);
         }
@@ -457,6 +477,7 @@ public sealed partial class EraTypeChecker
             {
                 for (int i = 0; i < call.Arguments.Count; i++)
                 {
+                    if (call.Arguments[i].UseDefault) continue;
                     var targetParamType = GetTargetParamType(effectiveFn, call.Arguments[i], i);
                     if (targetParamType is not null && targetParamType != EraType.Any && argTypes[i] != EraType.Any &&
                         !argTypes[i].IsAssignableTo(targetParamType))

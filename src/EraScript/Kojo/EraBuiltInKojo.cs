@@ -3,6 +3,15 @@ using EraScript.Semantics;
 
 namespace EraScript.Kojo;
 
+/// <summary>共享的剧本事件标签。宿主钩子也可继承此类以获得参数提示与生成读取器。</summary>
+public abstract class EraTaggedHook
+{
+    [EraKojoHookParam("TAGS", Detail = "事件标签，关闭任一标签时跳过整个段落",
+        Documentation = "使用 TAGS: [\"纯爱\", \"日常\"] 或 TAGS: \"日常\"。关闭任一标签时跳过事件，不消耗 ONCE。",
+        Snippet = "TAGS: [\"${1:日常}\"]")]
+    public string[] Tags { get; set; } = [];
+}
+
 /// <summary>内置日常对话口上钩子特性模型（<c>@TALK(PRIORITY: 250, ONCE: true)</c> / <c>@Talk</c>）。</summary>
 [EraKojoHook(
     "TALK",
@@ -12,7 +21,7 @@ namespace EraScript.Kojo;
     Documentation = "【.erk】日常对话口上钩子特性：`@TALK(PRIORITY: 250, ONCE: true)`。",
     SnippetWithoutAt = "TALK(PRIORITY: ${1:200}, ONCE: ${2:false})",
     ScriptDecoratorSnippet = "@Talk(priority: ${1:100}, once: ${2:false})")]
-public sealed partial class EraTalkHook
+public sealed partial class EraTalkHook : EraTaggedHook
 {
     [EraKojoHookParam(
         "PRIORITY",
@@ -38,7 +47,7 @@ public sealed partial class EraTalkHook
     Documentation = "【.erk】剧情事件口上钩子特性：`@EVENT(PRIORITY: 200)`。",
     SnippetWithoutAt = "EVENT(PRIORITY: ${1:200})",
     ScriptDecoratorSnippet = "@Event(priority: ${1:100})")]
-public sealed partial class EraEventHook
+public sealed partial class EraEventHook : EraTaggedHook
 {
     [EraKojoHookParam("EVENT_ID", PositionalIndex = 0, Detail = "可选事件标识键")]
     public string? EventId { get; set; }
@@ -67,7 +76,7 @@ public sealed partial class EraEventHook
     Documentation = "【.erk】指令交互口上钩子特性：`@COMMAND(\"cmd\")`。",
     SnippetWithoutAt = "COMMAND(\"${1:cmd}\")",
     ScriptDecoratorSnippet = "@Command(\"${1:cmd}\")")]
-public sealed partial class EraCommandHook
+public sealed partial class EraCommandHook : EraTaggedHook
 {
     [EraKojoHookParam("COMMAND_ID", PositionalIndex = 0, Detail = "绑定的交互指令 ID")]
     public string CommandId { get; set; } = "";
@@ -96,7 +105,7 @@ public sealed partial class EraCommandHook
     Documentation = "【.erk】每日定时触发口上钩子特性：`@DAILY(PRIORITY: 100)`。",
     SnippetWithoutAt = "DAILY(PRIORITY: ${1:100})",
     ScriptDecoratorSnippet = "@Daily(priority: ${1:100})")]
-public sealed partial class EraDailyHook
+public sealed partial class EraDailyHook : EraTaggedHook
 {
     [EraKojoHookParam(
         "PRIORITY",
@@ -122,7 +131,7 @@ public sealed partial class EraDailyHook
     IncludeInScriptDecorators = false,
     Detail = "显式口上钩子特性",
     Documentation = "【.erk】声明口上段落入口或显式 `@KOJO(...)` 钩子特性。")]
-public sealed partial class EraKojoAttrHook
+public sealed partial class EraKojoAttrHook : EraTaggedHook
 {
     [EraKojoHookParam("PRIORITY", Detail = "口上优先级（整数）", Snippet = "PRIORITY: ${1:100}")]
     public int Priority { get; set; }
@@ -150,11 +159,74 @@ public sealed partial class EraKojoAttrHook
     Documentation = "【.erk】单行写 `@TEXT key: 正文`，多行在 `@TEXT key` 下缩进。单独的 `@TEXT` 下可成组写 `键: 正文`。台词用 `{#key}` 引用本文件文案。",
     SnippetWithoutAt = "TEXT ${1:greeting}\n    ${2:欢迎回来。}")]
 [EraKojoControlDirective(
+    "FRAGMENT",
+    EraKojoDirectiveKind.Fragment,
+    IsTopLevel = true,
+    Detail = "声明复用的演出片段",
+    Documentation = "【.erk】用 `@CALL welcome` 调用带台词或演出命令的片段。片段可带参数，不能挂钩子。",
+    SnippetWithoutAt = "FRAGMENT ${1:welcome}\n    $0")]
+[EraKojoControlDirective(
+    "PRESET",
+    EraKojoDirectiveKind.Preset,
+    IsTopLevel = true,
+    Detail = "声明可组合的参数化演出预设",
+    Documentation = "`@PRESET focus(actor: string)` 内可写行内演出命令，或用 `@CALL` 组合其他预设。只传形参或字面量，禁止递归。跨文件用 `@IMPORT`。",
+    SnippetWithoutAt = "PRESET ${1:focus}(actor: string)\n    @MOVE {actor} ${2:left}")]
+[EraKojoControlDirective(
+    "FILE_TAGS",
+    EraKojoDirectiveKind.FileTags,
+    IsTopLevel = true,
+    Detail = "声明整份剧本共用的事件标签",
+    Documentation = "`@FILE_TAGS(\"NTR\")` 写在文件首个非注释行。适用于开场、全部段落和片段。段落的 `@TAGS` 可以追加条件，不能取消文件标签。",
+    SnippetWithoutAt = "FILE_TAGS(\"${1:日常}\")")]
+[EraKojoControlDirective(
+    "TAGS",
+    EraKojoDirectiveKind.EventTags,
+    IsTopLevel = true,
+    Detail = "声明下一个 @KOJO 段落的事件标签",
+    Documentation = "`@TAGS(\"纯爱\", \"NTL\", \"后宫\")` 与钩子放在同一段头。所有标签都开启时才能进入该段落。可用于没有钩子的本地段落。",
+    SnippetWithoutAt = "TAGS(\"${1:纯爱}\")")]
+[EraKojoControlDirective(
+    "STATE",
+    EraKojoDirectiveKind.StoryState,
+    IsTopLevel = true,
+    HasScriptTail = true,
+    Detail = "声明跨章节共享的剧本状态",
+    Documentation = "`@STATE visits = 0` 在文件开头声明。首次载入时初始化，其他章节重复声明同名同初值即可共享。",
+    SnippetWithoutAt = "STATE ${1:visits} = ${2:0}")]
+[EraKojoControlDirective(
+    "LET",
+    EraKojoDirectiveKind.LocalDeclaration,
+    HasScriptTail = true,
+    Detail = "声明当前剧本块的局部变量",
+    Documentation = "`@LET cups = 1` 在当前缩进块内声明变量。正文写 `{cups}`，条件直接写变量名。",
+    SnippetWithoutAt = "LET ${1:cups} = ${2:1}")]
+[EraKojoControlDirective(
+    "SET",
+    EraKojoDirectiveKind.LocalAssignment,
+    HasScriptTail = true,
+    Detail = "修改可见的剧本变量或跨章节状态",
+    Documentation = "`@SET cups = cups + 1` 修改可见的 `@LET` 变量或 `@STATE` 状态。宿主状态由 `@DO` 修改。",
+    SnippetWithoutAt = "SET ${1:cups} = ${2:cups + 1}")]
+[EraKojoControlDirective(
+    "LABEL",
+    EraKojoDirectiveKind.Label,
+    Detail = "在当前段落内标记跳转位置",
+    Documentation = "【.erk】在段落的第一层写 `@LABEL end`。`@JUMP #end` 从此处继续，不进入其他段落。",
+    SnippetWithoutAt = "LABEL ${1:end}")]
+[EraKojoControlDirective(
+    "ALIAS",
+    EraKojoDirectiveKind.SpeakerAlias,
+    IsTopLevel = true,
+    Detail = "声明文件内的发言人别名",
+    Documentation = "【.erk】`@ALIAS 店长 = aria.smile` 允许用 `店长:` 继承 smile，也可以省略默认表情。别名只用于发言位置，合说时也适用。",
+    SnippetWithoutAt = "ALIAS ${1:店长} = ${2:aria}")]
+[EraKojoControlDirective(
     "IMPORT",
     EraKojoDirectiveKind.TopLevelImport,
     IsTopLevel = true,
-    Detail = "导入外部 .ers 模块符号",
-    Documentation = "【.erk】导入外部 `.ers` 模块符号：`@IMPORT { sym } FROM \"../../scripts/models.ers\"`。",
+    Detail = "导入脚本符号、剧本片段和演出预设",
+    Documentation = "`@IMPORT { welcome } FROM \"./stage.erk\"` 显式导入片段或预设。也可从 `.ers` 模块导入导出的脚本符号。",
     SnippetWithoutAt = "IMPORT { ${1:Symbol} } FROM \"${2:../../scripts/models.ers}\"")]
 [EraKojoControlDirective(
     "IF",
@@ -195,7 +267,7 @@ public sealed partial class EraKojoAttrHook
     "RANDOM",
     EraKojoDirectiveKind.RandomBlock,
     Detail = "随机 / 加权 / 带条件口上台词池",
-    Documentation = "【.erk】声明随机/加权/带条件口上台词池，内部使用 `@CASE` 或 `@CASE [WEIGHT: n, WHEN: cond]`。",
+    Documentation = "【.erk】直接缩进多行台词，每次等概率选一句。需要分支时用 `@CASE [WEIGHT: n, WHEN: cond]`，每项条件和有效权重只计算一次。",
     SnippetWithoutAt = "RANDOM\n    @CASE [WEIGHT: ${1:1}]\n        $0")]
 [EraKojoControlDirective(
     "WHILE",
@@ -297,6 +369,15 @@ public sealed partial class EraKojoAttrHook
     Detail = "选项或台词的稳定 ID",
     Documentation = "选项使用自己的 ID。台词 ID 在文件内唯一，改写正文时保留同一翻译键，可用作默认配音键。",
     Snippet = "ID: \"${1:line_id}\"")]
+[EraKojoMetaKey(
+    "TAGS",
+    "tags",
+    Targets = EraKojoMetaTarget.RandomCase | EraKojoMetaTarget.Choice,
+    ValueIsExpression = false,
+    IncludeInChoiceCompletions = true,
+    Detail = "随机分支或菜单选项的标签",
+    Documentation = "任一标签关闭时，隐藏选项或排除随机候选，跳过条件、权重和正文。",
+    Snippet = "TAGS: [\"${1:日常}\"]")]
 [EraKojoMetaKey(
     "WEIGHT",
     "weight",

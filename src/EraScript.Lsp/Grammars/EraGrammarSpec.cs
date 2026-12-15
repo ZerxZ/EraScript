@@ -36,6 +36,8 @@ public sealed record EraGrammarSpec(
     IReadOnlyList<string> KojoPacingTagPatterns)
 {
     public IReadOnlyList<string> KojoTextDirectives { get; init; } = [];
+    public IReadOnlyList<string> KojoAliasDirectives { get; init; } = [];
+    public IReadOnlyList<string> KojoSections { get; init; } = [];
     public IReadOnlyList<string> KojoLiteralActions { get; init; } = [];
     public IReadOnlyList<string> KojoDialogueMetaKeys { get; init; } = [];
     public IReadOnlyList<string> KojoBranchMetaKeys { get; init; } = [];
@@ -116,8 +118,14 @@ public sealed record EraGrammarSpec(
             .Where(c => !c.HasScriptTail && !c.IsTopLevel && c.Kind != EraKojoDirectiveKind.ChoiceItem)
             .Select(c => c.Name));
         var kojoMeta = Sorted(kojoCat.MetaKeys.Select(m => m.Name));
+        var inlineTags = kojoCat.ActionsByDirectiveOrAlias
+            .Where(item => item.Value.SupportsInline)
+            .Select(item => "@" + item.Key + (item.Value.Signature.Parameters.Count == 0 ? "" : @"(?:[ \t]+[^\]&\r\n]+)?"))
+            .ToArray();
+        string inline = "(?:" + string.Join("|", inlineTags) + ")";
         var kojoPacing = kojoCat.PacingTags
             .Select(t => t.RegexPattern)
+            .Concat(inlineTags.Length == 0 ? [] : new[] { inline + @"(?:[ \t]*&[ \t]*" + inline + ")*" })
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
@@ -151,6 +159,12 @@ public sealed record EraGrammarSpec(
             KojoLiteralActions = Sorted(kojoCat.Commands
                 .Where(c => c.ExposeDirective && c.ArgumentStyle != EraKojoArgumentStyle.Script)
                 .Select(c => c.DirectiveName!)),
+            KojoSections = Sorted(kojoCat.ControlDirectives
+                .Where(c => c.Kind is EraKojoDirectiveKind.SectionHeader or EraKojoDirectiveKind.Fragment or EraKojoDirectiveKind.Preset)
+                .SelectMany(c => new[] { c.Name }.Concat(c.Aliases))),
+            KojoAliasDirectives = Sorted(kojoCat.ControlDirectives
+                .Where(c => c.Kind == EraKojoDirectiveKind.SpeakerAlias)
+                .SelectMany(c => new[] { c.Name }.Concat(c.Aliases))),
             KojoTextDirectives = Sorted(kojoCat.ControlDirectives
                 .Where(c => c.Kind == EraKojoDirectiveKind.TextBlock)
                 .SelectMany(c => new[] { c.Name }.Concat(c.Aliases)))

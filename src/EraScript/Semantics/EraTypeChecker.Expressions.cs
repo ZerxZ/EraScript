@@ -13,7 +13,7 @@ public sealed partial class EraTypeChecker
         {
             IntLiteralExpr => EraType.Int,
             FloatLiteralExpr => EraType.Float,
-            BoolLiteralExpr => EraType.Bool,
+            BoolLiteralExpr or EventTagCheckExpr => EraType.Bool,
             StringLiteralExpr => EraType.String,
             NullLiteralExpr => EraType.Null,
             ThisExpr => _currentClass ?? EraType.Any,
@@ -85,6 +85,8 @@ public sealed partial class EraTypeChecker
             return matches[0].MemberType;
         }
 
+        if (_sectionLocals?.Contains(id.Name) == true)
+            Report("ERA240", DiagnosticSeverity.Error, $"剧本局部变量 {id.Name} 在这里尚未声明或已离开作用域。", id.Span);
         return EraType.Any;
     }
 

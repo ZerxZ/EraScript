@@ -1,0 +1,15 @@
+{
+  "Actor": ["aria", "leo"],
+  "Appearance": ["apron"],
+  "Expression": ["normal", "smile", "smirk", "happy", "surprised", "excited", "blush"],
+  "Position": ["left", "center", "right"],
+  "Anchor": ["left", "center", "right"],
+  "Background": ["starlight_counter"],
+  "Transition": ["fade", "cut"],
+  "Motion": ["nod"],
+  "Music": ["morning_bossa"],
+  "Locales": {
+    "zh-hans": { "Background": ["starlight_counter"] },
+    "en": { "Music": ["morning_bossa"] }
+  }
+}

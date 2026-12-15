@@ -1,3 +1,4 @@
+using static EraScript.Lsp.Services.Scripting.ScriptSyntax;
 using EraScript.Ast;
 using EraScript.Formatting;
 using EraScript.Lexing;
@@ -36,8 +37,36 @@ public sealed partial class EraLspFeatures
                 .Where(item => item.Key == textKey.Key && (includeDeclaration || !item.Declaration))
                 .Select(item => new LspLocation(doc.Uri, item.Range)).ToArray();
 
+        if (KojoLabelSymbols.At(doc, pos) is { } label)
+            return doc.CompileResult.Ast!.KojoLabels
+                .Where(site => site.SectionLine == label.SectionLine && site.Name == label.Name && (includeDeclaration || !site.Declaration))
+                .Select(site => new LspLocation(doc.Uri, KojoLabelSymbols.Range(site, doc.Lines))).ToArray();
+
+        if (KojoSymbols.AliasAt(doc, pos) is { } alias)
+            return doc.CompileResult.Ast!.KojoAliases
+                .Where(s => s.Name == alias.Name && (includeDeclaration || !s.Declaration))
+                .Select(s => new LspLocation(doc.Uri, KojoSymbols.AliasRange(s))).ToArray();
+
+        if (KojoSectionSymbols.At(doc, pos) is { } site)
+            return _sections.Resolve(doc, site) is { } binding ? _sections.References(binding, includeDeclaration) : [];
+
+        var selectedLocal = KojoLocalSymbols.At(doc, pos);
+        if (selectedLocal is { IsStoryState: true } state)
+            return StoryChapters(doc, state.Name).SelectMany(chapter =>
+                KojoLocalSymbols.Occurrences(chapter.Ast, chapter.Lines, doc.Catalog.KojoCatalog, state.Name)
+                    .Where(hit => hit.Local.IsStoryState &&
+                        (includeDeclaration || hit.Range != KojoLocalSymbols.Declaration(hit.Local)))
+                    .Select(hit => new LspLocation(chapter.Uri, hit.Range))).ToArray();
+
+        if (selectedLocal is { } local)
+            return KojoLocalSymbols.Occurrences(doc.CompileResult.Ast, doc.Lines, doc.Catalog.KojoCatalog, local.Name)
+                .Where(hit => hit.Local == local && (includeDeclaration || hit.Range != KojoLocalSymbols.Declaration(local)))
+                .Select(hit => new LspLocation(doc.Uri, hit.Range)).ToArray();
+
         var entities = _workspace.Entities;
-        if (entities.At(doc.FilePath, pos) is { } key) return entities.References(key, includeDeclaration);
+        var selected = entities.At(doc.FilePath, pos);
+        if (selected is { } key && doc.Catalog.CustomConfigKinds.Contains(key.Kind))
+            return entities.References(key, includeDeclaration);
 
         string? symbol = null;
         if (TryGetStringLiteralAt(line, pos.Character, out string strVal) && !string.IsNullOrWhiteSpace(strVal))
@@ -72,14 +101,25 @@ public sealed partial class EraLspFeatures
             if (occurrences.Count == 0) continue;
             if (kind == EraFileKind.Kojo)
             {
-                var keys = KojoTextSymbols.Occurrences(_workspace.GetParsedAst(path), EraLspWorkspace.SplitLines(text)).ToArray();
-                occurrences.RemoveAll(range => keys.Any(item => item.Range.Start.Line == range.Start.Line &&
-                    item.Range.Start.Character <= range.Start.Character && item.Range.End.Character >= range.End.Character));
+                var ast = _workspace.GetParsedAst(path);
+                var lines = EraLspWorkspace.SplitLines(text);
+                var reserved = KojoTextSymbols.Occurrences(ast, lines).Select(item => item.Range)
+                    .Concat((ast?.KojoLabels ?? []).Select(site => KojoLabelSymbols.Range(site, lines)))
+                    .Concat((ast?.KojoSections ?? []).Select(KojoSectionSymbols.Range))
+                    .Concat((ast?.KojoAliases ?? []).Select(KojoSymbols.AliasRange))
+                    .Concat(KojoLocalSymbols.Occurrences(ast, lines, doc.Catalog.KojoCatalog, symbol).Select(hit => hit.Range)).ToArray();
+                occurrences.RemoveAll(range => reserved.Any(item => item.Start.Line == range.Start.Line &&
+                    item.Start.Character <= range.Start.Character && item.End.Character >= range.End.Character));
             }
             foreach (var range in occurrences)
             {
                 // 自定义配置键只参与本类型的引用查询，避免反向重命名同名脚本变量时覆盖它。
-                if (kind == EraFileKind.Config && entities.At(path, range.Start) is not null) continue;
+                if (kind == EraFileKind.Config)
+                {
+                    var occurrence = entities.At(path, range.Start);
+                    if (selected.HasValue && occurrence != selected) continue;
+                    if (occurrence is { } hit && doc.Catalog.CustomConfigKinds.Contains(hit.Kind)) continue;
+                }
                 if (defLoc is not null &&
                     string.Equals(defLoc.Uri, uri, StringComparison.OrdinalIgnoreCase) &&
                     defLoc.Range.Start.Line == range.Start.Line &&
@@ -95,6 +135,21 @@ public sealed partial class EraLspFeatures
         return results;
     }
 
+    private IEnumerable<(string Uri, EraScriptFile Ast, string[] Lines)> StoryChapters(AnalyzedDocument doc, string name, string? replacement = null)
+    {
+        yield return (doc.Uri, doc.CompileResult.Ast!, doc.Lines);
+        foreach (var path in _workspace.GetAllEraDocumentPaths().Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!path.EndsWith(".erk", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(path, doc.FilePath, StringComparison.OrdinalIgnoreCase)) continue;
+            if (_workspace.GetDocumentText(path) is not { } text || !text.Contains(name, StringComparison.Ordinal) &&
+                (replacement == null || !text.Contains(replacement, StringComparison.Ordinal))) continue;
+            if (_workspace.GetParsedAst(path) is { } ast &&
+                ast.KojoLocals.Any(v => v.IsStoryState && (v.Name == name || v.Name == replacement)))
+                yield return (EraLspWorkspace.FilePathToUri(path), ast, EraLspWorkspace.SplitLines(text));
+        }
+    }
+
     public LspWorkspaceEdit? RenameSymbol(AnalyzedDocument doc, LspPosition pos, string newName)
     {
         if (KojoTextSymbols.At(doc, pos) is { } textKey)
@@ -102,7 +157,26 @@ public sealed partial class EraLspFeatures
             if (!KojoTextSymbols.CanRename(doc, textKey.Key, newName)) return null;
         }
         else if (!IsValidIdentifier(newName) || EraLexer.KeywordKinds.ContainsKey(newName)) return null;
+        if (KojoSymbols.AliasAt(doc, pos) != null && (newName == "self" || _workspace.Characters.ContainsKey(newName) ||
+            doc.CompileResult.Ast!.KojoSpeakerAliases.Any(kv => kv.Key == newName || kv.Value == newName))) return null;
+        if (KojoSectionSymbols.At(doc, pos) is { } site &&
+            (_sections.Resolve(doc, site) is not { } binding || !_sections.CanRename(binding, newName))) return null;
+        if (KojoLabelSymbols.At(doc, pos) is { } label && label.Name != newName &&
+            KojoLabelSymbols.Declarations(doc, pos.Line).Any(site => site.Name == newName)) return null;
 
+        if (KojoLocalSymbols.At(doc, pos) is { } local)
+        {
+            if (local.IsStoryState)
+            {
+                foreach (var (_, ast, _) in StoryChapters(doc, local.Name, newName))
+                {
+                    // 只有新名称的章节也必须检查，否则会把两条路线的存档键合并。
+                    var state = ast.KojoLocals.FirstOrDefault(v => v.IsStoryState && v.Name == local.Name);
+                    if (state == null || !KojoLocalSymbols.CanRename(ast, state, newName)) return null;
+                }
+            }
+            else if (!KojoLocalSymbols.CanRename(doc.CompileResult.Ast!, local, newName)) return null;
+        }
         var locations = GetReferences(doc, pos, includeDeclaration: true);
         if (locations.Count == 0) return null;
 

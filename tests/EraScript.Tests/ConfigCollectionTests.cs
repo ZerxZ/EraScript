@@ -168,7 +168,7 @@ public sealed class ConfigCollectionTests
         ws.OpenDocument(uri, "loadout(\"demo\")\n    add_main(7)");
         var doc = ws.AnalyzeDocument(uri)!;
         var hover = new EraLspFeatures(ws).GetHover(doc, new LspPosition(1, 6));
-        Assert.Contains("add_main(main: int)", hover!.Contents.Value);
+        Assert.Contains("add_main(...main: int)", hover!.Contents.Value);
     }
 
     [Fact]

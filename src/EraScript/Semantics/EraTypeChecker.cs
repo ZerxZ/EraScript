@@ -19,6 +19,7 @@ public sealed class TypeCheckResult
     public IReadOnlyDictionary<string, FunctionType> Functions { get; }
     public IReadOnlyDictionary<string, EraType> TopLevelSymbols { get; }
     public EraModuleExports Exports { get; }
+    internal IReadOnlyDictionary<CallExpr, IReadOnlyList<EraCallArg>> FragmentArguments { get; init; } = new Dictionary<CallExpr, IReadOnlyList<EraCallArg>>();
 
     public bool HasErrors => Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
 
@@ -203,16 +204,22 @@ public sealed partial class EraTypeChecker
         // 第 1 遍：预登记所有枚举、接口、记录、类、函数与配置角色符号（支持前向引用与泛型互引用）
         PredeclareTypesAndSymbols(file, _globalScope);
 
+        var locals = file.KojoLocals.ToLookup(v => v.SectionLine, v => v.Name);
         // 第 2 遍：按源码顺序检查声明体与顶层语句（保留闭包捕获顶层变量的准确类型，并支持顶层早返回空安全窄化）
         foreach (var decl in file.Declarations)
         {
+            if (locals.Count != 0 && decl is FunctionDecl fn)
+                _sectionLocals = locals[fn.Span.Line].ToHashSet(StringComparer.Ordinal);
             CheckDecl(decl, _globalScope);
+            _sectionLocals = null;
             if (decl is TopLevelStmtDecl { Statement: IfStmt ifNull } && AlwaysExits(ifNull.ThenBranch))
             {
                 ApplyEarlyReturnNullNarrowing(ifNull.Condition, _globalScope);
             }
         }
 
+        foreach (var condition in file.KojoConditions) CheckCondition(condition, condition.Value);
+        if (file.FileKind == EraFileKind.Kojo) CheckStoryFlow(file);
         var exports = BuildModuleExports(file, _globalScope);
 
         return new TypeCheckResult(
@@ -225,7 +232,7 @@ public sealed partial class EraTypeChecker
             _typeHints,
             _functions,
             _globalScope.SnapshotLocalTypes(),
-            exports);
+            exports) { FragmentArguments = _fragmentArguments };
     }
 
     private EraModuleExports BuildModuleExports(EraScriptFile file, Scope globalScope)

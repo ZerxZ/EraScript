@@ -14,7 +14,7 @@ namespace EraScript.Cli;
 
 /// <summary>
 /// <c>ers</c> 命令行工具分发器（单一职责、可脱离控制台直接单元测试）：
-/// 支持 <c>check</c> / <c>build</c> / <c>run</c> / <c>i18n</c>（<c>extract</c> / <c>validate</c> / <c>convert</c>）。
+/// 支持 <c>check</c> / <c>build</c> / <c>run</c> / <c>i18n</c>（<c>extract</c> / <c>validate</c> / <c>convert</c> / <c>resolve</c> / <c>diff</c> / <c>status</c> / <c>sync</c> / <c>check</c>）。
 /// </summary>
 public static partial class EraCliRunner
 {
@@ -41,6 +41,8 @@ public static partial class EraCliRunner
         {
             return command switch
             {
+                "preview" => await RunPreviewAsync(rest, stdout, stderr, ct),
+                "schema" => await RunSchemaAsync(rest, stdout, ct),
                 "check" => await RunCheckAsync(rest, stdout, stderr, ct),
                 "build" => await RunBuildAsync(rest, stdout, stderr, ct),
                 "run" => await RunScriptAsync(rest, stdout, stderr, ct),
@@ -70,6 +72,12 @@ public static partial class EraCliRunner
             EraScript CLI (ers) v1.0.0
 
             用法:
+              ers preview <file.erk> [--root dir] [--data dir] [--section name] [--disable-tag tag ...] [--only-tag tag ...] [--set key=value] [--state-in before.json] [--state-out after.json] [--choose id] [--seed n] [--resources file.json [--locale tag ...] [--fallback-locale tag]] [--timeline file.html] [--branches file.html]
+                  用常量预览一条剧情路线，不执行脚本。可多次指定 --set 和 --choose。
+
+              ers schema [kind] [--json] [--out file]
+                  从内置配置和 mod.erc 描述符生成 Markdown 手册或 JSON 目录。
+
               ers check <dir> [--strict] [--json]
                   全项目不落盘静态检查（.erc / .ers / .erk），适合本地与 CI 校验。
 
@@ -88,7 +96,13 @@ public static partial class EraCliRunner
               ers i18n extract <dir> --out <file> [--format json|po|csv|tsv|godot_csv]
               ers i18n validate <translatedFile> [sourceFile]
               ers i18n convert <inputFile> <outputFile>
-                  多格式本地化词条提取、占位符/标签校验（ERA302/ERA303）与格式互转。
+              ers i18n resolve <sourceFile> --locale tag [--fallback-locale tag] [--source-locale tag] --pack tag=file ... --out file
+              ers i18n status <sourceFile> <translatedFile> [--json]
+              ers i18n diff <sourceFile> <translatedFile> [--json]
+              ers i18n check <sourceFile> <translatedFile> [--allow-missing] [--json]
+              ers i18n sync <sourceFile> <translatedFile> --out file [--review report.json] [--source-locale tag] [--locale tag] [--json]
+                  比较现有译文与当前原文。sync 输出新表，--review 保存变更、无效或移除的旧译文。
+                  check 默认要求翻译完整，--allow-missing 允许缺项和空译文。
 
               ers dap [--port 4711]
                   启动 Debug Adapter Protocol (DAP) 调试适配器（省略 --port 时使用 Stdio）。
@@ -174,7 +188,8 @@ public static partial class EraCliRunner
 
         if (!noBuildScript && File.Exists(buildScript))
         {
-            using var rt = new EraRuntime().UseCoreStd().UseWorkspace();
+            // RunBuildScriptAsync 按 build.ers 所在目录初始化工作台，确保 includes 和文件匹配使用项目根。
+            using var rt = new EraRuntime().UseCoreStd();
             var (compiled, report) = await rt.RunBuildScriptAsync(buildScript, Path.GetFullPath(outDir), ct: ct);
             if (!compiled.Success)
             {
@@ -287,7 +302,7 @@ public static partial class EraCliRunner
     {
         if (args.Length == 0)
         {
-            await stderr.WriteLineAsync("请指定 i18n 子命令：extract / validate / convert。");
+            await stderr.WriteLineAsync("请指定 i18n 子命令：extract / validate / convert / resolve / diff / status / sync / check。");
             return 1;
         }
 
@@ -326,6 +341,14 @@ public static partial class EraCliRunner
                 return 0;
             }
 
+            case "status":
+            case "diff":
+            case "check":
+            case "sync":
+                return await RunTranslationMaintenanceAsync(sub, subArgs, stdout, ct);
+
+            case "resolve":
+                return await ResolveTranslationsAsync(subArgs, stdout, ct);
             case "validate":
             {
                 string[] positional = subArgs.Where(a => !a.StartsWith('-')).ToArray();
@@ -335,22 +358,10 @@ public static partial class EraCliRunner
                     return 1;
                 }
 
-                var entries = LocalizationCodec.Deserialize(
-                    await File.ReadAllTextAsync(positional[0], Encoding.UTF8, ct),
-                    DetectFormatFromPath(positional[0]));
-
-                if (positional.Length >= 2)
-                {
-                    var dstEntries = LocalizationCodec.Deserialize(
-                        await File.ReadAllTextAsync(positional[1], Encoding.UTF8, ct),
-                        DetectFormatFromPath(positional[1]));
-                    var dstByKey = dstEntries.ToDictionary(e => e.Key, e => e.Translation, StringComparer.Ordinal);
-                    entries = entries
-                        .Select(e => dstByKey.TryGetValue(e.Key, out var tr) ? e with { Translation = tr } : e)
-                        .ToList();
-                }
-
-                var diags = LocalizationCodec.ValidateTranslations(entries);
+                var entries = await ReadTranslationsAsync(positional[0], ct);
+                var diags = positional.Length >= 2
+                    ? new EraTranslationCatalog(await ReadTranslationsAsync(positional[1], ct)).Validate(entries)
+                    : LocalizationCodec.ValidateTranslations(entries);
                 foreach (var d in diags)
                 {
                     await stderr.WriteLineAsync($"  [{d.Severity}] {d.Code} {d.Message}");
@@ -383,7 +394,7 @@ public static partial class EraCliRunner
             }
 
             default:
-                await stderr.WriteLineAsync($"未知 i18n 子命令 '{sub}'（支持 extract / validate / convert）。");
+                await stderr.WriteLineAsync($"未知 i18n 子命令 '{sub}'（支持 extract / validate / convert / resolve / diff / status / sync / check）。");
                 return 1;
         }
     }

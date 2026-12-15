@@ -33,6 +33,21 @@ public sealed class LspDescriptorTests : IDisposable
     public void Dispose() => _root.Delete(recursive: true);
 
     [Fact]
+    public void ImportedFragmentsFollowEditsAndAreAvailableToSectionCalls()
+    {
+        Open("shop.erk", "@FRAGMENT greet(guest: string)\n    mei: {guest}");
+        const string story = "@IMPORT { greet } FROM \"./shop.erk\"\n@KOJO main\n    @CALL greet(guest: \"星\")";
+        var script = Open("page.erk", story);
+        Assert.True(script.CompileResult.Success, string.Join("\n", script.CompileResult.Diagnostics));
+        Assert.Equal("greet", Completion(script, 2, 10, "greet").Label);
+        var definition = Assert.IsType<LspLocation>(_features.GetDefinition(script, new(2, 12)));
+        Assert.EndsWith("shop.erk", definition.Uri);
+        Open("shop.erk", "@FRAGMENT greet(visitor: string)\n    mei: {visitor}");
+        var changed = _workspace.AnalyzeDocument(script.Uri)!;
+        Assert.Contains(changed.CompileResult.Diagnostics, d => d.Message.Contains("guest"));
+    }
+
+    [Fact]
     public void Kojo_ChorusSuggestsSharedExpressionsAndLaterSections()
     {
         Open("cast.erc", "chara(\"mei\")\n    set_expressions(wave, nod)\nchara(\"lin\")\n    set_expressions(nod, grin)");
@@ -42,6 +57,113 @@ public sealed class LspDescriptorTests : IDisposable
         Assert.Equal("later", Completion(kojo, 2, 10, "later").Label);
         var invalid = Open("invalid.erk", "mei,lin.wave: 好。");
         Assert.Contains(invalid.CompileResult.Diagnostics, d => d.Code == "ERA206");
+    }
+
+    [Fact]
+    public void SpeakerAliasesResolveExpressionsWithinOneDocument()
+    {
+        Open("cast.erc", "chara(\"mei\")\n    set_expressions(wave, nod)");
+        var doc = Open("page.erk", "@ALIAS 店长 = mei\n@KOJO start\n    店长.wave: 欢迎。");
+        Assert.Equal(["nod", "wave"], _features.GetCompletions(doc, new(2, 7)).Items.Select(i => i.Label));
+        Assert.Contains("mei", Completion(doc, 2, 4, "店长").Detail);
+        var other = Open("other.erk", "@KOJO visit\n    mei: 到了。");
+        Assert.DoesNotContain(_features.GetCompletions(other, new(1, 4)).Items, item => item.Label == "店长");
+    }
+
+    [Fact]
+    public void DialogueParametersAreOfferedOnlyInTheirSection()
+    {
+        var doc = Open("page.erk", "@KOJO line(guest: string)\n    mei: {guest}\n@KOJO other\n    mei: {guest}");
+        Assert.Contains("参数", Completion(doc, 1, 10, "guest").Detail);
+        Assert.DoesNotContain(_features.GetCompletions(doc, new(3, 10)).Items, item => item.Label == "guest");
+    }
+
+    [Fact]
+    public void KojoVariableCompletionRespectsShadowingAndScopeExit()
+    {
+        var doc = Open("page.erk", """
+            @KOJO start
+                @LET count = 1
+                @IF count > 0
+                    @LET guest = "mei"
+                    mei: {guest}
+                @SET count = 2
+                mei: {count}
+            @KOJO other
+                mei: {guest}
+            """);
+        var inner = _features.GetCompletions(doc, new(4, 14)).Items;
+        Assert.Contains(inner, i => i.Label == "guest");
+        Assert.Contains(inner, i => i.Label == "count");
+        Assert.Equal("count", Assert.Single(_features.GetCompletions(doc, new(5, 9)).Items).Label);
+        Assert.DoesNotContain(_features.GetCompletions(doc, new(6, 10)).Items, i => i.Label == "guest");
+        Assert.DoesNotContain(_features.GetCompletions(doc, new(8, 10)).Items, i => i.Label is "guest" or "count");
+    }
+
+    [Fact]
+    public void StoryStateReferencesAndRenameOnlyIncludeDeclaringChapters()
+    {
+        var doc = Open("start.erk", "@STATE cups = 0\n@KOJO start\n    @SET cups = cups + 1");
+        var other = Open("end.erk", "@STATE cups = 0\n@TEXT menu: {cups}\n@KOJO finish\n    mei: cups {cups}");
+        Open("other.erk", "@STATE coins = 0\n@KOJO other\n    mei: {coins}");
+        Open("local.erk", "@KOJO visit\n    @LET cups = 5\n    mei: {cups}");
+        Assert.Equal(3, _features.GetReferences(doc, new(0, 9), includeDeclaration: false).Count);
+        Assert.Null(_features.RenameSymbol(doc, new(0, 9), "finish"));
+        Assert.Null(_features.RenameSymbol(doc, new(0, 9), "coins"));
+        var edits = _features.RenameSymbol(doc, new(2, 11), "visits")!.Changes;
+        Assert.Equal(2, edits.Count);
+        Assert.Equal(3, edits[doc.Uri].Count);
+        Assert.Equal(2, edits[other.Uri].Count);
+    }
+
+    [Fact]
+    public void RenameIsLimitedToTheSelectedVariableAndSkipsTextAndMemberNames()
+    {
+        var doc = Open("page.erk", """
+            @KOJO opening
+                @LET cups = 1
+                @IF cups > 0
+                    @LET cups = cups + 1
+                    mei: cups {cups}
+                @SET cups = cups + player.cups
+                @CALL order(cups: cups)
+            @KOJO order(cups: int)
+                mei: {cups}
+            """);
+        Assert.Equal(3, _features.GetDefinition(doc, new(4, 21))?.Range.Start.Line);
+        Assert.Equal(1, _features.GetDefinition(doc, new(3, 21))?.Range.Start.Line);
+        var inner = _features.RenameSymbol(doc, new(3, 14), "amount");
+        Assert.Equal([4, 3], inner!.Changes[doc.Uri].Select(e => e.Range.Start.Line));
+        var outer = _features.GetReferences(doc, new(1, 10), includeDeclaration: false);
+        Assert.Equal([2, 3, 5, 5, 6], outer.Select(hit => hit.Range.Start.Line));
+    }
+
+    [Fact]
+    public void JumpLabelsStayInTheCurrentSectionAndInlineActionsAreOptIn()
+    {
+        var doc = Open("page.erk", "@FRAGMENT intro\n    @LABEL other\n@KOJO open\n    @JUMP #end\n    @LABEL end\n    mei: hi[@VOICE hi]");
+        Assert.Equal("#end", Assert.Single(_features.GetCompletions(doc, new(3, 11)).Items).Label);
+        Assert.Equal(4, _features.GetDefinition(doc, new(3, 12))?.Range.Start.Line);
+        var actions = _features.GetCompletions(doc, new(5, 13)).Items;
+        Assert.Contains(actions, c => c.Label == "@VOICE");
+        Assert.Contains(actions, c => c.Label == "@SCENE");
+        Assert.Contains(actions, c => c.Label == "@ANIMATE");
+        Assert.Contains(actions, c => c.Label == "@MOVE");
+        Assert.Contains(actions, c => c.Label == "@CAMERA");
+        Assert.Contains(actions, c => c.Label == "@LOOK");
+        Assert.Contains(actions, c => c.Label == "@FACE");
+        Assert.DoesNotContain(actions, c => c.Label is "@DO" or "@JUMP" or "@TITLE");
+    }
+
+    [Fact]
+    public void RenamingLocalLabelsLeavesOtherSectionsAndDialogueAlone()
+    {
+        var doc = Open("page.erk", "@KOJO first\n    @JUMP #done\n    @LABEL done\n    mei: done\n    @LABEL keep\n@FRAGMENT second\n    @LABEL done");
+        var references = _features.GetReferences(doc, new(2, 13), includeDeclaration: false);
+        Assert.Equal(1, Assert.Single(references).Range.Start.Line);
+        Assert.Null(_features.RenameSymbol(doc, new(1, 13), "keep"));
+        var edit = _features.RenameSymbol(doc, new(1, 13), "finish");
+        Assert.Equal([2, 1], edit!.Changes[doc.Uri].Select(e => e.Range.Start.Line));
     }
 
     [Fact]
@@ -69,6 +191,10 @@ public sealed class LspDescriptorTests : IDisposable
         Assert.Equal(2, Signature(doc, 0).ActiveParameter);
         Assert.Equal(0, Signature(doc, 1).ActiveParameter);
         Assert.StartsWith("SHOW ", Completion(doc, 0, 1, "@SHOW").InsertText);
+        Assert.StartsWith("SCENE ", Completion(doc, 0, 1, "@SCENE").InsertText);
+        Assert.StartsWith("ANIMATE ", Completion(doc, 0, 1, "@ANIMATE").InsertText);
+        Assert.StartsWith("MOVE ", Completion(doc, 0, 1, "@MOVE").InsertText);
+        Assert.StartsWith("CAMERA ", Completion(doc, 0, 1, "@CAMERA").InsertText);
         Assert.StartsWith("CAPTION ", Completion(doc, 0, 1, "@CAPTION").InsertText);
     }
 
@@ -224,6 +350,31 @@ public sealed class LspDescriptorTests : IDisposable
         var signature = Signature(doc, 0).Signatures[0];
         Assert.StartsWith($"@{name}(", signature.Label);
         Assert.Equal(item.Documentation, signature.Parameters[1].Documentation);
+    }
+
+    [Fact]
+    public void EventAndRandomCaseOfferTagMetadataOnlyWhereApplicable()
+    {
+        var file = Open("chapter.erk", "@FILE_TAGS(\"NTR\")\n@KOJO main\n    你好。");
+        Assert.Contains("FILE_TAGS(\"", Completion(file, 0, 4, "@FILE_TAGS").InsertText);
+        Assert.Contains("文件", _features.GetHover(file, new(0, 4))!.Contents.Value);
+        var start = Open("tags.erk", "@TAGS(\"纯爱\", \"NTL\", \"后宫\")\n@KOJO main\n    你好。");
+        Assert.Contains("TAGS(\"", Completion(start, 0, 3, "@TAGS").InsertText);
+        Assert.Contains("所有标签", _features.GetHover(start, new(0, 2))!.Contents.Value);
+        const string prefix = "@EVENT(\"visit\", ";
+        var doc = Open("visit.erk", prefix + "TAGS: ");
+        var tags = Completion(doc, 0, prefix.Length, "TAGS");
+        Assert.Contains("TAGS:", tags.InsertText);
+        Assert.Contains("ONCE", tags.Documentation!.Value);
+        Assert.Contains("TAGS", Signature(doc, 0).Signatures[0].Label);
+        var pool = Open("pool.erk", "@KOJO main\n    @RANDOM\n        @CASE [");
+        var keys = _features.GetCompletions(pool, new(2, pool.Lines[2].Length)).Items;
+        Assert.Contains(keys, item => item.Label == "TAGS");
+        Assert.Contains(keys, item => item.Label == "WEIGHT");
+        Assert.DoesNotContain(keys, item => item.Label == "LOCK");
+        var match = Open("match.erk", "@KOJO main\n    @MATCH flag\n        @CASE [");
+        Assert.DoesNotContain(_features.GetCompletions(match, new(2, match.Lines[2].Length)).Items,
+            item => item.Label == "TAGS");
     }
 
     [Fact]

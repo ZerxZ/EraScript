@@ -2,7 +2,7 @@
   "name": "erascript-vscode",
   "displayName": "EraScript (.ers / .erc / .erk)",
   "description": "Syntax highlighting, snippets, and full Language Server (IntelliSense, diagnostics, hover, go-to-definition, inlay hints, semantic tokens) for EraScript (.ers), EraConfig (.erc), and EraKojo (.erk).",
-  "version": "0.4.5",
+  "version": "0.4.10",
   "publisher": "erascript",
   "license": "MIT",
   "repository": {
@@ -161,6 +161,13 @@
           "type": "boolean",
           "default": true,
           "description": "Show non-blocking Info diagnostics (such as ERA401 Lua migration hints)."
+        },
+        "erascript.actorConfigKinds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "uniqueItems": true,
+          "default": [],
+          "description": "Additional .erc config kinds used as ERK speakers. Built-in chara entries take priority, followed by these kinds in order."
         },
         "erascript.externalModules": {
           "type": "object",

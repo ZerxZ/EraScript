@@ -17,6 +17,7 @@ public sealed partial class EraLspFeatures
     private readonly ScriptSymbols _script;
     private readonly ScriptCompletions _scriptCompletions;
     private readonly KojoCompletions _kojoCompletions;
+    private readonly KojoSectionSymbols _sections;
     private readonly ConfigArguments _configArguments;
 
     public EraLspFeatures(EraLspWorkspace workspace)
@@ -27,6 +28,7 @@ public sealed partial class EraLspFeatures
         _script = new ScriptSymbols(workspace, _types, members);
         _scriptCompletions = new ScriptCompletions(workspace, _types, members);
         _kojoCompletions = new KojoCompletions(workspace, _scriptCompletions);
+        _sections = new(workspace);
         _configArguments = new ConfigArguments(workspace);
     }
 
@@ -34,6 +36,18 @@ public sealed partial class EraLspFeatures
     {
         string line = GetLine(doc.Lines, pos.Line);
         if (KojoTextSymbols.At(doc, pos) is { } text) return KojoTextSymbols.Hover(doc, text);
+        if (KojoSymbols.AliasAt(doc, pos) is { } alias)
+        {
+            var ast = doc.CompileResult.Ast!;
+            string actor = ast.KojoSpeakerAliases[alias.Name];
+            string expression = ast.KojoAliasExpressions.TryGetValue(alias.Name, out var face) ? "." + face : "";
+            string description = _workspace.Characters.TryGetValue(actor, out var character)
+                ? "\n\n" + LspPresentation.FormatErcEntityDoc(character) : "";
+            return new(new("markdown", $"`{alias.Name}` → `{actor}{expression}`{description}"), KojoSymbols.AliasRange(alias));
+        }
+        if (_sections.Hover(doc, pos) is { } section) return section;
+        if (KojoLocalSymbols.At(doc, pos) is { } local)
+            return new(new LspMarkupContent("markdown", local.IsStoryState ? $"跨章节状态 `{local.Name}`，由 `@STATE` 声明。" : $"剧本局部变量 `{local.Name}`，声明于第 {local.Span.Line} 行。"));
         var entities = _workspace.Entities;
         if (entities.At(doc.FilePath, pos) is { } key)
             return entities.OfKind(key.Kind).TryGetValue(key.Name, out var info) ? EntityHover(info) : null;
@@ -93,10 +107,16 @@ public sealed partial class EraLspFeatures
         return _script.Signature(doc, pos.Line, call.Name)?.ToHelp(call.Argument, call.ArgumentName);
     }
 
+    public IReadOnlyList<LspCodeAction> GetCodeActions(AnalyzedDocument doc, LspRange range,
+        CancellationToken cancellationToken = default) =>
+        doc.FileKind == EraFileKind.Kojo
+            ? new KojoQuickFixes(_workspace, doc).ForRange(range, cancellationToken)
+            : [];
+
     public IReadOnlyList<LspDiagnostic> GetDiagnostics(AnalyzedDocument doc)
     {
         var result = new List<LspDiagnostic>(doc.CompileResult.Diagnostics.Count);
-        foreach (var d in doc.CompileResult.Diagnostics)
+        foreach (var d in doc.CompileResult.Diagnostics.Concat(_workspace.Entities.Diagnostics(doc)))
         {
             if (!string.IsNullOrEmpty(d.Span.FilePath) &&
                 !d.Span.FilePath.StartsWith('<') &&

@@ -11,6 +11,16 @@ namespace EraScript.Lsp.Services.Kojo;
 /// <summary>按输入的名称查询口上指令，保留别名和当前钩子的参数语义。</summary>
 internal static class KojoSymbols
 {
+    internal static KojoAliasSite? AliasAt(AnalyzedDocument doc, LspPosition pos) =>
+        doc.CompileResult.Ast?.KojoAliases.FirstOrDefault(site => site.Span.Line == pos.Line + 1 &&
+            pos.Character >= site.Span.Column - 1 && pos.Character < site.Span.Column + site.Name.Length);
+
+    internal static LspRange AliasRange(KojoAliasSite site)
+    {
+        int line = site.Span.Line - 1, column = site.Span.Column - 1;
+        return new(new(line, column), new(line, column + site.Name.Length));
+    }
+
     // 补全请求可能只包含一个点。按缩进回看外层发言块，不依赖当前行能否完整编译。
     internal static string? EnclosingSpeaker(AnalyzedDocument doc, int line)
     {
@@ -34,10 +44,12 @@ internal static class KojoSymbols
     }
 
 
-    internal static IReadOnlySet<string> Expressions(HostTypeCatalog catalog, string speaker)
+    internal static IReadOnlySet<string> Expressions(AnalyzedDocument doc, string speaker)
     {
+        var catalog = doc.Catalog;
+        var aliases = doc.CompileResult.Ast?.KojoSpeakerAliases;
         IReadOnlySet<string> Allowed(string name) =>
-            catalog.Globals.GetValueOrDefault(name) is HostObjectType { IsCharacter: true, AllowedExpressions: { } expressions }
+            catalog.Globals.GetValueOrDefault(aliases?.GetValueOrDefault(name) ?? name) is HostObjectType { IsCharacter: true, AllowedExpressions: { } expressions }
                 ? expressions : catalog.DefaultExpressions;
 
         if (speaker.Length == 0) return Allowed("self");
@@ -105,7 +117,7 @@ internal static class KojoSymbols
         {
             string speaker = line[..(start - 1)].Trim();
             if (speaker.Length == 0) speaker = EnclosingSpeaker(doc, range.Start.Line) ?? "";
-            if (Expressions(doc.Catalog, speaker).Contains(word))
+            if (Expressions(doc, speaker).Contains(word))
                 return Hover("erakojo", "(expression) " + word, "已注册的角色立绘表情。", range);
         }
 

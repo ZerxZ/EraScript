@@ -32,6 +32,20 @@ jobs:
       - name: Run ers CLI Workspace Check
         run: dotnet run --project src/EraScript.Cli/EraScript.Cli.csproj --configuration Release --no-build -- check example/content/data
 
+      - name: Check generated configuration reference
+        run: |
+          dotnet run --project src/EraScript.Cli/EraScript.Cli.csproj --configuration Release --no-build -- schema --out docs/CONFIG_REFERENCE.md
+          git diff --exit-code --ignore-space-at-eol -- docs/CONFIG_REFERENCE.md
+
+      - name: Build sample translation source
+        run: dotnet run --project src/EraScript.Cli/EraScript.Cli.csproj --configuration Release --no-build -- build example/content --out example/bin/i18n
+
+      - name: Check Japanese sample translations
+        run: dotnet run --project src/EraScript.Cli/EraScript.Cli.csproj --configuration Release --no-build -- i18n check example/bin/i18n/starlight_cafe.paratranz.json example/locales/ja.json --allow-missing
+
+      - name: Check English sample translations
+        run: dotnet run --project src/EraScript.Cli/EraScript.Cli.csproj --configuration Release --no-build -- i18n check example/bin/i18n/starlight_cafe.paratranz.json example/locales/en.json --allow-missing
+
   pack-nuget:
     name: Pack NuGet Matrix
     needs: build-and-test

@@ -359,7 +359,8 @@ public sealed partial class EraTypeChecker
             return;
         }
 
-        if (TryResolveImportedModule(imp.ModulePath, out var mod))
+        var mod = TryResolveImportedModule(imp.ModulePath, out var known) ? known : LoadFragmentLibrary(imp);
+        if (mod is not null)
         {
             foreach (var name in imp.Names)
             {
@@ -385,6 +386,12 @@ public sealed partial class EraTypeChecker
                 if (mod.FunctionDecls.TryGetValue(name, out var fnDecl))
                 {
                     _functionDecls[name] = fnDecl;
+                    if (fnDecl.IsFragment)
+                    {
+                        if (!imp.IsFragmentImport)
+                            Report("ERA221", DiagnosticSeverity.Error, "导入片段库时请写出 .erk 后缀。", imp.Span);
+                        _importedFragments[name] = fnDecl.Parameters;
+                    }
                     _comptime.RegisterFunction(fnDecl);
                 }
 
@@ -409,7 +416,7 @@ public sealed partial class EraTypeChecker
             return;
         }
 
-        if (_strictRelativeImports &&
+        if (!imp.IsFragmentImport && _strictRelativeImports &&
             (imp.ModulePath.StartsWith("./", StringComparison.Ordinal) || imp.ModulePath.StartsWith("../", StringComparison.Ordinal)))
         {
             Report(
@@ -561,12 +568,14 @@ public sealed partial class EraTypeChecker
                 if (cfg.Kind == "talent") ValidateTalentConfigDecl(cfg);
                 else if (cfg.Kind == "chara") ValidateCharaConfigDecl(cfg);
                 else if (cfg.Kind == "flag") ValidateFlagConfigDecl(cfg);
-                else if (cfg.Kind == "item") ValidateItemConfigDecl(cfg);
                 foreach (var m in cfg.Methods) CheckFunction(m, scope);
                 break;
             case DefaultsDecl def:
                 CheckConfigEntries(def.TargetKind, def.Entries, scope);
                 ValidateTalentAssignmentEntries(def.Entries);
+                break;
+            case KojoStateDecl state:
+                scope.Define(state.Name, CheckExpr(state.Initializer, scope), isConst: false);
                 break;
             case TopLevelStmtDecl top:
                 CheckStmt(top.Statement, scope, expectedReturn: null);

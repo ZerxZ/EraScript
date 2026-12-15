@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using EraScript.Config;
 using EraScript.Lsp.Protocol;
 using EraScript.Semantics;
 using static EraScript.Lsp.Services.LspPresentation;
@@ -19,29 +20,33 @@ internal sealed class ConfigArguments(EraLspWorkspace workspace)
             return Entities(workspace.Entities.OfKind(kind).Values);
         }
 
-        // 仅为内置块提供游戏领域的预设值。宿主同名字段可有不同的取值约定。
-        if (kind is not null && (!doc.Catalog.ConfigDesugarCatalog.TryGetDescriptor(kind, out var block) ||
-                                 !block.IsBuiltIn || !block.Verbs.Any(v => v.Name == call.Name)))
-            return null;
+        var schemas = doc.Catalog.ConfigDesugarCatalog;
+        if (!schemas.TryGetDescriptor(kind, out var block))
+        {
+            if (kind != null) return null;
+            // 未指定类型的默认值只能采纳无歧义的提示。
+            var candidates = schemas.Descriptors.Values.Where(d => d.Verbs.Any(v => v.Name == call.Name)).Take(2).ToArray();
+            if (candidates.Length == 1) block = candidates[0];
+        }
+        if (block != null)
+        {
+            if (!block.Verbs.Any(v => v.Name == call.Name)) return null;
+            if (EraConfigVerbs.Field(block, call.Name, call.Argument) is { } field &&
+                CompleteField(doc, block, field, call) is { } options) return options;
+            if (!block.IsBuiltIn) return null;
+        }
 
         return (call.Name, call.Argument) switch
         {
             ("add_talents" or "set_talents" or "remove_talents", _) or ("set_talent", 0) => TalentKeys(doc),
             ("set_talent", 1) => TalentValues(doc, prefix),
-            ("set_relation", 0) => Entities(workspace.Characters.Values),
             ("set_schedule_slot", 0) => Slots(asProperty: false),
-            ("set_schedule_slot", 1) => Entities(workspace.Locations.Values),
-            ("set_kind", 0) => TalentKinds(),
-            ("set_scope", 0) => FlagScopes(),
-            ("set_type", 0) => FlagTypes(),
             ("set_category", 0) => Categories(kind),
             ("set_kojo_style", 0) => Styles(),
             ("set_expressions" or "add_expressions", _) => Expressions(doc),
             ("set_color", 0) when prefix.Contains('"') => Colors(),
-            ("set_connections" or "add_connections", _) => Entities(workspace.Locations.Values),
             ("set_tags" or "add_tags", _) => Tags(),
-            ("set_relations", 0) when prefix.Contains('{') => Relations(),
-            ("set_schedule", 0) when prefix.Contains('{') => Schedule(prefix),
+            ("set_schedule", 0) when prefix.Contains('{') => Slots(asProperty: true),
             _ => null,
         };
     }
@@ -64,10 +69,49 @@ internal sealed class ConfigArguments(EraLspWorkspace workspace)
                 InsertText: $"{s.Key}: ${{1:{s.Example}}}", InsertTextFormat: LspInsertTextFormat.Snippet)
             : new LspCompletionItem(s.Key, LspCompletionItemKind.EnumMember, s.Label)).ToList();
 
-    private List<LspCompletionItem> Schedule(string prefix)
+    private List<LspCompletionItem>? CompleteField(AnalyzedDocument doc, EraConfigKindDescriptor block,
+        EraConfigFieldDescriptor field, CallContext call)
     {
-        var entry = prefix[(Math.Max(prefix.LastIndexOf('{'), prefix.LastIndexOf(',')) + 1)..];
-        return entry.Contains(':') ? Entities(workspace.Locations.Values) : Slots(asProperty: true);
+        bool mapVerb = block.MapEntryVerbs.TryGetValue(call.Name, out var map);
+        bool inObject = field.IsMap && !mapVerb && call.CurrentArgument.StartsWith('{');
+        bool key = false;
+        if (field.IsMap)
+        {
+            if (mapVerb) key = call.Argument == 0;
+            else if (inObject)
+            {
+                string argument = call.CurrentArgument;
+                var entry = argument[(argument.LastIndexOf(',') + 1)..];
+                key = !entry.Contains(':') && !entry.Contains('=');
+            }
+            else if (call.Name.StartsWith("remove_", StringComparison.Ordinal) || field.IsArray) key = true;
+            else return null;
+        }
+
+        bool symbolic = key || (map != null ? map.SymbolicValue :
+            block.CompositeVerbs.TryGetValue(call.Name, out var composite) ? composite.SymbolicArgs :
+            field.IsSymbolic && (!inObject || field.RecurseSymbolicObject));
+        string Insert(string value)
+        {
+            if (symbolic && !call.InString && Regex.IsMatch(value, @"^[\p{L}_][\p{L}\p{Nd}_]*$")) return value;
+            string escaped = value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n");
+            return call.InString ? escaped : $"\"{escaped}\"";
+        }
+
+        if ((key ? field.KeyReference : field.ValueReference) is { } reference)
+        {
+            var entries = workspace.Entities.OfKind(ConfigScope.CanonicalKind(doc.Catalog, reference.Kind)).Values;
+            if (key && inObject && !call.InString)
+                return entries.Select(e => new LspCompletionItem(e.Key, LspCompletionItemKind.Property,
+                    e.DisplayName ?? e.Key, MakeDoc(FormatErcEntityDoc(e)), $"{Insert(e.Key)}: ${{1:value}}",
+                    LspInsertTextFormat.Snippet)).ToList();
+            return entries.Select(e => new LspCompletionItem(e.Key, LspCompletionItemKind.Value,
+                e.DisplayName ?? e.Key, MakeDoc(FormatErcEntityDoc(e)), InsertText: Insert(e.Key))).ToList();
+        }
+
+        if (key || field.AllowedValues.Count == 0) return null;
+        return field.AllowedValues.Select(value => new LspCompletionItem(value,
+            LspCompletionItemKind.EnumMember, field.Description, InsertText: Insert(value))).ToList();
     }
 
     private static List<LspCompletionItem> DefaultKinds(AnalyzedDocument doc)
@@ -143,37 +187,6 @@ internal sealed class ConfigArguments(EraLspWorkspace workspace)
         }
 
         return items;
-    }
-
-    private static List<LspCompletionItem> TalentKinds()
-    {
-        return
-        [
-            new LspCompletionItem("bool", LspCompletionItemKind.EnumMember, "布尔标签型素質（默认）"),
-            new LspCompletionItem("graded", LspCompletionItemKind.EnumMember, "分级/双向极性整数素質（配合 set_range）"),
-            new LspCompletionItem("enum", LspCompletionItemKind.EnumMember, "离散枚举字符串素質（配合 set_values）"),
-        ];
-    }
-
-    private static List<LspCompletionItem> FlagScopes()
-    {
-        return
-        [
-            new LspCompletionItem("global", LspCompletionItemKind.EnumMember, "全局存档作用域"),
-            new LspCompletionItem("chara", LspCompletionItemKind.EnumMember, "单角色作用域"),
-            new LspCompletionItem("session", LspCompletionItemKind.EnumMember, "当前会话/当日临时作用域"),
-        ];
-    }
-
-    private static List<LspCompletionItem> FlagTypes()
-    {
-        return
-        [
-            new LspCompletionItem("bool", LspCompletionItemKind.EnumMember, "布尔标志"),
-            new LspCompletionItem("int", LspCompletionItemKind.EnumMember, "整数计数器标志"),
-            new LspCompletionItem("float", LspCompletionItemKind.EnumMember, "浮点数值标志"),
-            new LspCompletionItem("string", LspCompletionItemKind.EnumMember, "字符串状态标志"),
-        ];
     }
 
     private List<LspCompletionItem> Categories(string? activeKind)
@@ -254,17 +267,6 @@ internal sealed class ConfigArguments(EraLspWorkspace workspace)
             new LspCompletionItem("rest", LspCompletionItemKind.Value, "休息点"),
             new LspCompletionItem("event", LspCompletionItemKind.Value, "剧情触发点"),
         ];
-    }
-
-    private List<LspCompletionItem> Relations()
-    {
-        return workspace.Characters.Values.Select(ch => new LspCompletionItem(
-            ch.Key,
-            LspCompletionItemKind.Property,
-            ch.DisplayName ?? ch.Key,
-            MakeDoc(FormatErcEntityDoc(ch)),
-            $"{ch.Key}: ${{1:100}}",
-            LspInsertTextFormat.Snippet)).ToList();
     }
 
     private static List<LspCompletionItem> MergeStringPresetsWithWorkspaceValues(

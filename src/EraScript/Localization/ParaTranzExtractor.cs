@@ -27,11 +27,6 @@ public sealed record ParaTranzEntry(
 /// </summary>
 public static class ParaTranzExtractor
 {
-    private static readonly HashSet<string> LocalizableConfigFields = new(StringComparer.Ordinal)
-    {
-        "name", "call_name", "nickname", "title", "bio", "desc", "label",
-    };
-
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -96,35 +91,15 @@ public static class ParaTranzExtractor
                 case ConfigDecl cfg:
                 {
                     string keyBase = cfg.Key ?? fileStem;
-                    foreach (var entry in cfg.Entries)
+                    var descriptor = catalog?.ConfigDesugarCatalog.Descriptors.GetValueOrDefault(cfg.Kind);
+                    EraConfigLocalization.Map(cfg, descriptor, (field, text) =>
                     {
-                        if (LocalizableConfigFields.Contains(entry.Key) && entry.Value is StringLiteralExpr str)
-                        {
-                            string ptKey = ctx.MakeUniqueKey($"{cfg.Kind}.{keyBase}.{entry.Key}");
-                            ctx.Entries.Add(new ParaTranzEntry(
-                                ptKey,
-                                str.Value,
-                                "",
-                                $"{cfg.Kind}: {keyBase} | field: {entry.Key} | file: {str.Span.FilePath}:{str.Span.Line}"));
-                            ValidateTagsAndPlaceholders(str.Value, str.Span, ctx.Diagnostics);
-                        }
-                        else if (entry.Key == "labels" && entry.Value is ObjectLiteralExpr labelsObj)
-                        {
-                            foreach (var le in labelsObj.Entries)
-                            {
-                                if (!le.IsSpread && le.Key is not null && le.Value is StringLiteralExpr lstr)
-                                {
-                                    string ptKey = ctx.MakeUniqueKey($"{cfg.Kind}.{keyBase}.labels.{le.Key}");
-                                    ctx.Entries.Add(new ParaTranzEntry(
-                                        ptKey,
-                                        lstr.Value,
-                                        "",
-                                        $"{cfg.Kind}: {keyBase} | field: labels.{le.Key} | file: {lstr.Span.FilePath}:{lstr.Span.Line}"));
-                                    ValidateTagsAndPlaceholders(lstr.Value, lstr.Span, ctx.Diagnostics);
-                                }
-                            }
-                        }
-                    }
+                        string key = ctx.MakeUniqueKey($"{cfg.Kind}.{keyBase}.{field}");
+                        ctx.Entries.Add(new ParaTranzEntry(key, text.Value, "",
+                            $"{cfg.Kind}: {keyBase} | field: {field} | file: {text.Span.FilePath}:{text.Span.Line}"));
+                        ValidateTagsAndPlaceholders(text.Value, text.Span, ctx.Diagnostics);
+                        return null;
+                    });
 
                     foreach (var m in cfg.Methods)
                     {

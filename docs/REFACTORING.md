@@ -10,7 +10,7 @@
 2. **可读性**。入口按执行顺序组织步骤，参数名能区分宿主目录、源文件路径和 VFS 边界。让错误路径尽早返回，注释解释时序、状态归属和兼容性约束。若一次普通修改需要反复跳转、追踪多处共享状态，就重新审视边界。
 3. **模块化**。将一起变化的规则放在同一目录，用小范围的输入和结果连接模块。保留现有程序集和公开 API。具体类足够时直接调用，需要多个实现时再考虑接口。
 
-评审时用一个真实修改检验拆分。例如要新增一条跨实体引用校验，从 `ConfigIntegrityValidator` 开始，补充配置诊断用例。这个变化应当可以独立于构建队列、缓存格式和编辑器协议完成。
+评审时用一个真实修改检验拆分。例如要新增一条跨实体引用校验，先在字段声明 `[EraReference]`，再用 [ConfigRuleTests](../tests/EraScript.Tests/ConfigRuleTests.cs) 验证工作台和编辑器。这个变化应当可以独立于构建队列、缓存格式和编辑器协议完成。
 
 ## 先保住什么
 
@@ -51,6 +51,10 @@
 | 重编范围 | [InvalidationGraph](../src/EraScript/Workspace/Dependencies/InvalidationGraph.cs)、[ReloadPlanner](../src/EraScript/Workspace/HotReload/ReloadPlanner.cs) | 沿新旧关系传播变化，分部声明可以双向关联，失败路径留待重试 |
 | 默认值与目录登记 | [ConfigDefaults](../src/EraScript/Workspace/Configuration/ConfigDefaults.cs)、[ConfigIndex](../src/EraScript/Workspace/Configuration/ConfigIndex.cs) | 目录继承、显式 includes、基类字段，单独处理声明顺序 |
 | 完整性校验 | [ConfigIntegrityValidator](../src/EraScript/Workspace/Configuration/ConfigIntegrityValidator.cs) | 只读目录，重复键、重复 ID 和悬空引用按原始位置报告 |
+| 字段规则 | [生成器](../src/EraScript.Generators/Config/EraConfigGenerator.Rules.cs)、[字段校验](../src/EraScript/Config/EraConfigValidation.cs)、[引用](../src/EraScript/Config/EraConfigReferences.cs) | 生成器检查声明。编译器和工作台检查合并值。编辑器另行索引原始键跨度 |
+| 配置手册 | [动词](../src/EraScript/Config/EraConfigVerbs.cs)、[导出](../src/EraScript/Config/EraConfigDocumentation.cs) | 字段与动词的说明、Markdown 和 JSON 使用同一批已注册的描述符 |
+| 剧本状态 | [声明](../src/EraScript/Parsing/ErkKojoParser.State.cs)、[运行时](../src/EraScript/Runtime/EraStoryState.cs)、[快照格式](../src/EraScript/Runtime/EraStorySnapshot.cs) | 工作台比较同名初值。每个 VM 隔离进度。静态试走复制标量，文件读写归宿主和 CLI |
+| 剧本流程 | [语义分析](../src/EraScript/Semantics/EraTypeChecker.StoryFlow.cs)、[语句块](../src/EraScript/Parsing/ErkKojoParser.cs) | 名称绑定后检查预设目标与调用环。标签降级前检查跳转环和不可达语句。两种循环复用[流程图](../src/EraScript/Kojo/KojoFlowGraph.cs)。预览与 LSP 直接复用编译诊断 |
 | 热重载源码 | [ReloadSources](../src/EraScript/Workspace/HotReload/ReloadSources.cs) | 维护当前路径、解析结果和待撤销的已发布路径。管理器在宿主回调成功后确认交付 |
 | 项目符号 | [HostTypeCatalog.Symbols](../src/EraScript/Semantics/HostTypeCatalog.Symbols.cs) | 以宿主声明为起点重建项目视图。空配置集也能撤销旧声明 |
 | 隐式配置依赖 | [CatalogReads](../src/EraScript/Semantics/CatalogReads.cs)、[ConfigDependencies](../src/EraScript/Workspace/HotReload/ConfigDependencies.cs) | 类型检查时记录查找的全局名和访问的标志、素質集合。只将这些引用用于失效传播和缓存键 |
@@ -92,7 +96,8 @@
 | 变化原因 | 负责模块 | 验证要点 |
 | --- | --- | --- |
 | 配置作用域与动词 | [ConfigScope](../src/EraScript.Lsp/Services/Configuration/ConfigScope.cs)、[ConfigSymbols](../src/EraScript.Lsp/Services/Configuration/ConfigSymbols.cs)、[ConfigArguments](../src/EraScript.Lsp/Services/Configuration/ConfigArguments.cs) | 目标类型决定可用字段。`defaults` 自己决定结束符。宿主的同名字段不会继承内置游戏预设 |
-| 配置实体定位 | [ConfigEntityIndex](../src/EraScript.Lsp/Services/Configuration/ConfigEntityIndex.cs) | 使用 AST 中的键跨度，区分同名的不同类型。宿主自定义实体的引用范围是声明和显式继承 |
+| 独立编辑器的配置识别 | [EraConfigSchema](../src/EraScript/Config/EraConfigSchema.cs)、[工作区清单](../src/EraScript.Lsp/Services/EraLspWorkspace.Resources.cs)、[ConfigKindInference](../src/EraScript.Lsp/Services/Configuration/ConfigKindInference.cs) | 宿主导出数据，工作区从 VFS 读取最近的目录。没有显式目录时才按文件推断带缩进字段的块名。见[目录及推断测试](../tests/EraScript.Tests/LspConfigInferenceTests.cs) |
+| 配置实体定位 | [ConfigEntityIndex](../src/EraScript.Lsp/Services/Configuration/ConfigEntityIndex.cs) | 使用 AST 中的键跨度，区分同名的不同类型。宿主自定义实体的引用范围包括声明、显式继承和 `[EraReference]` 指向的键 |
 | 静态台词 | [正文解析](../src/EraScript/Parsing/ErkKojoParser.Text.cs)、[翻译提取](../src/EraScript/Localization/ParaTranzExtractor.cs)、[打包](../src/EraScript/Packaging/EraBundle.cs) | 宿主按路径和键读取，不执行 Lua。见 [KojoTextTests](../tests/EraScript.Tests/KojoTextTests.cs) |
 | 文案引用 | [模板扫描](../src/EraScript/Kojo/KojoTextTemplate.cs)、[插值解析](../src/EraScript/Parsing/ErkKojoParser.Interpolation.cs)、[编辑器](../src/EraScript.Lsp/Services/Kojo/KojoTextSymbols.cs) | 解析后统一检查键。提取器保留模板，预览和 Lua 发射使用本文件的正文。见[共用文案测试](../tests/EraScript.Tests/KojoManagedTextTests.cs) |
 | 连续发言 | [对白解析](../src/EraScript/Parsing/ErkKojoParser.Dialogue.cs)、[编辑器](../src/EraScript.Lsp/Services/Kojo/KojoSymbols.cs)与[预览](../src/EraScript/Visual/ErkVisualCodec.StageAndGraph.cs) | 共享角色前缀和缩进规则，每句按原始行生成调用。见 [KojoSpeakerTests](../tests/EraScript.Tests/KojoSpeakerTests.cs) |
@@ -106,6 +111,10 @@
 
 [描述符用例](../tests/EraScript.Tests/LspDescriptorTests.cs)用同一组配方与决斗声明验证诊断、补全、悬停、签名、未保存的文档、关闭、跳转和重命名。[协议用例](../tests/EraScript.Tests/LspServerTests.cs)检查客户端能读到参数文档。变更内置高亮元数据后按[三端生成步骤](LSP_AND_DEBUGGER.md)检查产物。
 
+剧本导航使用解析器记录的原始列。[段落绑定](../src/EraScript.Lsp/Services/Kojo/KojoSectionSymbols.cs)按声明路径选择跨文件引用，[片段库查找](../src/EraScript.Lsp/Services/EraLspWorkspace.Fragments.cs)先经过工作区 VFS，再读取未保存内容。[快速修复](../src/EraScript.Lsp/Services/Kojo/KojoQuickFixes.cs)只构造文本编辑，应用权交给客户端。
+
+[资源补全](../src/EraScript.Lsp/Services/Kojo/KojoStageCompletions.cs)从生成的命令描述符读取 `StageEffect`，不用维护第二份命令名表。[清单查找](../src/EraScript.Lsp/Services/EraLspWorkspace.Resources.cs)限制在最近的项目根内。改动后验证[剧本编辑用例](../tests/EraScript.Tests/LspStoryEditingTests.cs)，包括同名库、项目边界、角色类型优先级与清单失效。
+
 ### 4. 运行时与后端
 
 先写 `EraRuntime` 和 `EraEngine` 的相同行为用例，再逐项共用加载、钩子生命周期、错误映射与卸载。LuaCSharp 的强类型对象保留在专用适配层。裸机状态、显式模块安装和后端能力边界保持不变。
@@ -118,12 +127,30 @@
 
 [多人发言](https://naninovel.com/guide/scenario-scripting)、[选项](https://naninovel.com/guide/choices)和[回看](https://naninovel.com/guide/text-printers)分别落在三个模块。解析器把合说保留为一次发言，`AS` 和 `LOG` 由[生成目录](../src/EraScript/Kojo/Stage/EraDialogueCues.cs)声明。[Lua 发射器](../src/EraScript/CodeGen/LuaEmitter.Kojo.cs)绑定后置段落，在调用宿主之前确定可选 ID。[回看列表](../src/EraScript/Kojo/Playback/EraDialogueBacklog.cs)由会话持有，接收宿主已展示的文字。改动时跑[四后端场景测试](../tests/EraScript.Tests/KojoScenarioTests.cs)。
 
+参考 Naninovel 的[状态分层](https://naninovel.com/guide/state-management)和[自动播放及跳过设置](https://naninovel.com/guide/configuration)。[游标](../src/EraScript/Kojo/Playback/EraDialogueCursor.cs)只处理一条播放计划，存储位置与玩家档案属于宿主。[路线预览](../src/EraScript/Visual/ErkRoutePreview.cs)复用语法解析和常量求值器，遇到宿主行为即停止。编译和预览用同一选项头拆分规则，避免带引号的文案被当作 ID。
+
+[段落参数](../src/EraScript/Parsing/ErkKojoParser.Sections.cs)负责匹配形参和实参，[发言解析](../src/EraScript/Parsing/ErkKojoParser.Dialogue.cs)还原角色 ID。[随机池](../src/EraScript/Parsing/ErkKojoParser.Random.cs)只在编译时生成一次条件和权重求值，[可视化层](../src/EraScript/Visual/ErkVisualCodec.Random.cs)复用分支头解析，用独立的随机源试走路线。[语言回退](../src/EraScript/Kojo/Playback/EraResourceResolver.cs)只定义查询顺序，宿主决定资源范围和播放时机。
+
+[局部变量解析](../src/EraScript/Parsing/ErkKojoParser.Variables.cs)记录声明和可见范围，供[编辑器](../src/EraScript.Lsp/Services/Kojo/KojoLocalSymbols.cs)定位。只检查显式剧本条件的[语义模块](../src/EraScript/Semantics/EraTypeChecker.Kojo.cs)读取已推导类型。[静态试走](../src/EraScript/Visual/ErkRoutePreview.Variables.cs)保留外层赋值，退出时只恢复被遮蔽的绑定。含 `@CONTINUE` 的剧本循环用结构化控制流，避开 MoonSharp 跳转跨越局部变量的问题。
+
+[段内标签](../src/EraScript/Parsing/ErkKojoParser.Labels.cs)把跳转降低为循环与分支，避免每次回跳增加调用栈。原始标签位置保留在 `EraScriptFile.KojoLabels`，供[编辑器查询](../src/EraScript.Lsp/Services/Kojo/KojoLabelSymbols.cs)使用。[行内命令](../src/EraScript/Kojo/Playback/EraInlineAction.cs)只读取已开放的命令名与字面量，宿主负责按时间顺序执行。
+
+[片段链接](../src/EraScript/Semantics/EraTypeChecker.Fragments.cs)优先读取工作台或语言服务提供的签名，直接运行源码时通过宿主解析。绑定后的实参写入本次类型检查结果，避免修改编辑器缓存的语法树。[独立库测试](../tests/EraScript.Tests/KojoFragmentLibraryTests.cs)覆盖工作台、预览、后端和离线包。
+
+[舞台状态](../src/EraScript/Kojo/Playback/EraStageState.cs)只做数据投影，[时间线](../src/EraScript/Kojo/Playback/EraStageTimeline.cs)在整句完成后提交有界历史。并行组由播放步骤等待全部呈现回调，VM 保持顺序执行。业务结算和回退边界由宿主管理。
+
+[演出描述符](../src/EraScript/Kojo/Stage/EraSceneCommands.cs)生成绑定，[动作数据](../src/EraScript/Kojo/Playback/EraStageCue.cs)统一校验名称、预设与秒数。[台词规划器](../src/EraScript/Kojo/Playback/EraDialoguePlanner.cs)只读标量，VM 回调与静态路线分别提供字段值。[离线报告](../src/EraScript.Cli/PreviewTimeline.cs)只负责 HTML 输出。[书签](../src/EraScript/Kojo/Playback/EraStageBookmark.cs)使用源生成的 JSON 上下文，恢复时不执行剧本。
+
+[资源扫描器](../src/EraScript/Visual/ErkStageResources.cs)遍历全部演出分支，使用描述符的 `StageEffect` 区分资源类型。[清单解析](../src/EraScript/Visual/ErkResourceManifest.cs)供 CLI 与 LSP 共用。CLI 核对语言回退，编辑器按光标所在的参数位置列出可用键。镜头和走位只保留目标值，插值与屏幕布局由下游决定。
+
+[分支统计](../src/EraScript/Visual/ErkBranchTrace.cs)读取试走器已有的判断和抽取结果，按源码块累计次数。条件、选项和随机池仍由各自的试走逻辑求值。[分支报告](../src/EraScript.Cli/PreviewBranches.cs)负责离线布局、筛选和 HTML 转义。
+
 参考 [Naninovel 的 Managed Text](https://naninovel.com/guide/managed-text)。本地包的 `ManagedTextUtils` 区分单行和多行记录，`TextManager` 与 `TextManagerExtensions` 负责按文档和键查值。ERK 的作用域是单个文件。`{#key}` 在编译时绑定，运行时不需要全局文案服务，引用也不会引入新的 Lua 能力。
 
 - 以一行作为一次发言。编译后仍然是一条调用。播放时根据译文分段，可以调整停顿位置而不改变历史条数。
 - 显式 `ID` 对应文件内稳定的台词键。语音资源查找由宿主决定，跨文件需带上场景或文件名。
 - `[-]` 参照 [Naninovel 的输入等待指令](https://naninovel.com/api/)，正文末尾的 `[>]` 省略默认确认。两者同时出现时保留显式确认。旧稿按[节奏标签迁移说明](ERASCRIPT_SPEC.md#台词-id配音与句内节奏)更新。
-- [播放计划](../src/EraScript/Kojo/Playback/EraDialoguePlan.cs)只描述文字、语音、等待和宿主标签。它不会解释任意脚本，也不依赖引擎。同步 VM 可以先生成计划，稍后在游戏循环播放。
+- [播放计划](../src/EraScript/Kojo/Playback/EraDialoguePlan.cs)描述文字、语音、等待、宿主标签和单个或并行的演出动作。它不会解释任意脚本，也不依赖引擎。同步 VM 可以先生成计划，稍后在游戏循环播放。
 
 
 ### 5. 解析、语义与生成器内部

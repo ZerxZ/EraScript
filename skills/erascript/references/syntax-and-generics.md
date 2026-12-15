@@ -155,7 +155,9 @@ An empty header needs an indented body. `mei:` defaults to `normal`. `.happy:` c
 
 Separate one trailing option group from spoken text with whitespace. Use literal `ID`, `VOICE`, positive numeric `SPEED` or boolean `AUTO`. An ID is unique within the file. The optional player uses `VOICE` first, then `ID`. `AUTO: true` skips the default end confirmation. `[PAUSE]` still requests confirmation and `[WAIT 0.3]` delays the next fragment. Check the host before using timing tags. Unprocessed tags remain in the text.
 
-For a chorus, use `mei,lin.smile: 欢迎！ [AS: 两人, ID: welcome]` or start an indented block with `mei,lin.smile:`. Commas may be Chinese or ASCII. List each actor once and use an expression shared by all. One spoken line produces one translation. `AS` overrides the display name for that line only. `LOG: false` omits it from the optional player backlog while retaining `SayHistory`.
+For a chorus, use `mei,lin.smile: 欢迎！ [AS: 两人, ID: welcome]` or start an indented block with `mei,lin.smile:`. Commas may be Chinese or ASCII. List each actor once and use an expression shared by all. One spoken line produces one translation. `AS` overrides the display name for that line only. `LOG: false` omits it from the optional player backlog and seals the stage timeline. The VM retains `SayHistory`.
+
+A reader can time the implicit end prompt using `plan.AutoPlaySeconds`. `AUTO: true` or `[>]` removes that prompt. Explicit confirms and waits stay in the plan. `LOG: false` affects the backlog independently of read status. Preview follows `@IF`, `@ELSEIF`, `@ELSE`, visible choices, random pools and scalar arguments to local calls and jumps. An unsupported action such as `@DO` stops the route.
 
 With the optional player, write `\[PAUSE\]` to display the tag literally. Use `[-]` for an explicit confirmation. A final `[>]` before the option group suppresses the default prompt. In `等我[-]一下。[>]` the player clicks once after the first fragment. A mid-line `[>]` has no effect and is hidden. To migrate old scripts and translations, first replace the old `[-]` with `[WAIT 0.25]`, then replace the old `[>]` with `[-]` or `[PAUSE]`.
 
@@ -195,7 +197,7 @@ For a single value write `@TEXT reply: Meet at the pier`. To group short values,
     }
 ```
 
-- Built-in `.erk` directives use **`@` and uppercase names** (`@KOJO`, `@TALK`/`@EVENT`/`@COMMAND`/`@DAILY`, `@IMPORT`, `@IF`/`@ELSEIF`/`@ELSE`, `@MATCH`/`@CASE`, `@RANDOM`, `@WHILE`/`@BREAK`/`@CONTINUE`, `@CALL`/`@JUMP`, `@CHOICE`, `@DO`, `@RETURN`), while dialogue text supports any language.
+- Built-in `.erk` directives use **`@` and uppercase names** (`@KOJO`, `@FRAGMENT`, `@PRESET`, `@STATE`, `@LET`, `@SET`, `@LABEL`, `@ALIAS`, `@TALK`/`@EVENT`/`@COMMAND`/`@DAILY`, `@IMPORT`, `@IF`/`@ELSEIF`/`@ELSE`, `@MATCH`/`@CASE`, `@RANDOM`, `@WHILE`/`@BREAK`/`@CONTINUE`, `@CALL`/`@JUMP`, `@CHOICE`, `@DO`, `@RETURN`), while dialogue text supports any language.
 - Finish a section after the last line. Both natural completion and `@RETURN` return `true`. Use `@RETURN false` for an unhandled result. An `@IF` or `@CHOICE` branch rejoins the enclosing section unless it exits explicitly.
 - Call later sections by name with `@CALL greet` or `@CALL greet("星")`. The caller resumes even if the callee returns false. Use `@JUMP greet` to return its result directly.
 - `@CHOICE` evaluates conditions once. `WHEN: false` hides the entry before `ask`. `LOCK: true` leaves it visible with an optional `REASON`. Return the string ID. Invalid or locked answers fall through without entering a branch. With no selectable entry the host prompt is skipped. Use explicit stable IDs when tracking choices.
@@ -205,5 +207,32 @@ For a single value write `@TEXT reply: Meet at the pier`. To group short values,
 
 - Prefer named placeholders such as `{player}` in translatable lines. Runtime interpolation such as `${aria.favor}` can trigger `ERA301` and fail `ers check --strict`.
 - The host binds `aria`, `leo` and `world`, handles speech, narration and choices, and supplies `trans` and `bgm`. `Math.floor` requires `UseCoreStd()`. Preserve indentation under each directive.
-- Use `@CASE [WEIGHT: 3]` inside `@RANDOM`. Within `@CHOICE`, quote the ID directly and place metadata after the label. `WHEN` controls visibility and `LOCK` marks a visible option as locked.
+- Declare a local with `@LET count = 2` and update it with `@SET count = count - 1`. In dialogue write `{count}`. Local lifetime ends with the enclosing block. Use `@SET` for visible locals or declared story state. See `ERA240` for scope errors.
+- Declare `@STATE visits = 0` before the first section in each chapter using it. Share only scalar defaults with the same name and value. Reloading preserves zero, false and empty strings. Avoid collisions with parameters, locals and sections. Check `ERA243` for invalid or conflicting declarations. Standalone libraries receive values as arguments.
+- Use boolean tests for `@IF`, `@ELSEIF`, `@WHILE`, `WHEN` and `LOCK`. Use `==` for comparison. Check `ERA241` for condition errors and `ERA204` for incompatible choice field types.
+- `@PRESET` requires at least one inline-enabled stage command or a call to another preset. Write one action per line. Use `@MOVE {actor} left` for an action and `@CALL focus(actor)` for forwarding. A hook, recursive call, ordinary fragment, computed argument or spoken line produces `ERA242`.
+- `ERA244` warns about unconditional section calls and local label jumps that form cycles. Put an exit condition before recurring calls. `ERA245` marks the first unreachable statement after a transfer. Labels start new entry points.
+- `@FRAGMENT appear(actor: string, face: string = "smile")` may use `@SHOW {actor} {face} left`. It shares the file’s section namespace and cannot have a hook. Literal stage arguments substitute parameters and visible `@LET` names.
+- `@IMPORT { appear } FROM "./entrance.erk"` imports an explicit fragment name. A library consists of one or more fragments or presets and optional local `@ALIAS` and `@TEXT` declarations. Avoid further imports, top-level actions and hooks in library files. Keep names distinct across imports and local sections.
+- Editor actions follow the resolved library path. Use F12 to check the declaration and Quick Fix to add a missing name to an existing import. A preset can only import calls to other presets through its containing scene. Standalone libraries must remain free of imports.
+- `[@SHOW mei smile left & @VOICE bell]` starts independent presentation actions together. Preserve the ampersand, both command prefixes and the single bracket pair during localization. Use adjacent brackets to order actions. A conflicting actor, cast reset or audio channel invalidates the group.
+- `@SCENE harbor` cuts immediately and retains actors and audio. Other transitions default to 0.35 seconds. `@ANIMATE mei nod` defaults to 0.3 seconds. Use finite nonnegative decimal seconds, with zero for `cut`. Both commands also work inline. A group can change the scene once and animate distinct actors. Confirm supported presets with the host.
+- `@MOVE mei right` preserves the visible actor's expression and defaults to 0.3 seconds. `@CAMERA right 1.15` takes a host anchor, a positive zoom (default 1) and a duration (default 0.35 seconds). A group can move distinct actors and change the camera once. `@CAMERA center` resets framing.
+- `@FACE mei shy 0.18` changes expression and `@LOOK mei apron 0.3` changes appearance. The shown durations are the defaults. Show the actor first. Change only one property per actor in a parallel group. `[@FACE mei shy & @CAMERA left 1.1]` is valid. Separate a look and a face change on the same actor with adjacent groups.
+- `@LOOK mei default` restores the default appearance. `@HIDE` discards the actor state. Transitions such as `@SCENE shop wipe_left 0.4` require a host supporting the named preset.
+- To reuse a shot, define a preset in a library, import it with `@IMPORT { focus } FROM "./shots.erk"` and call `@CALL focus("mei", "left")` after showing the actor.
+
+```erk
+@PRESET focus(actor: string, side: string)
+    @MOVE {actor} {side} 0.3
+    @CAMERA {side} 1.12 0.35
+```
+
+- `@JUMP #end` targets `@LABEL end` in the same section. Place labels at the section body’s outer indentation, even when jumping from a choice or loop. Put shared locals before the first label and possible jump. Give loops a reachable exit.
+- `@ALIAS 店长 = mei.smile` sets an expression for that alias. Explicit cues override it, nested lines inherit their parent and a chorus uses its first actor’s default. Ordinary `mei:` keeps its normal expression.
+- `[@SCENE harbor fade 0.4]`, `[@ANIMATE mei nod]`, `[@MOVE mei right]`, `[@CAMERA right 1.15]`, `[@LOOK mei apron]`, `[@FACE mei smile]`, `[@SHOW mei smile left]`, `[@HIDE mei]`, `[@HIDE_ALL]`, `[@VOICE bell]`, `[@STOP_VOICE]`, `[@STOP_BGM]` and `[@CLEAR]` provide inline data. Check host support and keep the cues intact when translating. Script calls inside brackets are invalid.
+- `@ALIAS 店长 = mei` applies to dialogue cues in this file, including `店长,lin:`. Do not chain aliases. Keep `AS` for a display override.
+- `@CALL greet(guest: "星", count: 2)` binds to `@KOJO greet(guest: string, count: int = 1)`. Write positional arguments first. Use `{guest}` in the section, leaving undeclared placeholders untouched. The callee evaluates defaults. Local sections and imported fragments share these binding rules.
+- Start the file with `@FILE_TAGS("romance")` to cover the opening, every section and every fragment. Only blank lines and comments may precede it. Use `@TAGS("daily")` above `@KOJO` for extra requirements on one section. It can appear on either side of `@EVENT("visit")`. The hook form `@EVENT("visit", TAGS: ["daily"])` also works. Tags are trimmed, case-insensitive, nonempty string literals. All listed tags must be enabled. Multiple hooks on the same section share the union of their tags. Player preferences belong to the host. A filtered section returns `false` without consuming `ONCE`.
+- Indent single lines inside `@RANDOM` or use `@CASE [TAGS: "daily", WHEN: open, WEIGHT: 3]` blocks throughout the pool. Tags are checked first. Conditions run once. Only eligible weights are evaluated. Empty draws consume no random number. Within `@CHOICE`, quote the ID directly and place metadata after the label. `TAGS` and `WHEN` control visibility and `LOCK` marks a visible option as locked.
 - `@TALK` maps to `Talk`. An `[EraKojoHook]` can define a different canonical name, parameters and aliases. Use `[EraKojoLibrary]` to declare commands and metadata. See [C# integration](csharp-interop-and-backends.md).

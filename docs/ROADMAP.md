@@ -186,6 +186,18 @@ VS Code 和其他 LSP 客户端可直接使用源码补全、悬停、引用和�
 | 剧本演出 | [人物、字幕、节奏与声音](../src/EraScript/Kojo/Stage/)由宿主按需安装，支持整行正文与空白分隔的名称 | [段落收尾](../tests/EraScript.Tests/KojoSectionTests.cs)和[组件测试](../tests/EraScript.Tests/KojoStageTests.cs)覆盖提前退出、分发、跨后端执行与预览 |
 | 连续对白 | [角色发言块](ERASCRIPT_SPEC.md)与[可选的逐段播放](CSHARP_INTEROP.md) | [控制台示例](../example/CafeDialogue.cs)演示配音键和停顿，四种后端共同验证翻译、顺序与取消 |
 | 合说、复用与回看 | [合说与条件分支](ERASCRIPT_SPEC.md)、[宿主回看](CSHARP_INTEROP.md) | [场景测试](../tests/EraScript.Tests/KojoScenarioTests.cs)覆盖前向调用、无可选分支、锁定项拦截和回看容量 |
+| 续读与分支预览 | [播放书签](CSHARP_INTEROP.md)、[命令行预览](LSP_AND_DEBUGGER.md) | [游标](../tests/EraScript.Tests/KojoCursorTests.cs)和[路线](../tests/EraScript.Tests/KojoPreviewTests.cs)分别验证自动模式、已读判断和无执行预览 |
+| 剧情复用和配音 | [段落参数与发言人别名](ERASCRIPT_SPEC.md)、[语音查找](CSHARP_INTEROP.md) | [参数绑定](../tests/EraScript.Tests/KojoSectionBindingTests.cs)、[随机池](../tests/EraScript.Tests/KojoRandomPoolTests.cs)和[语音回退](../tests/EraScript.Tests/KojoVoiceTests.cs)覆盖四个后端 |
+| 段内跳转与行内演出 | [标签、片段与默认表情](ERASCRIPT_SPEC.md)、[宿主演出](CSHARP_INTEROP.md) | [跨后端跳转](../tests/EraScript.Tests/KojoLabelTests.cs)、[行内动作](../tests/EraScript.Tests/KojoInlineActionTests.cs)覆盖循环、选项、片段和播放顺序 |
+| 跨文件剧本与舞台回退 | [独立片段库](ERASCRIPT_SPEC.md)、[整句快照](CSHARP_INTEROP.md)与[离线包](LSP_AND_DEBUGGER.md) | [模块测试](../tests/EraScript.Tests/KojoFragmentLibraryTests.cs)检查命名传参、包内同名库和路径范围。[时间线测试](../tests/EraScript.Tests/KojoStageTimelineTests.cs)检查并发等待、取消与回退边界 |
+| 场景切换、角色动作与续读 | [舞台指令](ERASCRIPT_SPEC.md)、[整句存档](CSHARP_INTEROP.md)与[离线时间线](LSP_AND_DEBUGGER.md) | [后端、快照和导出测试](../tests/EraScript.Tests/KojoSceneTests.cs) |
+| 剧本变量和条件 | [块作用域与布尔诊断](ERASCRIPT_SPEC.md#剧本局部变量和条件)、循环试走和局部变量导航 | [四后端与试走](../tests/EraScript.Tests/KojoVariableTests.cs)、[编辑器](../tests/EraScript.Tests/LspDescriptorTests.cs) |
+| 声明式演出与语言资源 | `@PRESET` 复用演出指令，`Locales` 和宿主查找共用回退规则 | [导入与约束](../tests/EraScript.Tests/KojoPresetTests.cs)、[多语言清单](../tests/EraScript.Tests/KojoResourceTests.cs)、[译文合并](../tests/EraScript.Tests/TranslationCatalogTests.cs) |
+| 配置字段翻译 | [生成器声明与回填](GENERATORS_AND_LOCALIZATION.md#声明可翻译的配置字段) | [标量、列表、映射和别名](../tests/EraScript.Tests/ConfigLocalizationTests.cs)，下游按卡片效果序号、活动 ID 和角色 ID 寻址 |
+| 译文增量维护 | [覆盖率、差异、同步和发布检查](GENERATORS_AND_LOCALIZATION.md#增量维护译文) | [比较与复核](../tests/EraScript.Tests/TranslationComparisonTests.cs)、[多格式 CLI](../tests/EraScript.Tests/TranslationCliTests.cs)，CI 检查咖啡馆日英部分译文 |
+| 下游文本译文 | [按演出计划分段](GENERATORS_AND_LOCALIZATION.md#宿主在演出计划生成后翻译) | EgoPro 工作台分包导出和预览，游戏在内容加载时按语言回退。续读使用原始台词版本 |
+| 演出预设、镜头和多人走位 | [片段与镜头](ERASCRIPT_SPEC.md)、[资源检查](LSP_AND_DEBUGGER.md) | [跨后端、资源与回退](../tests/EraScript.Tests/KojoBlockingTests.cs) |
+| 外观、表情与分支报告 | [外观指令](ERASCRIPT_SPEC.md)、[离线判定](LSP_AND_DEBUGGER.md) | [立绘状态](../tests/EraScript.Tests/KojoAppearanceTests.cs)、[试走判定](../tests/EraScript.Tests/KojoBranchTraceTests.cs) |
 | 工具链 | [LSP、DAP 和打包](LSP_AND_DEBUGGER.md) | 静态语法使用内置描述符，嵌入式 LSP 可配置宿主目录。调试会话需要宿主上报执行位置 |
 | 内容创作 | [Skills](../skills/README.md) | 五份 Skill 与参考资料在两套目录中同步 |
 
@@ -195,6 +207,17 @@ VS Code 和其他 LSP 客户端可直接使用源码补全、悬停、引用和�
 
 - [生成器专项测试](../tests/EraScript.Tests/GeneratorDriverTests.cs) 覆盖源文件诊断与增量缓存。宿主绑定和口上命令共用签名与调用发射逻辑。
 - [运行时契约测试](../tests/EraScript.Tests/GeneratedContractsTests.cs) 覆盖按领域注册、配置继承后的约束、字段别名与跨后端不可变存档。
+
+### v1.x 工作顺序
+
+| 阶段 | 进度与下一项验收 |
+|---|---|
+| P1 多语言管理 | 已实现。`status`、`diff`、`sync`、`check` 共用比较结果，改动原文后可取回旧译并复核 |
+| P2 生成器 | 已实现。[字段规则](GENERATORS_AND_LOCALIZATION.md#跨实体引用与配置手册)驱动取值与引用校验、LSP 和 `ers schema` 导出 |
+| P3 ERK 创作 | 已实现。[跨章节状态](ERASCRIPT_SPEC.md#跨章节状态)支持四种 VM 和试走快照，预设可组合，[流程诊断](ERASCRIPT_SPEC.md#流程诊断)覆盖无条件调用环、标签跳转环和不可达正文 |
+| P4 编辑器 | 已实现。[剧本导航与快速修复](LSP_AND_DEBUGGER.md#剧本导航与快速修复)覆盖显式导入、别名、角色和演出资源。验证[编辑行为](../tests/EraScript.Tests/LspStoryEditingTests.cs)与真实客户端协议 |
+| P5 运行时 | 计划验证增量缓存、热重载与存档兼容边界 |
+| P6 宿主与 Mod | 计划验证独立打包和依赖管理，由下游验收日程与地图事件 |
 
 ### 后续生态扩展方向（v1.x）
 

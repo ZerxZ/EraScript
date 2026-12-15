@@ -122,12 +122,13 @@ public sealed partial class LuaEmitter
         {
             if (file.HasKojoChoices) EmitKojoChoiceHandler();
             var declarations = _fileKind == EraFileKind.Kojo
-                ? BindKojoSections(file.Declarations)
+                ? BindKojoSections(file)
                 : file.Declarations;
             foreach (var decl in declarations)
             {
                 EmitDecl(decl);
                 endedWithReturn = decl is TopLevelStmtDecl { Statement: ReturnStmt };
+                if (endedWithReturn && _fileKind == EraFileKind.Kojo) break;
             }
 
             if (!endedWithReturn)

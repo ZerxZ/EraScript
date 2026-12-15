@@ -14,6 +14,7 @@ public sealed class ComptimeEvaluator
     private int _steps;
 
     public void RegisterConst(string name, object? value) => _consts[name] = value;
+    internal void RemoveConst(string name) => _consts.Remove(name);
 
     public void RegisterFunction(FunctionDecl fn) => _functions[fn.Name] = fn;
 
@@ -49,6 +50,20 @@ public sealed class ComptimeEvaluator
                 return TryEvalExpr(run.Expression, env, out value);
             case IdentExpr id:
                 return env.TryGetValue(id.Name, out value);
+            case MemberExpr member:
+            {
+                // 静态预览可提供扁平键，如 world.flags.vip。绝不读取宿主对象成员。
+                var parts = new Stack<string>();
+                EraExpr target = member;
+                while (target is MemberExpr { IsOptional: false } part)
+                {
+                    parts.Push(part.MemberName);
+                    target = part.Target;
+                }
+                if (target is not IdentExpr root) return false;
+                parts.Push(root.Name);
+                return env.TryGetValue(string.Join('.', parts), out value);
+            }
             case ArrayLiteralExpr arr:
             {
                 var list = new List<object?>();

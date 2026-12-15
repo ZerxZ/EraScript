@@ -6,18 +6,30 @@ namespace EraScript.Parsing;
 
 public static partial class ErkKojoParser
 {
-    private static EraExpr BuildErkTextExpr(string text, SourceSpan span, ParserState state, bool metadata = false)
+    private static EraExpr BuildErkTextExpr(string text, SourceSpan span, ParserState state, bool metadata = false, bool literalArgument = false)
     {
-        if (!text.Contains("${", StringComparison.Ordinal) && !text.Contains("{#", StringComparison.Ordinal))
+        if (literalArgument && state.ParameterNames is not { Count: > 0 }) return new StringLiteralExpr(text, span);
+        if (!text.Contains('{') || (state.ParameterNames is null &&
+            !text.Contains("${", StringComparison.Ordinal) && !text.Contains("{#", StringComparison.Ordinal)))
             return new StringLiteralExpr(text, span);
 
         var parts = new List<TemplatePart>();
         string raw = state.Lines[span.Line - 1].Raw;
         int offset = metadata ? raw.LastIndexOf(text, StringComparison.Ordinal) : raw.IndexOf(text, StringComparison.Ordinal);
-        foreach (var token in KojoTextTemplate.Scan(text))
+        foreach (var token in KojoTextTemplate.Scan(text, state.ParameterNames is null ? null : state.ParameterNames.Contains))
         {
+            // 无括号命令仅替换显式形参，不把原本的字面正文当成脚本。
+            if (literalArgument && token.Kind != KojoTextTemplate.Kind.Parameter)
+            {
+                parts.Add(new(false, token.Text, null));
+                continue;
+            }
             switch (token.Kind)
             {
+                case KojoTextTemplate.Kind.Parameter:
+                    string name = token.Text[1..^1];
+                    parts.Add(new(true, name, new IdentExpr(name, span)) { IsKojoParameter = true });
+                    break;
                 case KojoTextTemplate.Kind.Expression:
                     string code = token.Text[2..^1].Trim();
                     var (expr, diagnostics) = EraParser.ParseExpressionSnippet(code, state.FilePath, span.Line);
@@ -49,6 +61,8 @@ public static partial class ErkKojoParser
                     break;
             }
         }
+        if (parts is [{ IsExpression: false, TextReference: null } literal])
+            return new StringLiteralExpr(literal.RawText, span);
         return new TemplateStringExpr(parts, span);
     }
 }

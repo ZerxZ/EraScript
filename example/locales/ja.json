@@ -1,0 +1,14 @@
+[
+  {
+    "key": "kojo.aria.opening.text.greeting",
+    "original": "早安！靠窗的位置给你留着呢。",
+    "translation": "おはよう！ 窓際の席、取っておいたよ。",
+    "context": ""
+  },
+  {
+    "key": "kojo.aria.opening.text.menu.latte",
+    "original": "点一杯焦糖拿铁",
+    "translation": "キャラメルラテを頼む",
+    "context": ""
+  }
+]

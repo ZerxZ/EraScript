@@ -96,10 +96,9 @@ internal sealed class ConfigSymbols(HostTypeCatalog catalog, ConfigScope scope)
             return Hover("eraconfig", name + verb.Signature, verb.Documentation, range);
 
         // 宿主允许扩展字段。缺少精确类型时只解释动词语义，不借用其他配置块的签名。
-        int separator = name.IndexOf('_');
-        if (separator <= 0 || separator == name.Length - 1) return null;
-        string field = name[(separator + 1)..];
-        return name[..separator] switch
+        if (EraConfigVerbs.FieldOperation(name) is not { } operation) return null;
+        string field = name[(operation.Length + 1)..];
+        return operation switch
         {
             "set" => Hover("eraconfig", name + "(value: any) => void", $"设置当前配置块字段 `{field}`。", range),
             "add" => Hover("eraconfig", name + "(...items: any) => void", $"向集合字段 `{field}` 追加元素。", range),

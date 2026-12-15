@@ -22,6 +22,15 @@ public enum EraKojoDirectiveKind
     DoAction = 14,
     ReturnAction = 15,
     TextBlock = 16,
+    SpeakerAlias = 17,
+    Fragment = 18,
+    Label = 19,
+    LocalDeclaration = 20,
+    LocalAssignment = 21,
+    Preset = 22,
+    StoryState = 23,
+    EventTags = 24,
+    FileTags = 25,
 }
 
 /// <summary>
@@ -56,6 +65,14 @@ public enum EraKojoStageEffect
     Voice,
     StopVoice,
     StopBgm,
+    ChangeScene,
+    AnimateCharacter,
+    Wait,
+    Pause,
+    FrameCamera,
+    MoveCharacter,
+    ChangeExpression,
+    ChangeAppearance,
 }
 
 /// <summary>连续对白行末的参数只允许字面量，不求值脚本。</summary>
@@ -187,6 +204,9 @@ public sealed class EraKojoCommandAttribute(string? directiveName = null) : Attr
 
     /// <summary>Text 保留整行原文，Names 按空白分隔名称，Script 沿用表达式参数。</summary>
     public EraKojoArgumentStyle ArgumentStyle { get; init; }
+
+    /// <summary>允许将字面量命令作为行内演出数据交给播放器，不执行脚本。</summary>
+    public bool AllowInline { get; init; }
 
     /// <summary>可选多语种或简写指令别名（不含 <c>@</c>，如 <c>["特写"]</c> → <c>@特写 "..."</c>）。</summary>
     public string[]? Aliases { get; init; }

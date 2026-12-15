@@ -60,6 +60,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
     {
         None,
         String,
+        StringArray,
         Int,
         NullableInt,
         Long,
@@ -167,6 +168,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         public bool IsLocalized;
         public int StageEffectInt;
         public int ArgumentStyle;
+        public bool AllowInline;
         public MethodModel Binding = new();
         public string Detail = "";
         public string Documentation = "";
@@ -183,6 +185,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                    IsLocalized == other.IsLocalized &&
                    StageEffectInt == other.StageEffectInt &&
                    ArgumentStyle == other.ArgumentStyle &&
+                   AllowInline == other.AllowInline &&
                    Binding == other.Binding &&
                    Detail == other.Detail &&
                    Documentation == other.Documentation &&
@@ -400,9 +403,8 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
         string xmlSummary = ExtractXmlSummary(typeSym) ?? "";
 
         var parameters = new List<HookParamModel>();
-        foreach (var member in typeSym.GetMembers())
+        foreach (var prop in HookProperties(typeSym))
         {
-            if (member is not IPropertySymbol prop) continue;
             if (prop.IsStatic || prop.IsIndexer || prop.DeclaredAccessibility != Accessibility.Public) continue;
             if (HasAttribute(prop, EraIgnoreAttr)) continue;
             if (prop.Name == "EqualityContract") continue;
@@ -683,6 +685,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
             bool isLocalized = false;
             int stageEffect = 0;
             int argumentStyle = 0;
+            bool allowInline = false;
             string? detail = null;
             string? docText = null;
             string? snippetWithoutAt = null;
@@ -712,6 +715,9 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                             break;
                         case "Localized" when na.Value.Value is bool loc:
                             isLocalized = loc;
+                            break;
+                        case "AllowInline" when na.Value.Value is bool inline:
+                            allowInline = inline;
                             break;
                         case "ArgumentStyle" when na.Value.Value is int style:
                             argumentStyle = style;
@@ -775,6 +781,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                 IsLocalized = isLocalized,
                 StageEffectInt = stageEffect,
                 ArgumentStyle = argumentStyle,
+                AllowInline = allowInline,
                 Binding = binding,
                 Detail = resolvedDetail,
                 Documentation = resolvedDoc,
@@ -927,6 +934,9 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
     {
         switch (p.PropKind)
         {
+            case HookPropKind.StringArray:
+                sb.AppendLine($"{indent}if (global::EraScript.Config.EraConfigAstReader.TryReadList<string>({valExpr}, global::EraScript.Config.EraConfigAstReader.TryReadString, out var _v_{p.CsName})) this.{p.CsName} = _v_{p.CsName}.ToArray();");
+                break;
             case HookPropKind.String:
                 sb.AppendLine($"{indent}if (global::EraScript.Config.EraConfigAstReader.TryReadString({valExpr}, out var _v_{p.CsName})) this.{p.CsName} = _v_{p.CsName};");
                 break;
@@ -1002,8 +1012,8 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
             string aliases = cmd.Aliases.Length == 0
                 ? "global::System.Array.Empty<string>()"
                 : $"new string[] {{ {string.Join(", ", cmd.Aliases.Select(Lit))} }}";
-            string syntax = cmd.ArgumentStyle == 0 ? "" :
-                $" {{ ArgumentStyle = (global::EraScript.Attributes.EraKojoArgumentStyle){cmd.ArgumentStyle} }}";
+            string syntax = cmd.ArgumentStyle == 0 && !cmd.AllowInline ? "" :
+                $" {{ ArgumentStyle = (global::EraScript.Attributes.EraKojoArgumentStyle){cmd.ArgumentStyle}, AllowInline = {BoolLit(cmd.AllowInline)} }}";
             sb.AppendLine($"            new global::EraScript.Kojo.EraKojoActionCommandDescriptor({Lit(cmd.FunctionName)}, {dirExpr}, {aliases}, {BoolLit(cmd.ExposeDirective)}, {BoolLit(cmd.RegisterGlobal)}, {BoolLit(cmd.IsLocalized)}, (global::EraScript.Attributes.EraKojoStageEffect){cmd.StageEffectInt}, {sigExpr}, {Lit(cmd.Detail)}, {Lit(cmd.Documentation)}, {Lit(cmd.SnippetWithoutAt)}){syntax},");
         }
         sb.AppendLine("        };");
@@ -1085,8 +1095,25 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
     private static string Lit(string value) => SymbolDisplay.FormatLiteral(value, true);
     private static string BoolLit(bool value) => value ? "true" : "false";
 
+    // 普通基类的其他属性不属于钩子参数，只继承显式标注的字段。派生类同名声明优先。
+    private static IEnumerable<IPropertySymbol> HookProperties(INamedTypeSymbol type)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (INamedTypeSymbol? owner = type; owner != null; owner = owner.BaseType)
+            foreach (var property in owner.GetMembers().OfType<IPropertySymbol>())
+                if (seen.Add(property.Name) && (SymbolEqualityComparer.Default.Equals(type, owner) ||
+                    HasAttribute(property, EraKojoHookParamAttr)))
+                    yield return property;
+    }
+
     private static void ClassifyHookPropertyType(ITypeSymbol type, out HookPropKind kind, out string eraTypeExpr)
     {
+        if (type is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_String })
+        {
+            kind = HookPropKind.StringArray;
+            eraTypeExpr = "new global::EraScript.Semantics.ArrayType(global::EraScript.Semantics.EraType.String)";
+            return;
+        }
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments.Length: 1 } nt)
         {
             var inner = nt.TypeArguments[0];
@@ -1161,6 +1188,7 @@ public sealed class EraKojoGenerator : IIncrementalGenerator
                 directiveKey == "PRIORITY" ? "PRIORITY: ${1:200}" : $"{directiveKey}: ${{1:0}}",
             HookPropKind.Double or HookPropKind.NullableDouble => $"{directiveKey}: ${{1:1.0}}",
             HookPropKind.String => $"{directiveKey}: \"${{1:value}}\"",
+            HookPropKind.StringArray => $"{directiveKey}: [\"${{1:value}}\"]",
             _ => $"{directiveKey}: ${{1:value}}",
         };
 

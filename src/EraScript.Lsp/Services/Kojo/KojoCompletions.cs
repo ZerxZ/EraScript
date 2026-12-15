@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using EraScript.Ast;
 using EraScript.Attributes;
 using EraScript.Kojo;
 using EraScript.Lsp.Protocol;
@@ -10,6 +11,33 @@ namespace EraScript.Lsp.Services.Kojo;
 
 internal sealed class KojoCompletions(EraLspWorkspace workspace, ScriptCompletions script)
 {
+    private readonly KojoStageCompletions _stage = new(workspace);
+
+    private static IEnumerable<LspCompletionItem> LocalItems(AnalyzedDocument doc, LspPosition pos) =>
+        (doc.CompileResult.Ast?.KojoLocals ?? []).Where(site => site.VisibleAt(pos.Line + 1))
+            .OrderByDescending(site => site.Span.Line).DistinctBy(site => site.Name)
+            .Select(site => new LspCompletionItem(site.Name, LspCompletionItemKind.Variable,
+                site.IsStoryState ? "跨章节状态 @STATE" : $"剧本局部变量，第 {site.Span.Line} 行", SortText: "0_" + site.Name));
+
+    private LspCompletionList CompleteExpression(AnalyzedDocument doc, LspPosition pos, string expression)
+    {
+        var result = script.Complete(doc, pos, expression);
+        if (Regex.IsMatch(expression, @"\.[\p{L}\p{Nd}_]*$")) return result;
+        return new(result.IsIncomplete, LocalItems(doc, pos).Concat(result.Items).DistinctBy(item => item.Label).ToArray());
+    }
+
+    // 输入台词时空格很常见，只有明确的参数位置才弹出菜单。
+    internal LspCompletionList AfterSpace(AnalyzedDocument doc, LspPosition pos, string prefix)
+    {
+        var rules = doc.Catalog.KojoCatalog;
+        string text = prefix.TrimStart();
+        if (rules.TryStripDirective(text, EraKojoDirectiveKind.SectionCall, out var call, allowEmptyTail: true) && call.Length == 0 ||
+            rules.TryStripDirective(text, EraKojoDirectiveKind.SectionJump, out var jump, allowEmptyTail: true) && jump.Length == 0 ||
+            rules.TryStripDirective(text, EraKojoDirectiveKind.LocalAssignment, out var left, allowEmptyTail: true) && left.Length == 0)
+            return Complete(doc, pos, prefix);
+        return _stage.Complete(doc, pos, prefix) ?? new(false, []);
+    }
+
     internal LspCompletionList Complete(AnalyzedDocument doc, LspPosition pos, string prefix)
     {
         string trimmedPrefix = prefix.TrimStart();
@@ -17,19 +45,59 @@ internal sealed class KojoCompletions(EraLspWorkspace workspace, ScriptCompletio
         if (Regex.IsMatch(trimmedPrefix, @"^@[\p{L}\p{Nd}_]*$"))
             return new(false, Directives(kojo, hasAt: true, trimmedPrefix[1..]).ToList());
 
+        if (kojo.TryStripDirective(trimmedPrefix, EraKojoDirectiveKind.SectionJump, out var target) && target.StartsWith('#'))
+            return new(false, KojoLabelSymbols.Declarations(doc, pos.Line).Select(item =>
+                new LspCompletionItem("#" + item.Name, LspCompletionItemKind.Variable,
+                    $"段内标签，第 {item.Span.Line} 行", InsertText: item.Name)).ToList());
+
+        if (_stage.Complete(doc, pos, prefix) is { } stage) return stage;
+
+        int inlineStart = prefix.LastIndexOf("[@", StringComparison.Ordinal);
+        if (inlineStart >= 0 && inlineStart > prefix.LastIndexOf(']') &&
+            (inlineStart == 0 || prefix[inlineStart - 1] != '\\') && !trimmedPrefix.StartsWith('@'))
+        {
+            var commands = kojo.Commands.Where(command => command.SupportsInline).Select(command =>
+            {
+                string insert = command.SnippetWithoutAt.Length == 0 ? command.DirectiveName! : command.SnippetWithoutAt;
+                if (!doc.Lines[pos.Line].AsSpan(pos.Character).StartsWith("]")) insert += "]";
+                return new LspCompletionItem("@" + command.DirectiveName, LspCompletionItemKind.Keyword,
+                    command.Detail, MakeDoc(command.Documentation), insert, LspInsertTextFormat.Snippet);
+            });
+            return new(false, commands.ToList());
+        }
+
+        if (kojo.TryStripDirective(trimmedPrefix, EraKojoDirectiveKind.LocalAssignment, out var left, allowEmptyTail: true)
+            && !left.Contains('='))
+            return new(false, LocalItems(doc, pos).ToArray());
+
+        if ((kojo.TryStripDirective(trimmedPrefix, EraKojoDirectiveKind.SectionCall, out var transfer, allowEmptyTail: true) ||
+             kojo.TryStripDirective(trimmedPrefix, EraKojoDirectiveKind.SectionJump, out transfer, allowEmptyTail: true)) &&
+            transfer.All(c => char.IsLetterOrDigit(c) || c == '_'))
+            return SectionTargets(doc, pos, transfer);
+
+        if (ErkKojoParser.TryStripCaseLine(kojo, trimmedPrefix, out string caseHeader) &&
+            Regex.IsMatch(caseHeader, @"^\[(?:.*,)?\s*[\p{L}_]*$") &&
+            IsRandomCase(doc, pos.Line))
+            return MetaItems(kojo.MetaKeys.Where(m => (m.Targets & EraKojoMetaTarget.RandomCase) != 0)
+                .DistinctBy(m => m.CanonicalKey));
+
         if (kojo.TryStripScriptTailPrefix(trimmedPrefix, out string scriptPrefix))
-            return script.Complete(doc, pos, scriptPrefix);
+            return CompleteExpression(doc, pos, scriptPrefix);
 
         if (IsInsideMultilineDoBlock(kojo, doc.Lines, pos.Line))
             return script.Complete(doc, pos, prefix);
 
         if (KojoTextSymbols.Complete(doc, pos, prefix) is { } texts) return texts;
 
+        if (kojo.TryStripDirective(trimmedPrefix, EraKojoDirectiveKind.SpeakerAlias, out var assignment)
+            && assignment.Contains('='))
+            trimmedPrefix = assignment[(assignment.IndexOf('=') + 1)..].TrimStart();
+
         if (Regex.IsMatch(trimmedPrefix, @"^(?:[\p{L}_][\p{L}\p{Nd}_]*(?:\s*[,，]\s*[\p{L}_][\p{L}\p{Nd}_]*)*)?\.[\p{L}\p{Nd}_]*$"))
         {
             string speaker = trimmedPrefix[..trimmedPrefix.IndexOf('.')];
             if (speaker.Length == 0) speaker = KojoSymbols.EnclosingSpeaker(doc, pos.Line) ?? "";
-            var expressions = KojoSymbols.Expressions(doc.Catalog, speaker);
+            var expressions = KojoSymbols.Expressions(doc, speaker);
             var items = expressions.OrderBy(e => e, StringComparer.Ordinal).Select(expr => new LspCompletionItem(
                 expr,
                 LspCompletionItemKind.EnumMember,
@@ -42,24 +110,12 @@ internal sealed class KojoCompletions(EraLspWorkspace workspace, ScriptCompletio
         var expression = Regex.Match(prefix, @"\[([\p{L}_][\p{L}\p{Nd}_]*)\s*:([^\],]*)$");
         if (expression.Success &&
             kojo.MetaKeysByName.TryGetValue(expression.Groups[1].Value, out var meta) && meta.ValueIsExpression)
-            return script.Complete(doc, pos, expression.Groups[2].Value);
+            return CompleteExpression(doc, pos, expression.Groups[2].Value);
 
         // @CHOICE 尾随元数据键补全（由 [EraKojoMetaKey] 源生成表驱动，支持宿主自定义元数据键）
         if (kojo.TryStripDirective(trimmedPrefix, EraKojoDirectiveKind.ChoiceItem, out _) && prefix.Contains('['))
-        {
-            return new LspCompletionList(
-                false,
-                kojo.MetaKeys
-                    .Where(m => m.IncludeInChoiceCompletions && (m.Targets & EraKojoMetaTarget.Choice) != 0)
-                    .Select(m => new LspCompletionItem(
-                        m.Name,
-                        LspCompletionItemKind.Property,
-                        m.Detail,
-                        MakeDoc(m.Documentation),
-                        m.Snippet,
-                        LspInsertTextFormat.Snippet))
-                    .ToList());
-        }
+            return MetaItems(kojo.MetaKeys.Where(m =>
+                m.IncludeInChoiceCompletions && (m.Targets & EraKojoMetaTarget.Choice) != 0));
 
         if (CallContext.Find(trimmedPrefix) is { IsDirective: true } call &&
             KojoSymbols.Hook(kojo, call.Name) is { } matchedHook)
@@ -81,7 +137,7 @@ internal sealed class KojoCompletions(EraLspWorkspace workspace, ScriptCompletio
         }
 
         // 对话/旁白内的 {placeholder} 插值补全
-        if (Regex.IsMatch(prefix, @"\{[A-Za-z0-9_.]*$"))
+        if (Regex.IsMatch(prefix, @"\{[\p{L}\p{Nd}_.]*$"))
         {
             var phItems = new List<LspCompletionItem>
             {
@@ -97,7 +153,21 @@ internal sealed class KojoCompletions(EraLspWorkspace workspace, ScriptCompletio
                 phItems.Add(new LspCompletionItem(key, LspCompletionItemKind.Variable, info.DisplayName ?? key, MakeDoc(FormatErcEntityDoc(info)), SortText: "0_" + key));
             }
 
-            return new LspCompletionList(false, phItems);
+            var section = doc.CompileResult.Ast?.Declarations.OfType<FunctionDecl>()
+                .LastOrDefault(fn => fn.Span.Line <= pos.Line);
+            if (section is not null && section.Span.Line > 0 && section.Span.Line <= doc.Lines.Length &&
+                ErkKojoParser.ReadSectionHeader(kojo, doc.Lines[section.Span.Line - 1].Trim(), out var header) is null &&
+                header.Parameters is not null)
+            {
+                foreach (var parameter in section.Parameters)
+                {
+                    phItems.RemoveAll(item => item.Label == parameter.Name);
+                    phItems.Add(new(parameter.Name, LspCompletionItemKind.Variable,
+                        $"段落 {section.Name} 的参数", SortText: "0_" + parameter.Name));
+                }
+            }
+
+            return new(false, LocalItems(doc, pos).Concat(phItems).DistinctBy(item => item.Label).ToArray());
         }
 
         // 与节奏标签共享方括号，只有角色正文后、与正文用空白分隔的尾块接受台词参数。
@@ -134,6 +204,42 @@ internal sealed class KojoCompletions(EraLspWorkspace workspace, ScriptCompletio
         return LineStart(doc, KojoSymbols.EnclosingSpeaker(doc, pos.Line));
     }
 
+    private static LspCompletionList MetaItems(IEnumerable<EraKojoMetaKeyDescriptor> keys) =>
+        new(false, keys.Select(m => new LspCompletionItem(m.Name, LspCompletionItemKind.Property,
+            m.Detail, MakeDoc(m.Documentation), m.Snippet, LspInsertTextFormat.Snippet)).ToList());
+
+    private static bool IsRandomCase(AnalyzedDocument doc, int line)
+    {
+        int indent = ErkKojoParser.MeasureIndent(doc.Lines[line]);
+        for (int i = line - 1; i >= 0; i--)
+        {
+            string text = doc.Lines[i].Trim();
+            if (text.Length == 0 || text.StartsWith("//", StringComparison.Ordinal) ||
+                ErkKojoParser.MeasureIndent(doc.Lines[i]) >= indent) continue;
+            return doc.Catalog.KojoCatalog.TryStripDirective(text, EraKojoDirectiveKind.RandomBlock,
+                out _, allowEmptyTail: true);
+        }
+        return false;
+    }
+
+    private LspCompletionList SectionTargets(AnalyzedDocument doc, LspPosition pos, string prefix)
+    {
+        if (doc.CompileResult.Ast is not { } ast) return CompleteExpression(doc, pos, prefix);
+        var scope = ast.Declarations.OfType<FunctionDecl>().LastOrDefault(f => f.Span.Line <= pos.Line);
+        bool inPreset = scope?.IsPreset == true;
+        var items = new List<LspCompletionItem>();
+        foreach (var (function, module) in KojoSectionSymbols.Targets(doc, ast, scope))
+        {
+            string kind = function.IsPreset ? "@PRESET" : function.IsFragment ? "@FRAGMENT" : "@KOJO";
+            string source = module == null ? "" : " · " + module;
+            string args = string.Join(", ", function.Parameters.Select(p => p.Name + (p.DefaultValue != null ? "?" : "")));
+            items.Add(new(function.Name, LspCompletionItemKind.Function, $"{kind} {function.Name}({args}){source}",
+                SortText: "0_" + function.Name));
+        }
+        if (!inPreset) items.AddRange(CompleteExpression(doc, pos, prefix).Items);
+        return new(false, items.DistinctBy(item => item.Label).ToArray());
+    }
+
     private static (string Example, string Placeholder) SpeakerChoice(IReadOnlySet<string> allowed)
     {
         var expressions = allowed.OrderBy(e => e == "smile" ? 0 : 1)
@@ -144,14 +250,19 @@ internal sealed class KojoCompletions(EraLspWorkspace workspace, ScriptCompletio
 
     private LspCompletionList LineStart(AnalyzedDocument doc, string? speaker)
     {
-        var defaults = KojoSymbols.Expressions(doc.Catalog, speaker ?? "");
+        var defaults = KojoSymbols.Expressions(doc, speaker ?? "");
         var (example, choice) = SpeakerChoice(defaults);
         var list = new List<LspCompletionItem>();
         if (speaker is null)
         {
+            if (doc.CompileResult.Ast is { } ast)
+                foreach (var (alias, actor) in ast.KojoSpeakerAliases)
+                    list.Add(new LspCompletionItem(alias, LspCompletionItemKind.Variable, $"发言人别名 → {actor}",
+                        MakeDoc($"使用 {actor} 的表情和角色绑定。"), $"{alias}: $0",
+                        LspInsertTextFormat.Snippet, SortText: "0_" + alias));
             foreach (var (key, info) in workspace.Characters)
             {
-                var allowed = KojoSymbols.Expressions(doc.Catalog, key);
+                var allowed = KojoSymbols.Expressions(doc, key);
                 string placeholder = ReferenceEquals(defaults, allowed) ? choice : SpeakerChoice(allowed).Placeholder;
                 list.Add(new LspCompletionItem(
                     key,

@@ -47,7 +47,20 @@ Keep speaker IDs, scene references and ordering in `.erc`. Put every line of dia
 
 Use a speaker block for consecutive lines and dedent to change actors. Preserve one stable `ID` per recorded line and resolve `VOICE` keys in the host. For synchronous VMs, enqueue a detached `EraDialoguePlan` for the UI to play.
 
+Keep shared scene cues in standalone libraries of `@PRESET` and `@FRAGMENT` sections. Use `EraStageTimeline` for reversible presentation state only. The game owns player identity, scene progress, the furthest read line and durable results. Seal history before committing a branch, purchase or reward. Restoring a line must never re-run game logic.
+
+Use `@SCENE` for the background and `@ANIMATE` for transient gestures. Validate keys and presets in the content layer. Persist the route version and reading position separately from world state. Redraw the saved background and actors without replaying gestures or rewards. A mid-line checkpoint must not mark the sentence as read.
+
+Define recurring shots as parameterized `@PRESET` blocks using inline-enabled commands. Compose shots with `@CALL` using literals or the current preset’s parameters. Keep scenes with dialogue in `@FRAGMENT` blocks. For `[@MOVE mei right & @MOVE jo left & @CAMERA right 1.15]`, check final slot occupancy after applying both moves so a swap is valid. Validate actor availability, anchors and zoom limits in the host. Store the final camera and cast, and apply those targets immediately when motion is reduced or reading resumes.
+
+For projects that keep actors in multiple config families, list the additional kinds in `erascript.actorConfigKinds`. Keep names unique across families. The language server prefers `chara` and uses the configured order for other kinds. Put a separate `stage-resources.json` at each content root that needs independent suggestions.
+
+Use `@LET` and `@SET` for block-local story values. Pass explicit arguments into reusable sections. Use `@STATE` for scalar chapter progress shared on a VM. Give unrelated routes distinct keys. Keep relationships and save storage in the host. Save `StoryState.Capture()` alongside the other game data and reset it on a new game. Resolve language variants under the original package owner using `EraResourceResolver` and retain a neutral fallback for essential imagery.
+
+Resolve portraits by actor, appearance and expression in the owning content pack. Preserve the active appearance when falling back to a neutral expression. Check transitions and artwork in the host and the authoring tool using the same rules. On restore, apply the target texture immediately. Track changes to standalone `@LOOK` and `@FACE` directives in the reading revision.
+
 - Define referenced characters, locations and talents in the same workspace. Use `set_relation(leo, 45)` and `set_schedule_slot(morning, counter)` for individual map entries. Check duplicate keys or numeric IDs (`ERA228`) and dangling references (`ERA229`).
+- For host-defined IDs, declare `[EraReference("location")]` on a string, list or map value. For a character relationship map, use `[EraReference("chara", MapKey = true)]`. Run workspace checks after collecting the entire content pack. Mark partial catalogs explicitly only where a missing target kind is expected.
 - In strict projects, place `@TALK(PRIORITY: 250, ONCE: true)` on the line above `@KOJO opening` in `.erk`. Use `@IF`, `@CHOICE` and `@DO` for local decisions. Keep reusable calculations in `.ers`. Use `@IMPORT` for script dependencies.
 - Decide whether the host should invoke every handler or stop at the first `true` return using `stopOnHandled: true`. A natural `@KOJO` ending and a bare `@RETURN` both return `true`. Use `@RETURN false` to let the next handler try. Exercise both an eligible and a locked choice. The host implements `ask`, character dialogue and stage functions.
 - Extend the game with `[EraKojoHook]` for new events and `[EraKojoLibrary]` plus `[EraKojoCommand]` for actions. Register descriptors in each consuming catalog and install executable commands on the selected VM.

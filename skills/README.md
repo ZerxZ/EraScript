@@ -2,6 +2,10 @@
 
 `skills/` 包含五个可以独立复制的 Skill。每个子目录的入口是含 YAML 元数据的 `SKILL.md`，配套资料放在同目录的 `references/`。仓库使用的 [`.agents/skills/`](../.agents/skills/) 与这五个子目录内容一致。此安装说明只保留在 `skills/`。
 
+剧本局部变量、跨章 `@STATE`、布尔条件与 `@PRESET` 组合的写法见[语法参考](erascript/references/syntax-and-generics.md)。进度快照与语言资源的查找顺序见[宿主接入](erascript/references/csharp-interop-and-backends.md)，多语言清单验证见[工具技能](erascript-modding-and-tooling/SKILL.md)。
+
+[编辑器操作](erascript-modding-and-tooling/SKILL.md)包括导入修复、跨文件重命名、项目角色类型与舞台资源提示。修改这些能力时参考[上游开发](erascript-dev/SKILL.md)。
+
 ## 按任务选择
 
 | Skill | 适用任务 | 可直接交给助手的任务示例 |

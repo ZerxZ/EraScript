@@ -1,4 +1,5 @@
 using EraScript.Ast;
+using EraScript.Diagnostics;
 using EraScript.Semantics;
 using EraScript.Workspace.Dependencies;
 
@@ -18,6 +19,7 @@ internal sealed record SourceBatch(
         var changes = new InvalidationGraph();
         var diagnostics = new BatchDiagnostics();
         MergePartials(files, changes, diagnostics);
+        CheckStoryStates(files, diagnostics);
 
         var references = ModuleReferences.Resolve(files, knownFiles, autoIncludeConfigDefaults);
         foreach (var edge in references.Dependencies)
@@ -25,6 +27,23 @@ internal sealed record SourceBatch(
 
         var ordered = CompilationOrder.Sort(files, references.Dependencies, diagnostics.Report);
         return new SourceBatch(ordered, references, changes, diagnostics);
+    }
+
+    private static void CheckStoryStates(IEnumerable<ParsedSource> files, BatchDiagnostics diagnostics)
+    {
+        var seen = new Dictionary<string, KojoStateDecl>(StringComparer.Ordinal);
+        foreach (var file in files)
+        {
+            if (!file.IsValid || file.Kind != EraFileKind.Kojo) continue;
+            foreach (var state in file.Ast.Declarations.OfType<KojoStateDecl>())
+            {
+                if (seen.TryAdd(state.Name, state)) continue;
+                var first = seen[state.Name];
+                if (!Equals(first.DefaultValue, state.DefaultValue))
+                    diagnostics.Report(new("ERA243", DiagnosticSeverity.Error,
+                        $"@STATE {state.Name} 与 {first.Span.FilePath} 第 {first.Span.Line} 行的初值或类型不一致。", state.Span));
+            }
+        }
     }
 
     private static void MergePartials(ParsedSource[] nodes, InvalidationGraph changes, BatchDiagnostics diagnostics)

@@ -10,12 +10,12 @@ interface EraKojoState {
   textBlock: "group" | "body" | null;
 }
 const HOOK_DIRECTIVES = new Set(["COMMAND", "DAILY", "EVENT", "KOJO", "TALK"]);
-const CONTROL_DIRECTIVES = new Set(["BREAK", "CALL", "CASE", "CHOICE", "CONTINUE", "DO", "ELSE", "ELSEIF", "IF", "IMPORT", "JUMP", "MATCH", "RANDOM", "RETURN", "TEXT", "WHILE"]);
+const CONTROL_DIRECTIVES = new Set(["ALIAS", "BREAK", "CALL", "CASE", "CHOICE", "CONTINUE", "DO", "ELSE", "ELSEIF", "FILE_TAGS", "FRAGMENT", "IF", "IMPORT", "JUMP", "LABEL", "LET", "MATCH", "PRESET", "RANDOM", "RETURN", "SET", "STATE", "TAGS", "TEXT", "WHILE"]);
 const TEXT_DIRECTIVES = new Set(["TEXT"]);
-const ACTION_DIRECTIVES = new Set(["BG", "BGM", "CAMERA_ZOOM", "CAPTION", "CLEAR", "HIDE", "HIDE_ALL", "PAUSE", "SE", "SFX", "SHOW", "STOP_BGM", "STOP_VOICE", "TITLE", "TOAST", "TRANS", "VOICE", "WAIT"]);
-const LITERAL_ACTIONS = new Set(["CAPTION", "HIDE", "SHOW", "TITLE", "VOICE"]);
-const CHOICE_META_KEYS = new Set(["AS", "AUTO", "ID", "IF", "LOCK", "LOG", "REASON", "SPEED", "VOICE", "WEIGHT", "WHEN"]);
-const PACING_TAG_RE = /^\[(?:-|>|wait|clear|br|shake|flash|color=[^\]]+|WAIT\s+[0-9]+(?:\.[0-9]+)?|PAUSE)\]/;
+const ACTION_DIRECTIVES = new Set(["ANIMATE", "BG", "BGM", "CAMERA", "CAMERA_ZOOM", "CAPTION", "CLEAR", "FACE", "HIDE", "HIDE_ALL", "LOOK", "MOVE", "PAUSE", "SCENE", "SE", "SFX", "SHOW", "STOP_BGM", "STOP_VOICE", "TITLE", "TOAST", "TRANS", "VOICE", "WAIT"]);
+const LITERAL_ACTIONS = new Set(["ANIMATE", "CAMERA", "CAPTION", "FACE", "HIDE", "LOOK", "MOVE", "SCENE", "SHOW", "TITLE", "VOICE"]);
+const CHOICE_META_KEYS = new Set(["AS", "AUTO", "ID", "IF", "LOCK", "LOG", "REASON", "SPEED", "TAGS", "VOICE", "WEIGHT", "WHEN"]);
+const PACING_TAG_RE = /^\[(?:-|>|wait|clear|br|shake|flash|color=[^\]]+|WAIT\s+[0-9]+(?:\.[0-9]+)?|PAUSE|(?:@VOICE(?:[ \t]+[^\]&\r\n]+)?|@STOP_VOICE|@STOP_BGM|@CLEAR|@SHOW(?:[ \t]+[^\]&\r\n]+)?|@HIDE(?:[ \t]+[^\]&\r\n]+)?|@HIDE_ALL|@SCENE(?:[ \t]+[^\]&\r\n]+)?|@ANIMATE(?:[ \t]+[^\]&\r\n]+)?|@CAMERA(?:[ \t]+[^\]&\r\n]+)?|@MOVE(?:[ \t]+[^\]&\r\n]+)?|@FACE(?:[ \t]+[^\]&\r\n]+)?|@LOOK(?:[ \t]+[^\]&\r\n]+)?)(?:[ \t]*&[ \t]*(?:@VOICE(?:[ \t]+[^\]&\r\n]+)?|@STOP_VOICE|@STOP_BGM|@CLEAR|@SHOW(?:[ \t]+[^\]&\r\n]+)?|@HIDE(?:[ \t]+[^\]&\r\n]+)?|@HIDE_ALL|@SCENE(?:[ \t]+[^\]&\r\n]+)?|@ANIMATE(?:[ \t]+[^\]&\r\n]+)?|@CAMERA(?:[ \t]+[^\]&\r\n]+)?|@MOVE(?:[ \t]+[^\]&\r\n]+)?|@FACE(?:[ \t]+[^\]&\r\n]+)?|@LOOK(?:[ \t]+[^\]&\r\n]+)?))*)\]/;
 
 export const eraKojoStreamParser: EraStreamParser<EraKojoState> = {
   name: "erakojo",

@@ -46,6 +46,9 @@ public sealed class EraConfigKeyAttribute : Attribute;
 [AttributeUsage(AttributeTargets.Property, Inherited = false)]
 public sealed class EraConfigFieldAttribute : Attribute
 {
+    /// <summary>显式提取或排除字符串、字符串列表和映射值。省略时沿用内置字段名约定。</summary>
+    public bool Localized { get; init; }
+
     /// <summary>是否允许在 <c>.erc</c> 中免引号书写裸标识符并由去糖器自动归一化为字符串字面量（如 <c>set_kind(graded)</c>）。</summary>
     public bool Symbolic { get; init; }
 
@@ -126,4 +129,25 @@ public sealed class EraElementRangeAttribute(long minimum, long maximum) : Attri
 {
     public long Minimum { get; } = minimum;
     public long Maximum { get; } = maximum;
+}
+
+/// <summary>字符串、字符串列表元素或映射值的允许集合。默认区分大小写。</summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class EraAllowedValuesAttribute(params string[] values) : Attribute
+{
+    public string[] Values { get; } = values;
+    public bool IgnoreCase { get; init; }
+}
+
+/// <summary>用实体键引用另一种配置。默认检查字符串标量、列表元素或映射值。</summary>
+[AttributeUsage(AttributeTargets.Property, AllowMultiple = true)]
+public sealed class EraReferenceAttribute(string kind) : Attribute
+{
+    public string Kind { get; } = kind;
+
+    /// <summary>检查字符串映射的键。可与另一条检查映射值的引用同时使用。</summary>
+    public bool MapKey { get; init; }
+
+    /// <summary>允许只加载部分数据的宿主省略整个目标目录。有任意目标实体时仍检查每个键。</summary>
+    public bool AllowEmptyCatalog { get; init; }
 }

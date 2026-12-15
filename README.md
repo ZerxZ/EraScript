@@ -68,7 +68,7 @@ EraScript 是用 C# 14 和 .NET 10 编写的脚本编译器与运行时。它将
 | 声明 | 生成的能力 |
 | --- | --- |
 | `[EraModule]` / `[EraGlobal]` / `[EraHostType]` | 模块和全局方法的安装函数、对象表代理及编译器签名。兼容成员自动转为 `snake_case` |
-| `[EraConfig]` | `ConfigDescriptor` 和 `FromConfigDecl` 驱动 Xmake 去糖、强类型列表与映射读取、字面量范围检查和 LSP 补全 |
+| `[EraConfig]` | `ConfigDescriptor` 和 `FromConfigDecl` 驱动 Xmake 去糖、强类型集合读取、取值与引用检查、LSP 补全和[配置参考](docs/CONFIG_REFERENCE.md) |
 | `[EraKojoHook]` | `HookDescriptor` 和 `FromAttribute`，统一钩子拼写、参数和上下文类型 |
 | `[EraKojoLibrary]` + `[EraKojoCommand]` | 动作指令、选项元数据和节奏标签的描述符。含实现的命令库还会生成跨后端绑定 |
 | `[EraSerializable]` | 自动注册的 `IEraFormatter<T>` |
@@ -95,7 +95,11 @@ public static partial class DuelMathModule
 
 ### 5. 原生 Lua 生态双向融合（EmmyLua / LuaLS / `.luarc.json`，零 `.d.ers`）
 
-[语言服务](docs/LSP_AND_DEBUGGER.md)支持未保存的 Era 文件参与导入补全和跳转。修改导出时，已打开的引用方会自动更新诊断。 配置动词和口上指令的补全、悬停与签名共用注册目录。自定义配置键可在声明和继承引用之间跳转、重命名。
+[语言服务](docs/LSP_AND_DEBUGGER.md)支持未保存的 Era 文件参与导入补全和跳转。修改导出时，已打开的引用方会自动更新诊断。配置动词和口上指令的补全、悬停与签名共用注册目录。自定义配置键可在声明和继承引用之间跳转、重命名。
+
+只打开内容目录时，VS Code 扩展从最近的 [`erascript.schema.json`](docs/LSP_AND_DEBUGGER.md#12-让自定义声明出现在语言服务中) 读取宿主生成的配置类型、动词、参数和约束。没有目录文件时，可按缩进推断当前文件中的自定义块名。
+
+打开[两章示例](example/story/first.erk)，在 `@CALL welcome` 上按 F12 进入预设，按 F2 同步修改显式导入和调用。用 `Ctrl+.` 补上缺失的导入或修正标签名。输入 `@MOVE aria ` 可从附近的 `stage-resources.json` 选择位置。见[剧本编辑指南](docs/LSP_AND_DEBUGGER.md#剧本导航与快速修复)。
 
 工作台和语言服务直接使用 LuaLS 元数据。加载类型签名不会在运行时开启 Lua 标准库。
 - **读取并自动推导 `.lua` 与 `.luarc.json`**：通过 `catalog.LoadFromLuaRc(".luarc.json")` / `ws.UseLuaRc(".luarc.json")` 自动识别 `runtime.version`（映射 `LuaTarget`）、`runtime.builtin`（按需加载 `string`/`table`/`math`/`utf8`/`coroutine`/`basic` 等 Lua 内置库签名）、`workspace.library`（自动解析 EmmyLua/LuaLS `---@meta` 注解与纯无注解 `.lua` 模块推导）与 `diagnostics.globals`；
@@ -105,7 +109,11 @@ public static partial class DuelMathModule
 
 直接遍历 AST 提取台词、选项与配置文本，原生支持 **ParaTranz JSON**、**GNU Gettext `.po`**、**RFC 4180 `.csv`**、**`.tsv`** 与 **Godot 4 原生 `.csv`** 往返编解码，并自动校验 `{placeholder}` 与 `[tag]` 译文一致性（`ERA302` / `ERA303`）。
 
+在 `[EraConfig]` 属性上用 `[EraConfigField(Localized = true)]` 声明可译的字符串、列表或映射值。`Localized = false` 可排除内部名称。见[字段提取与回填](docs/GENERATORS_AND_LOCALIZATION.md#声明可翻译的配置字段)。
+
 ### 7. 按领域注册宿主能力
+
+`[EraAllowedValues]` 声明选项，`[EraReference]` 声明跨实体引用。工作台按合并后的值检查键。运行 `ers schema chara` 查看动词，`ers schema --json` 导出内置配置与 Mod 清单目录。宿主可以[导出自定义配置](docs/GENERATORS_AND_LOCALIZATION.md#跨实体引用与配置手册)。
 
 在程序集里用 `[EraRegistry]` 声明一个 `static partial class`。生成的 `RegisterToCatalog` 注册编译期签名，`InstallToLua` 和 `InstallToBackend` 接收宿主提供的实例。可用 `[EraRegistryGroup("Content")]` 限定范围，示例见 [CafeRegistry](example/HostBindings.cs)。[生成器指南](docs/GENERATORS_AND_LOCALIZATION.md) 还介绍了配置约束、字段别名和不可变存档。
 
@@ -194,7 +202,29 @@ chara("aria")
 
 同一角色连续发言时，只写一次 `aria.smile:`，缩进后每行一句。默认表情可以简写为 `aria:`，临时换表情用 `.happy: 台词`。退回原缩进就结束这段发言。见[打烊剧本](example/content/kojo/aria/evening.erk)。
 
-两人一起说一句可以写 `aria,leo.normal: 请慢用！ [AS: 咖啡馆全员]`。`@CALL serve` 可以调用写在文件后面的段落。`@CHOICE` 会过滤隐藏项并拒绝锁定项。见[早间开店](example/content/kojo/aria/opening.erk)和[玩家回看接入](docs/CSHARP_INTEROP.md)。
+两人一起说一句可以写 `aria,leo.normal: 请慢用！ [AS: 咖啡馆全员]`。`@CALL serve(table_number: 3)` 可以调用写在文件后面的段落。`@CHOICE` 会过滤隐藏项并拒绝锁定项。见[早间开店](example/content/kojo/aria/opening.erk)和[玩家回看接入](docs/CSHARP_INTEROP.md)。
+
+`@ALIAS 店长 = aria.smile` 让 `店长:` 继承默认表情。`@JUMP #menu` 跳转到当前段落的 `@LABEL menu`。句中写 `[-][@VOICE bell]` 可以在确认后播放语音。在 `@FRAGMENT serve(table_number: int)` 中用 `{table_number}` 引用参数。`@RANDOM` 下直接缩进几句台词即可等概率抽取一句，`--seed 2026` 可复现预览。详见[剧本语法](docs/ERASCRIPT_SPEC.md)和[多语言配音](docs/CSHARP_INTEROP.md)。
+
+在[预览命令](docs/LSP_AND_DEBUGGER.md)里用 `--set` 指定条件、`--choose` 试走分支。宿主可以用 [EraDialogueCursor](src/EraScript/Kojo/Playback/EraDialogueCursor.cs) 保存步骤、跳过已读台词或定时翻页。`[-]` 和 `[PAUSE]` 始终需要明确确认。
+
+用 `@IMPORT { counter, focus } FROM "./counter.erk"` 引入[独立片段库](example/content/kojo/aria/counter.erk)。[开场剧本](example/content/kojo/aria/opening.erk)通过 `@CALL counter(actor: "aria")` 复用演出，用 `[@SHOW leo smirk right & @ANIMATE aria nod 0.3 & @STOP_VOICE]` 同时让里奥登场、艾莉娅点头并停音。宿主可用 [EraStageTimeline](src/EraScript/Kojo/Playback/EraStageTimeline.cs) 回到上句的舞台状态，结算前调用 `Seal()` 截断历史。
+
+`@SCENE starlight_counter fade 1.2` 切换背景。`@ANIMATE aria nod 0.3` 只播放一次动作。[离线时间线](docs/LSP_AND_DEBUGGER.md)用 `--timeline opening.html` 导出当前分支的台词、动作和等待。宿主可用[整句书签](docs/CSHARP_INTEROP.md)保存场景、角色和阅读位置，读档时直接重绘。
+
+在段落里用 `@LET cups = 2` 声明变量，台词用 `{cups}`，条件写 `@IF cups > 0`，递减用 `@SET cups = cups - 1`。局部变量随当前块结束，编译器会检查同名声明、越界赋值和非布尔条件。见[变量和预设](docs/ERASCRIPT_SPEC.md#剧本局部变量和条件)。
+
+要让下一章记得玩家来过几次，在用到该值的文件开头声明 `@STATE visits = 0`，进店时写 `@SET visits = visits + 1`。同一 VM 中再次声明会保留进度。用[两章试走示例](example/README.md#跨章节试走)体验快照传递和组合预设。编译器会提示无条件循环调用和跳转后无法执行的台词。
+
+把走位和取景写在同一个 `@PRESET` 里，在不同角色发言前调用 `@CALL focus("leo", "right")`。[咖啡馆预设](example/content/kojo/aria/counter.erk)使用 `@MOVE` 和 `@CAMERA`。预览时传入 `--resources example/stage-resources.json`，可对照[资源清单](example/stage-resources.json)检查剧本与片段中的资源键。
+
+在上述资源检查命令中追加 `--locale zh-Hans-CN --locale ja --fallback-locale en` 可逐语言检查缺项。[清单规则](docs/LSP_AND_DEBUGGER.md#静态资源检查)与运行时共用语言回退顺序。
+
+改动原文后，用 `ers i18n status source.json ja.json` 查看覆盖率，`diff` 核对变化，`sync` 保存新表与复核报告，`check` 检查发布条件。详见[增量维护译文](docs/GENERATORS_AND_LOCALIZATION.md#增量维护译文)。
+
+按语言合并译文用 `ers i18n resolve`。参见[日英双语示例](example/README.md#合并语言包)，演示父语言命中、后备语言补齐和原文兜底。
+
+角色发言时用 `mei.smile:`。听者的表情和外观可以独立变化，例如 `[@FACE leo normal & @CAMERA left]` 和 `@LOOK aria apron`。[分支报告](docs/LSP_AND_DEBUGGER.md)用 `--branches branches.html` 显示条件、隐藏选项、锁定原因和随机池的本次判定。
 
 台词末尾的 `ID` 可以在改稿时保留翻译键，并作为默认配音键。正文末尾的 `[>]` 自动继续，`[-]` 或 `[PAUSE]` 等玩家确认。原来用 `[-]` 表示短暂停顿的地方改写为 `[WAIT 0.25]`。宿主按需使用[逐段播放器](src/EraScript/Kojo/Playback/EraDialoguePlayer.cs)，每句只产生一条历史记录。见[咖啡馆接入示例](example/CafeDialogue.cs)和[语法说明](docs/ERASCRIPT_SPEC.md)。
 
@@ -202,6 +232,8 @@ chara("aria")
 剧本写到最后一句就结束。需要提前退场时写 `@RETURN`。两者都返回 `true`。如果宿主按首个处理成功的钩子停止调度，写 `@RETURN false` 可以继续交给下一位。舞台指令按[人物、字幕、节奏、声音](docs/ERASCRIPT_SPEC.md)分别接入，见[示例组件](example/CafeDirections.cs)。
 
 `@BGM "morning_bossa"` 等价于 `@DO bgm("morning_bossa")`。内置舞台描述符提供指令元数据，宿主负责音频、台词、选项和角色实例。完整运行方式见[示例说明](example/README.md)。
+
+给[整份剧本](example/story/letters.erk)打标签，在文件开头写 `@FILE_TAGS("NTR")`。给[单个段落](example/story/events.erk)打标签，在 `@KOJO` 上方写 `@TAGS("纯爱", "日常")`。宿主用 `vm.EventFilter.SetEnabled("NTR", false)` 关闭标签。运行 `dotnet run --project example -- --events -i` 可以现场切换标签，见[事件过滤规则](docs/ERASCRIPT_SPEC.md#事件标签与玩家偏好)。
 
 ## 项目结构
 

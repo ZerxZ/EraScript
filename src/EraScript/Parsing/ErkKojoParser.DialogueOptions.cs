@@ -32,11 +32,20 @@ public static partial class ErkKojoParser
         return ParseDialogueFields(state.KojoRules, body, span, Error, state.DialogueIds);
     }
 
-    internal static string? PreviewDisplayName(string? body)
+    internal static string? PreviewDisplayName(string? body) =>
+        PreviewFields(EraBuiltInKojo.DefaultCatalog, body)("display_name") as string;
+
+    internal static Func<string, object?> PreviewFields(EraKojoCatalog catalog, string? body)
     {
-        if (body is null) return null;
-        var options = ParseDialogueFields(EraBuiltInKojo.DefaultCatalog, body, SourceSpan.Empty, _ => { });
-        return (options.Entries.FirstOrDefault(e => e.Key == "display_name")?.Value as StringLiteralExpr)?.Value;
+        if (body is null) return _ => null;
+        var fields = ParseDialogueFields(catalog, body, SourceSpan.Empty, _ => { });
+        return name => fields.Entries.FirstOrDefault(e => e.Key == name)?.Value switch
+        {
+            StringLiteralExpr s => s.Value,
+            BoolLiteralExpr b => b.Value,
+            FloatLiteralExpr f => f.Value,
+            _ => null
+        };
     }
 
     private static ObjectLiteralExpr ParseDialogueFields(EraKojoCatalog catalog, string body, SourceSpan span,

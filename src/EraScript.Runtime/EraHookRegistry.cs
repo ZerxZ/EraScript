@@ -1,3 +1,4 @@
+using EraScript.Kojo;
 using Lua;
 
 namespace EraScript.Runtime;
@@ -14,6 +15,8 @@ public sealed class EraHookEntry
     public required IReadOnlyDictionary<string, LuaValue> NamedArgs { get; init; }
     public required IReadOnlyList<LuaValue> PositionalArgs { get; init; }
     public required LuaFunction Handler { get; init; }
+    public string? EventId { get; init; }
+    public IReadOnlyList<string> Tags { get; init; } = [];
     public string? SourceFile { get; init; }
     public bool HasFired { get; internal set; }
 }
@@ -25,6 +28,7 @@ public sealed class EraHookEntry
 public sealed class EraHookRegistry
 {
     private readonly Dictionary<string, List<EraHookEntry>> _hooks = new(StringComparer.Ordinal);
+    public EraEventFilter EventFilter { get; } = new();
 
     public void Register(string attributeName, string functionName, LuaTable? argsTable, LuaFunction handler, string? sourceFile = null)
     {
@@ -66,6 +70,7 @@ public sealed class EraHookRegistry
             _hooks[attributeName] = list;
         }
 
+        var id = named.GetValueOrDefault("event_id", positional.FirstOrDefault());
         list.Add(new EraHookEntry
         {
             AttributeName = attributeName,
@@ -74,6 +79,8 @@ public sealed class EraHookRegistry
             Once = once,
             NamedArgs = named,
             PositionalArgs = positional,
+            EventId = attributeName == "Event" && id.TryRead<string>(out var eventId) ? eventId : null,
+            Tags = ReadTags(named),
             Handler = handler,
             SourceFile = sourceFile,
         });
@@ -84,6 +91,22 @@ public sealed class EraHookRegistry
 
     public IReadOnlyList<EraHookEntry> GetHooks(string attributeName) =>
         _hooks.TryGetValue(attributeName, out var list) ? list : [];
+
+    private static IReadOnlyList<string> ReadTags(Dictionary<string, LuaValue> named)
+    {
+        if (!named.TryGetValue("tags", out var value) || !value.TryRead<LuaTable>(out var table)) return [];
+        var tags = new List<string>();
+        for (int i = 1; i <= table.ArrayLength; i++)
+            if (table[i].TryRead<string>(out var tag)) tags.Add(tag);
+        return tags.AsReadOnly();
+    }
+
+    private bool Eligible(EraHookEntry entry) =>
+        !(entry.Once && entry.HasFired) && EventFilter.Allows(entry.Tags);
+
+    /// <summary>供宿主在随机抽选前取候选，不会消耗一次性事件。</summary>
+    public IReadOnlyList<EraHookEntry> GetEligibleHooks(string attributeName) =>
+        GetHooks(attributeName).Where(Eligible).ToArray();
 
     /// <summary>
     /// 按优先级依次触发匹配的钩子（自动处理 <c>once: true</c>）。
@@ -108,7 +131,7 @@ public sealed class EraHookRegistry
 
         foreach (var entry in snapshot)
         {
-            if (entry.Once && entry.HasFired) continue;
+            if (!Eligible(entry)) continue;
             if (predicate is not null && !predicate(entry)) continue;
 
             entry.HasFired = true;

@@ -15,7 +15,8 @@ namespace EraScript.Visual;
 /// </summary>
 public static partial class ErkVisualCodec
 {
-    public static ErkVisualDocument FromSource(string source, string filePath, HostTypeCatalog? catalog = null)
+    public static ErkVisualDocument FromSource(string source, string filePath, HostTypeCatalog? catalog = null,
+        Func<string, string?>? fragmentResolver = null)
     {
         var kojoRules = catalog?.KojoCatalog ?? EraBuiltInKojo.DefaultCatalog;
         var doc = new ErkVisualDocument
@@ -51,6 +52,13 @@ public static partial class ErkVisualCodec
                 continue;
             }
 
+            if (cur.Indent == 0 && ErkKojoParser.TryReadState(kojoRules, cur.Trimmed, out _))
+            {
+                doc.StateDeclarations.Add(cur.Trimmed);
+                idx++;
+                continue;
+            }
+
             if (cur.Indent == 0 && kojoRules.TryStripDirective(cur.Trimmed, EraKojoDirectiveKind.TopLevelImport, out _))
             {
                 doc.Imports.Add(cur.Trimmed);
@@ -58,19 +66,21 @@ public static partial class ErkVisualCodec
                 continue;
             }
 
-            if (cur.Indent == 0 && IsVisualAttributeLine(cur.Trimmed, kojoRules, catalog))
+            if (cur.Indent == 0 && ErkKojoParser.IsAttributeLine(cur.Trimmed, kojoRules, catalog))
             {
                 pendingAttrs.AddRange(ParseAttributeLine(cur.Trimmed));
                 idx++;
                 continue;
             }
 
-            if (TryParseKojoHeader(cur.Trimmed, kojoRules, out var secName, out var secParams, out var inlineAttrs))
+            if (TryParseKojoHeader(cur.Trimmed, kojoRules, out var secName, out var secParams, out var inlineAttrs, out var fragment, out var preset))
             {
                 var section = new ErkVisualSection
                 {
                     Id = NextId("sec"),
                     Name = secName,
+                    IsFragment = fragment,
+                    IsPreset = preset,
                     Parameters = secParams,
                     Attributes = [.. pendingAttrs, .. inlineAttrs],
                     StartLine = cur.LineNumber,
@@ -88,13 +98,41 @@ public static partial class ErkVisualCodec
 
         // 复用真实 EraCompiler 获取 100% 精准的编译诊断与 ParaTranz 词条数
         var compiler = new EraCompiler(catalog ?? HostTypeCatalog.CreateDefault());
-        var compiled = compiler.Compile(source, filePath, useCache: false);
+        var libraries = new Dictionary<string, string?>(StringComparer.Ordinal);
+        string? Resolve(string path)
+        {
+            if (!libraries.TryGetValue(path, out var text))
+                libraries[path] = text = fragmentResolver?.Invoke(path);
+            return text;
+        }
+        var compiled = compiler.Compile(source, filePath, useCache: false, fragmentResolver: Resolve);
+        if (compiled.Ast is { } ast)
+        {
+            doc.Locals = ast.KojoLocals;
+            doc.FileTags = ast.KojoFileTags;
+            doc.States = ast.Declarations.OfType<KojoStateDecl>().ToArray();
+            var tagged = ast.Declarations.OfType<FunctionDecl>()
+                .Where(fn => fn.EventTags.Count > 0).ToLookup(fn => (fn.Name, fn.Span.Line));
+            foreach (var section in doc.Sections)
+                if (tagged[(section.Name, section.StartLine)].FirstOrDefault() is { } fn)
+                    section.EventTags = fn.EventTags;
+            foreach (var import in ast.Declarations.OfType<ImportDecl>())
+            {
+                if (libraries.GetValueOrDefault(import.ModulePath) is not { } text || !compiled.Success) continue;
+                var library = FromSource(text, import.ModulePath, catalog);
+                doc.Diagnostics.AddRange(library.Diagnostics);
+                foreach (string name in import.Names) doc.Fragments[name] = library;
+            }
+            foreach (var (alias, actor) in ast.KojoSpeakerAliases) doc.SpeakerAliases.Add(alias, actor);
+            foreach (var (alias, face) in ast.KojoAliasExpressions) doc.AliasExpressions.Add(alias, face);
+        }
         foreach (var text in compiled.KojoTexts) doc.Texts.Add(text.Key, text.Text);
         doc.ParaTranzCount = compiled.ParaTranzEntries.Count;
         foreach (var d in compiled.Diagnostics)
         {
             doc.Diagnostics.Add(new VisualDiagnosticDto
             {
+                SourceFile = d.Span.FilePath,
                 Code = d.Code,
                 Severity = d.Severity.ToString(),
                 Message = d.Message,
@@ -148,6 +186,12 @@ public static partial class ErkVisualCodec
 
         if (doc.HeaderComments.Count > 0) sb.AppendLine();
 
+        if (doc.FileTags.Count > 0)
+        {
+            var tags = doc.FileTags.Select(t => "\"" + t.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"");
+            sb.Append("@FILE_TAGS(").AppendJoin(", ", tags).AppendLine(")");
+        }
+
         foreach (var imp in doc.Imports)
         {
             sb.AppendLine(imp);
@@ -155,6 +199,16 @@ public static partial class ErkVisualCodec
 
         if (doc.Imports.Count > 0) sb.AppendLine();
 
+        foreach (var declaration in doc.StateDeclarations) sb.AppendLine(declaration);
+        if (doc.StateDeclarations.Count > 0) sb.AppendLine();
+
+        foreach (var (alias, actor) in doc.SpeakerAliases)
+        {
+            sb.Append($"@ALIAS {alias} = {actor}");
+            if (doc.AliasExpressions.TryGetValue(alias, out var face)) sb.Append('.').Append(face);
+            sb.AppendLine();
+        }
+        if (doc.SpeakerAliases.Count > 0) sb.AppendLine();
         AppendStaticTexts(sb, doc.Texts);
 
         for (int s = 0; s < doc.Sections.Count; s++)
@@ -176,7 +230,7 @@ public static partial class ErkVisualCodec
                 sb.AppendLine();
             }
 
-            sb.Append("@KOJO ").Append(sec.Name);
+            sb.Append(sec.Header).Append(sec.Name);
             if (sec.Parameters.Count > 0)
             {
                 sb.Append('(').Append(string.Join(", ", sec.Parameters)).Append(')');
@@ -229,6 +283,27 @@ public static partial class ErkVisualCodec
                 kojoRules.TryStripDirective(cur.Trimmed, EraKojoDirectiveKind.ConditionElseIf, out _, extraDelimiter: '('))
             {
                 break;
+            }
+
+            if (kojoRules.TryStripDirective(cur.Trimmed, EraKojoDirectiveKind.Label, out string label))
+            {
+                blocks.Add(new ErkVisualBlock { Id = nextId("label"), Kind = "label", Text = label, Line = cur.LineNumber });
+                idx++;
+                continue;
+            }
+
+            if (ErkKojoParser.IsRandomLine(kojoRules, cur.Trimmed))
+            {
+                blocks.Add(ParseRandom(lines, ref idx, kojoRules, nextId, inSpeakerBlock));
+                continue;
+            }
+
+            if (ErkKojoParser.TryStripWhileLine(kojoRules, cur.Trimmed, out var loopCondition))
+            {
+                var branch = ParseConditionBranch(lines, ref idx, cur.Indent, loopCondition, cur.LineNumber,
+                    kojoRules, nextId, inSpeakerBlock);
+                blocks.Add(new ErkVisualBlock { Id = nextId("while"), Kind = "while", Line = cur.LineNumber, Branches = [branch] });
+                continue;
             }
 
             // @IF / @ELSEIF / @ELSE 条件块
@@ -367,7 +442,11 @@ public static partial class ErkVisualCodec
             }
 
             // 由 [EraKojoCommand] 源生成的口上动作指令（如 @BGM "morning_bossa" / @TRANS "fade", {...} / @CUTIN "ace"）
-            if (kojoRules.TryMatchActionDirective(cur.Trimmed, out _, out _, out _))
+            if (ErkKojoParser.IsBreakLine(kojoRules, cur.Trimmed) || ErkKojoParser.IsContinueLine(kojoRules, cur.Trimmed) ||
+                ErkKojoParser.TryReadLocal(kojoRules, cur.Trimmed, out _, out _) ||
+                kojoRules.TryMatchActionDirective(cur.Trimmed, out _, out _, out _) ||
+                kojoRules.TryStripDirective(cur.Trimmed, EraKojoDirectiveKind.SectionCall, out _) ||
+                kojoRules.TryStripDirective(cur.Trimmed, EraKojoDirectiveKind.SectionJump, out _))
             {
                 blocks.Add(new ErkVisualBlock
                 {
@@ -380,39 +459,45 @@ public static partial class ErkVisualCodec
                 continue;
             }
 
-            if (ErkKojoParser.TryReadDialogue(cur.Trimmed, inSpeakerBlock, out var cue, out var text))
-            {
-                idx++;
-                bool header = text.Length == 0;
-                string? options = header ? null : ErkKojoParser.SplitDialogueOptions(kojoRules, ref text);
-                var dialogue = new ErkVisualBlock
-                {
-                    Id = nextId(header ? "sp" : "dlg"),
-                    Kind = header ? "speaker" : "dialogue",
-                    Line = cur.LineNumber,
-                    Speaker = cue.Speaker,
-                    Expression = cue.Expression,
-                    DialogueOptions = options,
-                    Text = text,
-                };
-                if (header)
-                    dialogue.Body = ParseBlockList(lines, ref idx, cur.Indent + 1, kojoRules, nextId, inSpeakerBlock: true);
-                blocks.Add(dialogue);
-                continue;
-            }
-
-            // 纯文本旁白
-            blocks.Add(new ErkVisualBlock
-            {
-                Id = nextId("nar"),
-                Kind = "narration",
-                Line = cur.LineNumber,
-                Text = cur.Trimmed,
-            });
-            idx++;
+            blocks.Add(ParseLine(lines, ref idx, kojoRules, nextId, inSpeakerBlock));
         }
 
         return blocks;
+    }
+
+    private static ErkVisualBlock ParseLine(List<ErkKojoParser.SourceLine> lines, ref int idx,
+        EraKojoCatalog kojoRules, Func<string, string> nextId, bool inSpeakerBlock)
+    {
+        var cur = lines[idx];
+        if (ErkKojoParser.TryReadDialogue(cur.Trimmed, inSpeakerBlock, out var cue, out var text))
+        {
+            idx++;
+            bool header = text.Length == 0;
+            string? options = header ? null : ErkKojoParser.SplitDialogueOptions(kojoRules, ref text);
+            var dialogue = new ErkVisualBlock
+            {
+                Id = nextId(header ? "sp" : "dlg"),
+                Kind = header ? "speaker" : "dialogue",
+                Line = cur.LineNumber,
+                Speaker = cue.Speaker,
+                Expression = cue.Expression,
+                DialogueOptions = options,
+                Text = text,
+            };
+            if (header)
+                dialogue.Body = ParseBlockList(lines, ref idx, cur.Indent + 1, kojoRules, nextId, inSpeakerBlock: true);
+            return dialogue;
+        }
+
+        // 纯文本旁白
+        idx++;
+        return new ErkVisualBlock
+        {
+            Id = nextId("nar"),
+            Kind = "narration",
+            Line = cur.LineNumber,
+            Text = cur.Trimmed,
+        };
     }
 
     private static ErkConditionBranch ParseConditionBranch(
@@ -503,6 +588,21 @@ public static partial class ErkVisualCodec
                     break;
                 }
 
+                case "label":
+                    sb.Append(indent).Append("@LABEL ").AppendLine(blk.Text);
+                    break;
+
+                case "random":
+                    sb.Append(indent).AppendLine("@RANDOM");
+                    foreach (var item in blk.Branches ?? [])
+                    {
+                        if (item.CaseHeader is { } header)
+                            sb.Append(indent).Append("    @CASE").AppendLine(header.Length > 0 ? " " + header : "");
+                        EmitBlocks(sb, item.Blocks, indentLevel + (item.CaseHeader is null ? 1 : 2));
+                    }
+                    break;
+
+                case "while":
                 case "condition":
                 {
                     var branches = blk.Branches ?? [];
@@ -510,7 +610,7 @@ public static partial class ErkVisualCodec
                     {
                         var br = branches[i];
                         if (i == 0)
-                            sb.Append(indent).Append("@IF ").AppendLine(br.Condition ?? "true");
+                            sb.Append(indent).Append(blk.Kind == "while" ? "@WHILE " : "@IF ").AppendLine(br.Condition ?? "true");
                         else if (!string.IsNullOrWhiteSpace(br.Condition))
                             sb.Append(indent).Append("@ELSEIF ").AppendLine(br.Condition);
                         else
@@ -535,6 +635,7 @@ public static partial class ErkVisualCodec
                         sb.Append(ch.Label);
 
                         var meta = new List<string>();
+                        if (!string.IsNullOrWhiteSpace(ch.TagsSource)) meta.Add($"TAGS: {ch.TagsSource}");
                         if (!string.IsNullOrWhiteSpace(ch.When)) meta.Add($"WHEN: {ch.When}");
                         if (!string.IsNullOrWhiteSpace(ch.Lock)) meta.Add($"LOCK: {ch.Lock}");
                         if (!string.IsNullOrWhiteSpace(ch.Reason)) meta.Add($"REASON: \"{ch.Reason.Replace("\"", "\\\"")}\"");
@@ -565,41 +666,26 @@ public static partial class ErkVisualCodec
         string id,
         EraKojoCatalog kojoRules)
     {
-        string choiceId = "";
-        if (rest.StartsWith('"'))
+        var (choiceId, label, inside) = ErkKojoParser.SplitChoiceHeader(rest, kojoRules);
+        string? whenExpr = null, lockExpr = null, reason = null, tags = null;
+        if (inside is not null)
         {
-            int endQuote = rest.IndexOf('"', 1);
-            if (endQuote > 0)
+            foreach (string part in SplitTopLevel(inside, ','))
             {
-                choiceId = rest[1..endQuote];
-                rest = rest[(endQuote + 1)..].Trim();
-            }
-        }
-
-        string? whenExpr = null, lockExpr = null, reason = null;
-        int metaOpen = rest.LastIndexOf('[');
-        if (metaOpen >= 0 && rest.EndsWith(']'))
-        {
-            string inside = rest[(metaOpen + 1)..^1].Trim();
-            if (kojoRules.LooksLikeChoiceMetaBlock(inside))
-            {
-                rest = rest[..metaOpen].Trim();
-                foreach (string part in SplitTopLevel(inside, ','))
+                int colon = part.IndexOf(':');
+                if (colon <= 0) continue;
+                string k = part[..colon].Trim();
+                string v = part[(colon + 1)..].Trim();
+                string canonical = kojoRules.TryGetMetaKey(k, EraKojoMetaTarget.Choice, out var metaDesc)
+                    ? metaDesc.CanonicalKey
+                    : k;
+                switch (canonical)
                 {
-                    int colon = part.IndexOf(':');
-                    if (colon <= 0) continue;
-                    string k = part[..colon].Trim();
-                    string v = part[(colon + 1)..].Trim();
-                    string canonical = kojoRules.TryGetMetaKey(k, EraKojoMetaTarget.Choice, out var metaDesc)
-                        ? metaDesc.CanonicalKey
-                        : k;
-                    switch (canonical)
-                    {
-                        case "id": choiceId = v.Trim('"'); break;
-                        case "when": whenExpr = v; break;
-                        case "lock": lockExpr = v; break;
-                        case "reason": reason = v.Trim('"'); break;
-                    }
+                    case "tags": tags = v; break;
+                    case "id": choiceId = ErkKojoParser.UnquoteIfWrapped(v); break;
+                    case "when": whenExpr = v; break;
+                    case "lock": lockExpr = v; break;
+                    case "reason": reason = ErkKojoParser.UnquoteIfWrapped(v); break;
                 }
             }
         }
@@ -607,8 +693,9 @@ public static partial class ErkVisualCodec
         return new ErkChoiceItem
         {
             Id = id,
-            ChoiceId = choiceId,
-            Label = rest,
+            ChoiceId = choiceId ?? "",
+            Label = label,
+            TagsSource = tags,
             When = whenExpr,
             Lock = lockExpr,
             Reason = reason,
@@ -616,73 +703,25 @@ public static partial class ErkVisualCodec
         };
     }
 
-    private static bool IsVisualAttributeLine(string trimmed, EraKojoCatalog kojoRules, HostTypeCatalog? catalog)
-    {
-        if (trimmed.Length < 2 || trimmed[0] != '@' || !(trimmed[1] == '_' || char.IsLetter(trimmed[1])))
-        {
-            return false;
-        }
-
-        int end = 2;
-        while (end < trimmed.Length && (trimmed[end] == '_' || char.IsLetterOrDigit(trimmed[end]))) end++;
-        string head = trimmed[1..end];
-
-        if (kojoRules.IsNonHookDirectiveName(head))
-        {
-            return false;
-        }
-
-        if (head == "KOJO")
-        {
-            return end < trimmed.Length && trimmed[end] == '(';
-        }
-
-        if (!char.IsAsciiLetterUpper(head[0]) &&
-            !kojoRules.HooksByDirectiveOrAlias.ContainsKey(head) &&
-            !(catalog?.HookAttributeAliases.ContainsKey(head) ?? false))
-        {
-            return false;
-        }
-
-        return true;
-    }
-
     private static bool TryParseKojoHeader(
         string trimmed,
         EraKojoCatalog kojoRules,
         out string name,
         out List<string> parameters,
-        out List<ErkVisualAttribute> inlineAttrs)
+        out List<ErkVisualAttribute> inlineAttrs, out bool fragment, out bool preset)
     {
+        fragment = false;
+        preset = false;
         name = "";
         parameters = [];
         inlineAttrs = [];
-        if (!kojoRules.TryStripDirective(trimmed, EraKojoDirectiveKind.SectionHeader, out string rest))
-        {
-            return false;
-        }
-        int attrStart = rest.IndexOf('@');
-        if (attrStart >= 0)
-        {
-            inlineAttrs = ParseAttributeLine(rest[attrStart..].Trim());
-            rest = rest[..attrStart].Trim();
-        }
-
-        int lp = rest.IndexOf('(');
-        if (lp >= 0 && rest.EndsWith(')'))
-        {
-            name = rest[..lp].Trim();
-            string paramText = rest[(lp + 1)..^1].Trim();
-            if (!string.IsNullOrEmpty(paramText))
-            {
-                parameters = paramText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-            }
-        }
-        else
-        {
-            name = rest;
-        }
-
+        if (ErkKojoParser.ReadSectionHeader(kojoRules, trimmed, out var header) is not null) return false;
+        name = header.Name;
+        fragment = header.IsFragment;
+        preset = header.IsPreset;
+        if (header.Attributes.StartsWith('@')) inlineAttrs = ParseAttributeLine(header.Attributes);
+        if (header.Parameters is { } args)
+            parameters = SplitTopLevel(args[1..^1], ',').Select(item => item.Trim()).Where(item => item.Length > 0).ToList();
         return !string.IsNullOrWhiteSpace(name);
     }
 

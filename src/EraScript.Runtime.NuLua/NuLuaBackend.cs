@@ -101,6 +101,9 @@ public static class NuLuaBackend
 public sealed class NuLuaBackend<TState> : IEraLuaBackend
     where TState : class, ILuaState<TState>
 {
+    // NuLua 0.2.0 将异步入口委托缓存在每种状态类型的静态字段中。多个 VM 首次同时注册时，
+    // 较早交给原生 VM 的委托可能被另一个实例覆盖。仅串行创建闭包，执行回调时不持锁。
+    private static readonly Lock FunctionRegistration = new();
     private readonly TState _state;
     private readonly LuaFunction _setMetatableFn;
     private bool _disposed;
@@ -318,7 +321,9 @@ public sealed class NuLuaBackend<TState> : IEraLuaBackend
 
     private LuaFunction CreateLuaFunction(Func<object?[], CancellationToken, ValueTask<object?>> callback)
     {
-        return _state.CreateFunction(async (TState s, LuaFuncArguments args, CancellationToken ct) =>
+        lock (FunctionRegistration) return _state.CreateFunction(InvokeAsync);
+
+        async ValueTask<int> InvokeAsync(TState s, LuaFuncArguments args, CancellationToken ct)
         {
             var clrArgs = new object?[args.Length];
             for (int i = 0; i < args.Length; i++)
@@ -334,7 +339,7 @@ public sealed class NuLuaBackend<TState> : IEraLuaBackend
 
             s.Push(ToLuaValue(res));
             return 1;
-        });
+        }
     }
 
     private LuaValue ToLuaValue(object? value) => value switch

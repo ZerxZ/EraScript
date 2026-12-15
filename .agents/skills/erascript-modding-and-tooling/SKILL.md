@@ -114,7 +114,33 @@ For the upstream cafe example, use the actual paths under `example/`, allow the 
 
 With a local checkout, substitute `dotnet run --project src/EraScript.Cli --` for `ers`. Use the actual project paths. Put the input before flags.
 
+For authored routes run `ers preview kojo/aria/opening.erk --data data --section morning_opening --seed 2026 --set aria.talents.barista_ace=true --set aria.favor=12 --set world.flags.vip_guest=false`. Repeat `--choose id` for nested menus. A pending menu or the end of a route exits successfully. Missing variables, rejected choices, script actions and recursion limits stop the preview with a line number and exit code 1. This path does not start Lua.
+
+Use `--section serve --set table_number=3` to enter a section with parameters. Scalar calls and jumps use local bindings. Match the runtime seed and draw order to reproduce a random branch. Resolve `plan.VoiceKey` within the script’s own package. Treat an absent localized recording as silent playback.
+
+`@JUMP #menu` follows a local label. A cyclic route reports `Limit`. `--section` can enter a fragment directly. In the editor, `@JUMP #` completes local targets and `[@` lists enabled inline commands. Static preview collects actions without invoking the host.
+
+Use `ers preview scenes/intro.erk --root .` from the common parent when the story imports `../fragments/letter.erk`. Without `--root` the entry directory bounds library reads. Register every library with the workspace before packing. Imported lines show the source path and line number. Keep `[@CLEAR & @STOP_VOICE]` together when translating simultaneous actions.
+
+Add `--timeline report.html` to export a standalone, printable timeline. The report follows the selected route through imported fragments and stops at unresolved conditions or choices. It counts literal waits and the longest known duration of each parallel group. Reading time, audio and dynamic calls are unmeasured. Use a dedicated output path because the CLI replaces the HTML file.
+
+Pass `--resources stage-resources.json` to check literal references in every branch and imported library, plus bound stage keys on the selected route. For example, `{"Position":["left","center","right"],"Anchor":["left","center","right"]}` checks only slots and camera anchors. Other categories are `Actor`, `Background`, `Expression`, `Appearance`, `Motion`, `Transition`, `Voice` and `Music`. Keys are case-sensitive. An empty array declares the group with no keys at that level. Fallback still applies. Missing keys stop the command before the HTML is written. Validate dynamic references and actual files in the host.
+
+For a multilingual project, use `{"Background":["yard"],"Locales":{"ja":{"Voice":["hello"]},"en":{"Voice":["hello"]}}}`. Add `--locale ja-JP --locale fr --fallback-locale en`. Japanese uses the parent language, French uses English, and both use the shared background. Without `--locale` only neutral entries are checked. Inspect each missing key and its source line before packaging.
+
+For translated text, run `ers i18n validate translated.po original.json` and `ers i18n resolve original.json --locale ja-JP --pack ja=ja.json --fallback-locale en --pack en=en.po --out merged.json`. Use a separate output file. Keep every placeholder and stage tag.
+
+Before publishing, check the untranslated source against each pack separately. `ers i18n check strings.po translated.po --allow-missing` accepts partial packs and still rejects changed originals, removed keys, invalid placeholders and stage tags. Omit `--allow-missing` for full coverage. Save synchronized tables and review reports outside the live pack, review the output and keep the original input.
+
+The preview evaluates scalar `@LET` and `@SET` bindings, bounded `@WHILE` loops and `@CALL` into `@PRESET` sections. Supply host values via `--set`. A call to an unevaluated host function stops the walk. Use local definition and rename in the LSP to distinguish shadowed values.
+
+Use `ers preview first.erk --state-out one.json` then `ers preview second.erk --state-in one.json --state-out two.json`. Only a completed route writes the output. Supply `--choose` for pending decisions. Explicit `--set` values override matching declared state. Keep output paths separate from input snapshots and resource manifests. LSP rename covers chapters declaring the same `@STATE` key. Migrate existing save keys separately. Check `ERA242` for invalid preset composition, `ERA243` for conflicting defaults, `ERA244` for unconditional cycles and `ERA245` for unreachable dialogue.
+
+Include resolved dialogue expressions (including implicit `normal`) when enforcing `Expression`. Include explicit `@LOOK` keys in `Appearance`. Pass `--branches branches.html` to inspect nested and repeated decisions, hidden or locked options, unselected random entries and unknown inputs. Use separate HTML files for the timeline and branch report. An unvisited branch can still be valid for different inputs.
+
 ```powershell
+ers schema mod
+ers schema --json --out build/config.json
 ers check content/data --strict --json
 ers build content --out dist
 ers build content/data --no-build-script --target lua52 --out dist/data --i18n json,po
@@ -123,15 +149,26 @@ ers fmt content --check
 ers i18n extract content/data --out strings.po
 ers i18n convert strings.po strings.tsv
 ers i18n validate translated.po strings.po
+ers i18n status strings.po translated.po
+ers i18n diff strings.po translated.po --json
+ers i18n sync strings.po translated.po --locale en --out build/en.po --review build/en.review.json
+ers i18n check strings.po build/en.po
 ers pack content/data --target lua52 --out dist/Data.erabundle
 ers pack content/data --target lua52 --out dist/Data.g.cs --namespace Game.Content --class Data
 ers dap --port 4711
 ```
 
 - `check`, `pack` and `i18n extract` scan directories directly. Keep build helpers, manifests and generated outputs outside a scanned runtime source directory. Use `build` to execute `build.ers` or `--no-build-script` for a directory build.
-- For an existing successful build, use `EraBundle.FromBuildResult(build, ws.Options.TargetLua)` and `bundle.ToBytes()`. Load an `EraBundle` with `await rt.LoadBundleAsync(EraBundle.FromBytes(bytes))` or `await rt.LoadBundleAsync(Game.Content.Data.Load())`. Use the same target as the VM. Packaged entries contain virtual paths, file kinds, Lua source and source maps. Builds with `@TEXT` use ERAB v2 and expose original text through `entry.KojoTexts`. Upgrade readers before shipping v2. Builds without static dialogue retain v1. The current reader accepts both. Ship translations and media separately.
+- For an existing successful build, use `EraBundle.FromBuildResult(build, ws.Options.TargetLua)` and `bundle.ToBytes()`. Load an `EraBundle` with `await rt.LoadBundleAsync(EraBundle.FromBytes(bytes))` or `await rt.LoadBundleAsync(Game.Content.Data.Load())`. Use the same target as the VM. Packaged entries contain virtual paths, file kinds, Lua source and source maps. The reader accepts ERAB v1 through v4. Static text adds `entry.KojoTexts` in v2, standalone libraries add `entry.IsFragmentLibrary` in v3, and `@FILE_TAGS` adds `entry.KojoFileTags` in v4. Writers use the lowest required version. Use `entry.GetVisibleKojoTexts(rt.EventFilter)` when displaying text. Upgrade readers before shipping the new format. Ship translations and media separately.
 
 ## 3. LSP and DAP
+
+- For `value: any` or `ERA217` in a content-only workspace, check the nearest `erascript.schema.json` and the header spelling. Export it with `EraConfigSchema.Export` from the host's generated descriptors. The documentation output of `ers schema --json` has a separate format. Without an exported schema, an indented `set_*`, `add_*` or `remove_*` call after a keyed header gives only file-local kind inference. Reserve `actorConfigKinds` for speakers. Reload the window after upgrading a VSIX.
+
+- Open the project root containing `stage-resources.json`. Completion uses the nearest manifest and combines language keys. Save the file to refresh the list. Recheck each target locale with `ers preview --resources … --locale …`.
+- Use `"erascript.actorConfigKinds": ["rival", "resident"]` for extra actor sources, or `workspace.SetActorConfigKinds(["rival", "resident"])` in an embedded server. Built-in `chara` takes priority. The setting does not install runtime objects.
+- F12 on a speaker alias goes to `@ALIAS` and then to an indexed actor. Rename follows explicit section imports and direct calls by file. Review dynamic references separately.
+- Use `Ctrl+.` to add or extend a library import, repair a nearby label, variable or section name, or declare an unbound local. Choose the intended file when more than one library exports the same name. The editor applies the selected edit.
 
 - The editor uses unsaved Era documents for import analysis, symbol completion and navigation. Changing an export refreshes diagnostics in open importers. Closing a document restores the disk version. VS Code watches saved Lua modules. Embedded clients can also send Lua buffers through `OpenDocument`, `UpdateDocument` and `CloseDocument`, and report disk events through `OnFileChangedOnDisk`.
 - Check `erascript.externalModules` for explicit mounts. Relative imports inside `@alias/api.ers` resolve within the mount. To verify the active root, test a local module and a mounted module with the same filename. Check `docs/LSP_AND_DEBUGGER.md` for the two-file example.

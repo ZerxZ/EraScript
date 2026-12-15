@@ -18,7 +18,7 @@ internal sealed class EraCompletionHandler(
         var doc = workspace.AnalyzeDocument(request.TextDocument.Uri.ToNormalizedUriString());
         if (doc is null) return Task.FromResult(new CompletionList());
 
-        var list = features.GetCompletions(doc, request.Position.ToDomain());
+        var list = features.GetCompletions(doc, request.Position.ToDomain(), spaceTrigger: request.Context?.TriggerCharacter == " ");
         return Task.FromResult(new CompletionList(list.Items.Select(i => i.ToOmni()), list.IsIncomplete));
     }
 
@@ -31,7 +31,7 @@ internal sealed class EraCompletionHandler(
     {
         DocumentSelector = LspModelAdapters.DocumentSelector,
         ResolveProvider = false,
-        TriggerCharacters = new Container<string>(".", "?", "@", "#", "(", ",", "\"", "/", ":", "{", "["),
+        TriggerCharacters = new Container<string>(".", "?", "@", "#", "(", ",", "\"", "/", ":", "{", "[", " "),
     };
 }
 
@@ -311,6 +311,9 @@ internal sealed class EraDidChangeConfigurationHandler(EraLspWorkspace workspace
             workspace.EnableInfoHints = dg["enableInfoHints"]!.Value<bool>();
         }
 
+        if (obj["actorConfigKinds"] is JArray kinds)
+            workspace.SetActorConfigKinds(kinds.Where(k => k.Type == JTokenType.String).Select(k => k.ToString()));
+
         if (obj["externalModules"] is JObject extObj)
         {
             var mounts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -369,7 +372,7 @@ internal sealed class EraDidChangeWatchedFilesHandler(EraLspWorkspace workspace,
         Watchers = new Container<OmniSharp.Extensions.LanguageServer.Protocol.Models.FileSystemWatcher>(
             new OmniSharp.Extensions.LanguageServer.Protocol.Models.FileSystemWatcher
             {
-                GlobPattern = new GlobPattern("**/*.{ers,erc,erk,lua,luarc.json,mod.json}"),
+                GlobPattern = new GlobPattern("**/{*.ers,*.erc,*.erk,*.lua,*.luarc.json,mod.json,stage-resources.json,erascript.schema.json}"),
                 Kind = WatchKind.Create | WatchKind.Change | WatchKind.Delete,
             }),
     };

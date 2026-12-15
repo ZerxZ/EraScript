@@ -12,6 +12,7 @@ internal sealed class FileAnalyzer(HostTypeCatalog catalog, EraDiagnosticOptions
 {
     public IReadOnlyDictionary<string, object?>? Defines { get; init; }
     public IReadOnlyDictionary<string, EraModuleExports>? Imports { get; init; }
+    public Func<string, string?>? FragmentResolver { get; init; }
     public CatalogReads? Reads { get; init; }
     public IEraFileSystem? FileSystem { get; init; }
     public string? VirtualFilePath { get; init; }
@@ -30,7 +31,7 @@ internal sealed class FileAnalyzer(HostTypeCatalog catalog, EraDiagnosticOptions
         ResolvedConfig? config = null, bool recovered = false)
     {
         var checker = new EraTypeChecker(catalog, Defines, StrictFileSeparation, Imports,
-            StrictRelativeImports, FileSystem, EnforceWorkspaceBoundary, VirtualFilePath) { Reads = Reads };
+            StrictRelativeImports, FileSystem, EnforceWorkspaceBoundary, VirtualFilePath) { Reads = Reads, FragmentResolver = FragmentResolver };
         var types = checker.Check(file);
         var reported = new List<EraDiagnostic>(initialDiagnostics);
 

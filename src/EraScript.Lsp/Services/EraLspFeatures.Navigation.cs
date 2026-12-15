@@ -17,6 +17,18 @@ public sealed partial class EraLspFeatures
         if (string.IsNullOrEmpty(line)) return null;
 
         if (KojoTextSymbols.At(doc, pos) is { } textKey) return KojoTextSymbols.Definition(doc, textKey.Key);
+        if (KojoLabelSymbols.Definition(doc, pos) is { } label) return label;
+        if (KojoSymbols.AliasAt(doc, pos) is { } alias)
+        {
+            var story = doc.CompileResult.Ast!;
+            if (alias.Declaration && _workspace.Characters.TryGetValue(story.KojoSpeakerAliases[alias.Name], out var actor))
+                return ToLocation(actor.FilePath, actor.Span);
+            var declared = story.KojoAliases.First(site => site.Declaration && site.Name == alias.Name);
+            return new(doc.Uri, KojoSymbols.AliasRange(declared));
+        }
+        if (KojoSectionSymbols.At(doc, pos) is { } site && _sections.Resolve(doc, site) is { } section)
+            return section.Location;
+        if (KojoLocalSymbols.At(doc, pos) is { } local) return new(doc.Uri, KojoLocalSymbols.Declaration(local));
         var entities = _workspace.Entities;
         if (entities.At(doc.FilePath, pos) is { } key) return entities.Definition(key);
 
@@ -109,19 +121,31 @@ public sealed partial class EraLspFeatures
         var ast = doc.CompileResult.Ast;
         if (ast is null) return [];
 
+        // 调用的 Span 可能只覆盖函数名。大纲的完整范围必须包含用户点击时选中的键或段名。
+        LspRange HeaderRange(SourceSpan span)
+        {
+            var start = SpanToRange(span, doc.Lines).Start;
+            return new(start, new(start.Line, doc.Lines[start.Line].Length));
+        }
+
         var symbols = new List<LspDocumentSymbol>();
         foreach (var decl in ast.Declarations)
         {
             switch (decl)
             {
                 case KojoTextDecl text:
-                    var header = SpanToRange(text.Span, doc.Lines);
+                    var header = HeaderRange(text.Span);
                     symbols.Add(new LspDocumentSymbol(text.Key, "@TEXT", LspSymbolKind.Constant,
                         header, KojoTextSymbols.KeyRange(text, doc.Lines)));
                     break;
 
+                case KojoStateDecl state:
+                    var stateRange = SpanToRange(state.Span, doc.Lines);
+                    symbols.Add(new LspDocumentSymbol(state.Name, "@STATE", LspSymbolKind.Variable, stateRange, stateRange));
+                    break;
+
                 case FunctionDecl fn:
-                    var fnRange = SpanToRange(fn.Span, doc.Lines);
+                    var fnRange = doc.FileKind == EraFileKind.Kojo ? HeaderRange(fn.Span) : SpanToRange(fn.Span, doc.Lines);
                     string detail = doc.CompileResult.TypeInfo?.Functions.TryGetValue(fn.Name, out var ft) == true
                         ? ft.ToString()
                         : $"({string.Join(", ", fn.Parameters.Select(p => p.Name))})";
@@ -130,7 +154,8 @@ public sealed partial class EraLspFeatures
                         detail,
                         doc.FileKind == EraFileKind.Kojo ? LspSymbolKind.Event : LspSymbolKind.Function,
                         fnRange,
-                        fnRange));
+                        ast.KojoSections.FirstOrDefault(s => s.Declaration && s.Span.Line == fn.Span.Line) is { } headerSite
+                            ? KojoSectionSymbols.Range(headerSite) : fnRange));
                     break;
 
                 case ClassDecl cls:
@@ -202,23 +227,17 @@ public sealed partial class EraLspFeatures
                     break;
 
                 case DefaultsDecl def:
-                    var defFullRange = SpanToRange(def.Span, doc.Lines);
-                    int defHeadLine = defFullRange.Start.Line;
-                    var defSelRange = new LspRange(
-                        defFullRange.Start,
-                        new LspPosition(defHeadLine, doc.Lines.Length > defHeadLine ? doc.Lines[defHeadLine].Length : defFullRange.End.Character));
+                    var defFullRange = HeaderRange(def.Span);
                     string defLabel = def.ResetInherited
                         ? "no_auto_defaults()"
                         : string.IsNullOrEmpty(def.TargetKind) ? "defaults()" : $"defaults(\"{def.TargetKind}\")";
-                    symbols.Add(new LspDocumentSymbol(defLabel, "defaults", LspSymbolKind.Namespace, defFullRange, defSelRange));
+                    symbols.Add(new LspDocumentSymbol(defLabel, "defaults", LspSymbolKind.Namespace, defFullRange, defFullRange));
                     break;
 
                 case ConfigDecl cfg:
-                    var cfgFullRange = SpanToRange(cfg.Span, doc.Lines);
-                    int cfgHeadLine = cfgFullRange.Start.Line;
-                    var cfgSelRange = new LspRange(
-                        cfgFullRange.Start,
-                        new LspPosition(cfgHeadLine, doc.Lines.Length > cfgHeadLine ? doc.Lines[cfgHeadLine].Length : cfgFullRange.End.Character));
+                    var cfgFullRange = HeaderRange(cfg.Span);
+                    var cfgSelRange = cfg.KeySpan is { } key && key.Line == cfg.Span.Line
+                        ? SpanToRange(key, doc.Lines) : cfgFullRange;
                     string label = string.IsNullOrEmpty(cfg.Key) ? $"{cfg.Kind}()" : $"{cfg.Kind}(\"{cfg.Key}\")";
                     symbols.Add(new LspDocumentSymbol(label, cfg.Kind, LspSymbolKind.Object, cfgFullRange, cfgSelRange));
                     break;

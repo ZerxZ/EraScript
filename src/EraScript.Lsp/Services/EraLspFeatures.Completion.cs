@@ -9,11 +9,15 @@ namespace EraScript.Lsp.Services;
 
 public sealed partial class EraLspFeatures
 {
-    public LspCompletionList GetCompletions(AnalyzedDocument doc, LspPosition pos)
+    public LspCompletionList GetCompletions(AnalyzedDocument doc, LspPosition pos) => GetCompletions(doc, pos, false);
+
+    internal LspCompletionList GetCompletions(AnalyzedDocument doc, LspPosition pos, bool spaceTrigger)
     {
         string line = GetLine(doc.Lines, pos.Line);
         int col = Math.Clamp(pos.Character, 0, line.Length);
         string prefix = line[..col];
+        if (spaceTrigger)
+            return doc.FileKind == EraFileKind.Kojo ? _kojoCompletions.AfterSpace(doc, pos, prefix) : new(false, []);
 
         // A. 字符串路径补全：import ... from "./|" 或 includes("./|")
         if (TryGetPathCompletionContext(prefix, out string partialPath))

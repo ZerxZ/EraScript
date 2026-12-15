@@ -11,6 +11,18 @@ namespace EraScript.Parsing;
 /// </summary>
 internal static class ErcXmakeDesugarer
 {
+    internal static CallExpr? DirectCall(EraDecl declaration) => declaration is TopLevelStmtDecl
+    {
+        IsExport: false,
+        Statement: ExprStmt
+        {
+            Expression: CallExpr
+            {
+                IsOptional: false, IsColonCall: false, TypeArguments: null, Callee: IdentExpr
+            } call
+        }
+    } ? call : null;
+
     private static EraExpr NormalizeSymbolicConfigExpr(EraExpr expr, HashSet<string> declaredConsts, bool recurseObjects = false)
     {
         switch (expr)
@@ -159,20 +171,7 @@ internal static class ErcXmakeDesugarer
 
         foreach (var decl in decls)
         {
-            if (decl is TopLevelStmtDecl
-                {
-                    IsExport: false,
-                    Statement: ExprStmt
-                    {
-                        Expression: CallExpr
-                        {
-                            IsOptional: false,
-                            IsColonCall: false,
-                            TypeArguments: null,
-                            Callee: IdentExpr callee,
-                        } call
-                    }
-                })
+            if (DirectCall(decl) is { Callee: IdentExpr callee } call)
             {
                 string name = callee.Name;
 
@@ -393,7 +392,7 @@ internal static class ErcXmakeDesugarer
                         pendingMapPairs ??= [];
                         pendingMapStartSpan ??= call.Span;
                         pendingMapEndSpan = call.Span;
-                        pendingMapPairs.Add(new ObjectEntry(false, mapKey, valExpr, call.Span));
+                        pendingMapPairs.Add(new ObjectEntry(false, mapKey, valExpr, call.Span) { KeySpan = call.Arguments[0].Value.Span });
                     }
                     else
                     {
@@ -408,7 +407,8 @@ internal static class ErcXmakeDesugarer
                 }
 
                 // 9. 通用正交动词代数：set_<key>(v, ...) / add_<key>(a, ...) / remove_<key>(a, ...)
-                if (name.StartsWith("set_", StringComparison.Ordinal) && name.Length > 4)
+                var operation = EraConfigVerbs.FieldOperation(name);
+                if (operation == "set")
                 {
                     string fieldKey = rules.ResolveFieldName(activeScope, name[4..]);
                     if (call.Arguments.Count == 0)
@@ -440,7 +440,7 @@ internal static class ErcXmakeDesugarer
                     continue;
                 }
 
-                if (name.StartsWith("add_", StringComparison.Ordinal) && name.Length > 4)
+                if (operation == "add")
                 {
                     if (call.Arguments.Count == 0)
                     {
@@ -462,7 +462,7 @@ internal static class ErcXmakeDesugarer
                     continue;
                 }
 
-                if (name.StartsWith("remove_", StringComparison.Ordinal) && name.Length > 7)
+                if (operation == "remove")
                 {
                     if (call.Arguments.Count == 0)
                     {

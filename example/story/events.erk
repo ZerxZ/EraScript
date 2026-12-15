@@ -1,0 +1,21 @@
+@EVENT("after_close", PRIORITY: 100, ONCE: true)
+@TAGS("NTR")
+@KOJO letter
+    aria: 这封信……是他留给另一个人的。
+
+@EVENT("after_close", PRIORITY: 50)
+@TAGS("纯爱")
+@KOJO walk
+    aria: 今天可以牵着你的手回家吗？
+
+@EVENT("after_close")
+@KOJO farewell
+    aria: 今天辛苦啦，明天见！
+
+@EVENT("morning")
+@KOJO morning
+    @RANDOM
+        @CASE [TAGS: ["纯爱", "日常"], WEIGHT: 3]
+            aria: 你喜欢的花，我摆在窗边了。
+        @CASE
+            aria: 早安，咖啡刚泡好。

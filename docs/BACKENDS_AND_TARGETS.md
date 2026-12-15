@@ -41,6 +41,8 @@ var luau  = compiler.Compile(source, "combat.ers", emitOptions: EraEmitOptions.F
   - 统一引擎接口：`new EraEngine(new LuaCSharpBackend(LuaTarget.Lua52)).UseCoreStd()`
 
 ### 2.2 `NuLuaBackend`（统一原生异步 Lua 5.4 & Luau，`EraScript.Runtime.NuLua`）
+
+[适配器](../src/EraScript.Runtime.NuLua/NuLuaBackend.cs)按状态类型串行创建原生回调闭包，避免多个 VM 同时初始化 NuLua 0.2.0 的委托缓存。锁只覆盖注册过程。不同 VM 的执行和等待可以独立进行，同一 VM 的调用仍应由宿主排队。验证见[并发注册与垃圾回收用例](../tests/EraScript.Tests/MultiBackendAndLuaTargetTests.cs)。
 - **底层**：`NuLua 0.2.0`（`nuskey8/NuLua` 统一高性能原生绑定，同一套 `ILuaState` 抽象同时支持原生 C Lua 5.4 与 Roblox Luau）。
 - **核心优势**：兼具原生 C / Luau VM 执行速度与 **原生异步挂起（`async ValueTask`）**，一条命令在 `LuaTarget.Lua54` 与 `LuaTarget.Luau` 之间切换。
 - **用法**：

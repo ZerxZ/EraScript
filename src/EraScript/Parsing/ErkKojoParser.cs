@@ -51,6 +51,23 @@ public static partial class ErkKojoParser
         public int RandomGroupCounter { get; set; }
         public DialogueCue? SpeakerBlock { get; set; }
         public HashSet<string> DialogueIds { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> StateNames { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> Aliases { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> DefaultExpressions { get; } = new(StringComparer.Ordinal);
+        public SectionLabels? Labels { get; set; }
+        public List<KojoLabelSite> LabelSites { get; } = [];
+        public List<KojoSectionSite> SectionSites { get; } = [];
+        public List<KojoAliasSite> AliasSites { get; } = [];
+        public int LoopDepth { get; set; }
+        public Dictionary<string, IReadOnlyList<EraParam>> Sections { get; } = new(StringComparer.Ordinal);
+        public List<(string Target, List<EraCallArg> Arguments, SourceSpan Span)> Calls { get; } = [];
+        public IReadOnlySet<string>? ParameterNames { get; set; }
+        public LocalScope? Locals { get; set; }
+        public List<KojoLocal> LocalSites { get; } = [];
+        public int SectionLine { get; set; }
+        public List<KojoCondition> Conditions { get; } = [];
+        public HashSet<string> EventTags { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public IReadOnlyList<string> FileTags { get; set; } = [];
         public List<KojoTextReference> TextReferences { get; } = [];
 
         public bool Eof => Index >= Lines.Count;
@@ -67,6 +84,8 @@ public static partial class ErkKojoParser
     {
         var rawLines = SplitLines(source);
         var state = new ParserState(filePath, rawLines, catalog);
+        ReadFileTags(state);
+        ReadSpeakerAliases(state);
         var decls = new List<EraDecl>();
         var textKeys = new HashSet<string>(StringComparer.Ordinal);
 
@@ -76,6 +95,22 @@ public static partial class ErkKojoParser
             if (state.Eof) break;
 
             var line = state.Current;
+
+            if (TryReadState(state.KojoRules, line.Trimmed, out var stateSource))
+            {
+                ReadState(state, line, stateSource, decls);
+                state.Index++;
+                continue;
+            }
+
+            if (IsAlias(state.KojoRules, line.Trimmed, out _))
+            {
+                if (line.Indent != 0)
+                    state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
+                        "@ALIAS 只能在文件顶层声明。", state.LineSpan(line)));
+                state.Index++;
+                continue;
+            }
 
             if (TryStripTextHeader(state.KojoRules, line.Trimmed, out var key))
             {
@@ -106,14 +141,26 @@ public static partial class ErkKojoParser
                     line.LineNumber,
                     state.CustomConfigKinds);
                 state.Diagnostics.AddRange(diags);
-                if (subFile is not null) decls.AddRange(subFile.Declarations);
+                if (subFile is not null)
+                {
+                    decls.AddRange(subFile.Declarations);
+                    foreach (var import in subFile.Declarations.OfType<ImportDecl>().Where(d => d.IsFragmentImport))
+                        RecordFragmentImport(state, line, import);
+                }
                 state.Index++;
                 continue;
             }
 
-            // 3. 特性行 @TALK(...) / @EVENT(...) / @COMMAND(...) 或宿主注册特性
+            // 3. 收集同一个段头的 @TAGS 和钩子，二者的书写顺序不限。
             if (IsAttributeLine(line.Trimmed, state.KojoRules, state.Catalog))
             {
+                if (line.Indent != 0)
+                {
+                    state.Diagnostics.Add(new("ERA100", DiagnosticSeverity.Error,
+                        "段落标签和钩子只能在文件顶层声明。", state.LineSpan(line)));
+                    state.Index++;
+                    continue;
+                }
                 var pendingAttrs = new List<EraAttribute>();
                 int attrStartLine = line.LineNumber;
 
@@ -155,6 +202,9 @@ public static partial class ErkKojoParser
 
                 if (LooksLikeCodeDecl(state.Current.Trimmed, state.KojoRules, state.Catalog))
                 {
+                    if (pendingAttrs.RemoveAll(a => IsTagDirective(state.KojoRules, a.Name)) > 0)
+                        state.Diagnostics.Add(new("ERA100", DiagnosticSeverity.Error,
+                            "@TAGS 只能标记 @KOJO 段落。", new SourceSpan(filePath, attrStartLine, 1, 1)));
                     ParseEmbeddedCodeDecl(state, pendingAttrs, decls);
                     continue;
                 }
@@ -208,12 +258,36 @@ public static partial class ErkKojoParser
                 state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
                     $"当前文件未声明 @TEXT {reference.Key}。", reference.Span));
 
+        for (int i = 0; i < decls.Count; i++)
+            if (decls[i] is FunctionDecl fn && (state.FileTags.Count > 0 || fn.Attributes.Count > 0))
+                decls[i] = BindEventTags(fn, state);
+
+        CheckFragmentNames(state, decls);
+        BindSectionCalls(state);
+
+        // 只有独立片段库可作为模块。混合剧本里的片段保持私有，导入不能触发开场或注册事件。
+        bool library = decls.Any(d => d is FunctionDecl { IsFragment: true }) &&
+            decls.All(d => d is KojoTextDecl or FunctionDecl { IsFragment: true });
+        if (library)
+            for (int i = 0; i < decls.Count; i++)
+                if (decls[i] is FunctionDecl fn) decls[i] = fn with { IsExport = true };
+
         if (decls.Count == 0 && state.Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))
             return (null, state.Diagnostics);
 
         var file = new EraScriptFile(filePath, decls, EraFileKind.Kojo)
         {
+            IsFragmentLibrary = library,
             HasKojoChoices = state.ChoiceGroupCounter > 0,
+            KojoSpeakerAliases = state.Aliases,
+            KojoAliasExpressions = state.DefaultExpressions,
+            KojoLabels = state.LabelSites.ToArray(),
+            KojoSections = state.SectionSites.ToArray(),
+            KojoAliases = state.AliasSites.ToArray(),
+            KojoLocals = state.LocalSites.OrderBy(site => site.Span.Line).ToArray(),
+            KojoFileTags = state.FileTags,
+            KojoEventTags = state.EventTags.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
+            KojoConditions = state.Conditions.ToArray(),
             KojoTextReferences = state.TextReferences.ToArray()
         };
         return (file, state.Diagnostics);
@@ -226,58 +300,20 @@ public static partial class ErkKojoParser
         int headerIndent = headerLine.Indent;
         state.Index++;
 
-        TryStripKojoHeader(state.KojoRules, headerLine.Trimmed, out string afterKw);
-        if (string.IsNullOrEmpty(afterKw))
+        if (ReadSectionHeader(state.KojoRules, headerLine.Trimmed, out var header) is { } error)
         {
-            state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, "'@KOJO' 后缺少段落名。", span));
+            state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, error, span));
             return null;
         }
 
-        int pos = 0;
-        while (pos < afterKw.Length && IsIdentChar(afterKw[pos])) pos++;
-        if (pos == 0)
-        {
-            state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, $"非法的口上段落名: '{afterKw}'。", span));
-            return null;
-        }
-
-        string kojoName = afterKw[..pos];
-        string rest = afterKw[pos..].Trim();
-
-        // 可选参数列表 (ctx) / (dmg: Chara)
-        var parameters = new List<EraParam>();
-        bool hasExplicitParams = false;
-        if (rest.StartsWith('('))
-        {
-            int closeParen = FindMatchingDelimiter(rest, 0, '(', ')');
-            if (closeParen < 0)
-            {
-                state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, "口上段落参数列表缺少闭合 ')'。", span));
-                return null;
-            }
-
-            string paramSource = rest[..(closeParen + 1)];
-            rest = rest[(closeParen + 1)..].Trim();
-            hasExplicitParams = true;
-
-            var (stubFile, stubDiags) = EraParser.ParseEraCode(
-                $"function __p{paramSource} {{}}",
-                state.FilePath,
-                EraFileKind.Script,
-                headerLine.LineNumber,
-                state.CustomConfigKinds);
-            state.Diagnostics.AddRange(stubDiags);
-            if (stubFile?.Declarations.FirstOrDefault() is FunctionDecl stubFn)
-            {
-                parameters.AddRange(stubFn.Parameters);
-            }
-        }
-
-        if (rest.StartsWith(':'))
-        {
-            rest = rest[1..].Trim();
-        }
-
+        var (kojoName, paramSource, rest, fragment, preset) = header;
+        TryStripKojoHeader(state.KojoRules, headerLine.Trimmed, out var source);
+        state.SectionSites.Add(new(kojoName, NameSpan(state, headerLine, source, kojoName), Declaration: true));
+        if (fragment && (leadingAttrs.Count != 0 || rest.Length != 0))
+            state.Diagnostics.Add(new EraDiagnostic(preset ? "ERA242" : "ERA100", DiagnosticSeverity.Error,
+                preset ? "@PRESET 不能绑定事件或钩子。" : "@FRAGMENT 不能绑定事件或钩子。", span));
+        bool hasExplicitParams = paramSource is not null;
+        var parameters = ParseParameters(paramSource, span, state.Diagnostics, state.CustomConfigKinds);
         var allAttrs = new List<EraAttribute>(leadingAttrs);
         if (!string.IsNullOrEmpty(rest))
         {
@@ -302,29 +338,46 @@ public static partial class ErkKojoParser
         }
 
         SkipBlankAndComments(state);
-        List<EraStmt> bodyStmts;
-        if (!state.Eof && state.Current.Indent > headerIndent)
+        if (state.StateNames.Contains(kojoName) || parameters.Any(p => state.StateNames.Contains(p.Name)))
+            state.Diagnostics.Add(new EraDiagnostic("ERA243", DiagnosticSeverity.Error,
+                "段落名或参数与 @STATE 同名，请使用不同名称。", span));
+        if (!state.Sections.TryAdd(kojoName, parameters))
+            state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, $"段落或片段 {kojoName} 重复声明。", span));
+        bool indented = !state.Eof && state.Current.Indent > headerIndent;
+        int bodyIndent = indented ? state.Current.Indent : headerIndent;
+        var labels = new SectionLabels(bodyIndent);
+        state.Labels = labels;
+        state.SectionLine = headerLine.LineNumber;
+        if (hasExplicitParams || state.StateNames.Count != 0)
         {
-            bodyStmts = ParseStatementsBlock(state, minIndent: state.Current.Indent, stopAtTopLevelSection: false);
+            var names = hasExplicitParams ? parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal) : [];
+            if (!preset) names.UnionWith(state.StateNames);
+            state.ParameterNames = names;
         }
-        else
-        {
-            bodyStmts = ParseStatementsBlock(state, minIndent: headerIndent, stopAtTopLevelSection: true);
-        }
+        var bodyStmts = ParseStatementsBlock(state, bodyIndent, stopAtTopLevelSection: !indented, preset: preset);
+        if (preset) ValidatePreset(state, parameters, bodyStmts, span);
 
+        state.Labels = null;
+        state.SectionLine = 0;
+        labels.CollectSites(state.LabelSites, headerLine.LineNumber);
+        bodyStmts = labels.Lower(bodyStmts, state.Diagnostics, span);
+        state.ParameterNames = null;
         // 仅段落自然结束才表示完成。分支、选项和循环结束后还要回到外层继续演出。
         if (!bodyStmts.Any(EndsSection))
         {
             var end = bodyStmts.Count == 0 ? span : bodyStmts[^1].Span;
             bodyStmts.Add(CompletedSection(end));
         }
-        return new FunctionDecl(allAttrs, false, kojoName, parameters, null, new BlockStmt(bodyStmts, span), span);
+        return new FunctionDecl(allAttrs, false, kojoName, parameters, null, new BlockStmt(bodyStmts, span), span) { IsFragment = fragment, IsPreset = preset };
     }
 
-    private static List<EraStmt> ParseStatementsBlock(ParserState state, int minIndent, bool stopAtTopLevelSection)
+    private static List<EraStmt> ParseStatementsBlock(ParserState state, int minIndent, bool stopAtTopLevelSection, bool preset = false)
     {
         var stmts = new List<EraStmt>();
         var rules = state.KojoRules;
+        using var scope = new LocalScope(state);
+        int regionStart = 0;
+        bool warnedUnreachable = false;
 
         while (!state.Eof)
         {
@@ -334,16 +387,48 @@ public static partial class ErkKojoParser
             var line = state.Current;
             if (line.Indent < minIndent) break;
 
+            if (IsFileTags(rules, line.Trimmed))
+            {
+                state.Diagnostics.Add(new("ERA100", DiagnosticSeverity.Error,
+                    "@FILE_TAGS 只能在文件开头声明一次，前面只允许注释和空行。", state.LineSpan(line)));
+                state.Index++;
+                continue;
+            }
+
             if (stopAtTopLevelSection && line.Indent == 0)
             {
                 if (TryStripKojoHeader(rules, line.Trimmed, out _) ||
                     TryStripTextHeader(rules, line.Trimmed, out _) ||
+                    IsAlias(rules, line.Trimmed, out _) ||
+                    TryReadState(rules, line.Trimmed, out _) ||
                     IsAttributeLine(line.Trimmed, rules, state.Catalog) ||
                     LooksLikeForbiddenConfigBlock(line.Trimmed, state.Catalog) ||
                     LooksLikeCodeDecl(line.Trimmed, rules, state.Catalog))
                 {
                     break;
                 }
+            }
+
+            if (preset && TryStripCallLine(rules, line.Trimmed, out var nested))
+            {
+                if (ParseCallOrJump(state, nested, isJump: false) is ExprStmt
+                    { Expression: CallExpr { Callee: IdentExpr, IsOptional: false, TypeArguments: null } call } invocation &&
+                    call.Arguments.All(arg => IsScalarLiteral(arg.Value) ||
+                        arg.Value is IdentExpr id && state.ParameterNames?.Contains(id.Name) == true))
+                    stmts.Add(invocation);
+                else
+                    state.Diagnostics.Add(new EraDiagnostic("ERA242", DiagnosticSeverity.Error,
+                        "组合预设请用 @CALL 预设名(形参或字面量)。", state.LineSpan(line)));
+                continue;
+            }
+
+            if (preset && EraInlineAction.ReadGroup(rules, line.Trimmed, state.ParameterNames) is not [_])
+            {
+                state.Diagnostics.Add(new EraDiagnostic("ERA242", DiagnosticSeverity.Error,
+                    "@PRESET 每行只允许一条行内演出指令或 @CALL 其他预设。需要台词或逻辑请用 @FRAGMENT。",
+                    state.LineSpan(line)));
+                state.Index++;
+                continue;
             }
 
             if (IsElseLine(rules, line.Trimmed) ||
@@ -353,11 +438,73 @@ public static partial class ErkKojoParser
                 break;
             }
 
+            if (IsAlias(rules, line.Trimmed, out _))
+            {
+                if (line.Indent != 0)
+                    state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
+                        "@ALIAS 只能在文件顶层声明。", state.LineSpan(line)));
+                state.Index++;
+                continue;
+            }
+
             if (TryStripTextHeader(rules, line.Trimmed, out _))
             {
                 state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
                     "@TEXT 只能在文件顶层声明。", state.LineSpan(line)));
                 state.Index++;
+                continue;
+            }
+
+            if (state.Labels is { } labels && line.Indent == labels.Indent)
+                labels.RootIndex = stmts.Count;
+            if (rules.TryStripDirective(line.Trimmed, EraKojoDirectiveKind.Label, out var label, allowEmptyTail: true))
+            {
+                if (state.Labels is null || state.Labels.Indent != line.Indent)
+                    state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
+                        "@LABEL 只能写在段落或片段正文的第一层。", state.LineSpan(line)));
+                else state.Labels.Declare(label, state.LineSpan(line), state.Diagnostics);
+                regionStart = stmts.Count;
+                warnedUnreachable = false;
+                state.Index++;
+                continue;
+            }
+
+            if (rules.TryStripDirective(line.Trimmed, EraKojoDirectiveKind.Fragment, out _, allowEmptyTail: true) ||
+                rules.TryStripDirective(line.Trimmed, EraKojoDirectiveKind.Preset, out _, allowEmptyTail: true))
+            {
+                state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, "@FRAGMENT 和 @PRESET 只能在文件顶层声明。", state.LineSpan(line)));
+                state.Index++;
+                continue;
+            }
+
+            if (rules.TryStripDirective(line.Trimmed, EraKojoDirectiveKind.EventTags, out _,
+                allowEmptyTail: true, extraDelimiter: '('))
+            {
+                state.Diagnostics.Add(new("ERA100", DiagnosticSeverity.Error,
+                    "@TAGS 只能写在 @KOJO 段头，例如 @TAGS(\"纯爱\", \"日常\")。", state.LineSpan(line)));
+                state.Index++;
+                continue;
+            }
+            if (TryReadState(rules, line.Trimmed, out _))
+            {
+                state.Diagnostics.Add(new EraDiagnostic("ERA243", DiagnosticSeverity.Error,
+                    "@STATE 必须在文件开头、段落之外声明。", state.LineSpan(line)));
+                state.Index++;
+                continue;
+            }
+
+            // 标签可能是另一条路线的入口。每段连续的不可达正文只标第一行。
+            if (!warnedUnreachable && stmts.Count > regionStart && EndsBlock(stmts[^1]))
+            {
+                state.Diagnostics.Add(new EraDiagnostic("ERA245", DiagnosticSeverity.Warning,
+                    "前面的指令已离开当前块，这里的内容不会执行。", state.LineSpan(line)));
+                warnedUnreachable = true;
+            }
+
+            if (TryReadLocal(rules, line.Trimmed, out var declaration, out var source))
+            {
+                state.Index++;
+                if (scope.Parse(line, declaration, source) is { } local) stmts.Add(local);
                 continue;
             }
 
@@ -394,6 +541,9 @@ public static partial class ErkKojoParser
 
             if (IsBreakLine(rules, line.Trimmed))
             {
+                if (state.LoopDepth == 0)
+                    state.Diagnostics.Add(new EraDiagnostic("ERA240", DiagnosticSeverity.Error,
+                        "@BREAK 只能在 @WHILE 循环中使用。", state.LineSpan(line)));
                 stmts.Add(new BreakStmt(state.LineSpan(line)));
                 state.Index++;
                 continue;
@@ -401,6 +551,9 @@ public static partial class ErkKojoParser
 
             if (IsContinueLine(rules, line.Trimmed))
             {
+                if (state.LoopDepth == 0)
+                    state.Diagnostics.Add(new EraDiagnostic("ERA240", DiagnosticSeverity.Error,
+                        "@CONTINUE 只能在 @WHILE 循环中使用。", state.LineSpan(line)));
                 stmts.Add(new ContinueStmt(state.LineSpan(line)));
                 state.Index++;
                 continue;
@@ -457,7 +610,8 @@ public static partial class ErkKojoParser
 
         // Lua 要求 return 位于块末尾。保留提前退场后的原稿，供编辑器和翻译提取使用。
         for (int i = 0; i + 1 < stmts.Count; i++)
-            if (stmts[i] is ReturnStmt early) stmts[i] = new BlockStmt([early], early.Span);
+            if (stmts[i] is ReturnStmt or BreakStmt or ContinueStmt)
+                stmts[i] = new BlockStmt([stmts[i]], stmts[i].Span);
 
         return stmts;
     }

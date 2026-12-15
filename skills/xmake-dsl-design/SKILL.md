@@ -109,6 +109,8 @@ The character fragment expects definitions for all referenced talents. Add the d
 
 Use `[EraConfig]` on the host model, `[EraConfigField]` for symbolic or collection behavior, `[EraConfigCompositeVerb]` for a multi-field update and `[EraConfigMapVerb]` for an individual map entry. Apply `RegisterToCatalog` before parsing. Check both AST hydration and completion against the same descriptor. For `mod.erc`, pass plain IDs to `add_dependencies`. Structured dependency requirements belong in `mod.json`.
 
+Use `[EraAllowedValues]` for closed choices and `[EraReference]` to link an ID to a configuration kind. Check references after defaults, inheritance and removals. For `set_ingredient(tea, 2)` on a dictionary, the property takes `[EraReference("item", MapKey = true)]`. The amount is the map value. Use `ers schema item` for built-in verbs.
+
 ## Anti-Patterns to Avoid
 
 - **Imperative handle threading**: avoid repeating `Workspace.set_*(ws, ...)` in new `build.ers`

@@ -7,6 +7,49 @@ namespace EraScript.Tests;
 
 public sealed class GeneratorDriverTests
 {
+    [Fact]
+    public void LocalizationChangeInvalidatesTheGeneratedField()
+    {
+        const string input = """
+            [EraConfig("menu")] public partial class Menu {
+                [EraConfigField(Localized = false)] public string Name { get; set; } = "";
+            }
+            """;
+        var first = Compile(input);
+        var driver = Driver(new EraConfigGenerator()).RunGenerators(first);
+        Assert.Contains("Localized = false", Assert.Single(driver.GetRunResult().GeneratedTrees).GetText().ToString());
+        var changed = first.ReplaceSyntaxTree(first.SyntaxTrees.Single(),
+            Compile(input.Replace("false", "true")).SyntaxTrees.Single());
+        driver = driver.RunGeneratorsAndUpdateCompilation(changed, out var output, out _);
+        Assert.Contains("Localized = true", Assert.Single(driver.GetRunResult().GeneratedTrees).GetText().ToString());
+        Assert.DoesNotContain(output.GetDiagnostics(), item => item.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Theory]
+    [InlineData("item", "location")]
+    [InlineData("small", "large")]
+    [InlineData("false", "true")]
+    public void FieldRulesOnlyInvalidateTheEditedDescriptor(string from, string to)
+    {
+        const string input = """
+            [EraConfig] public partial class Shipment {
+                [EraReference("item", AllowEmptyCatalog = false)] public string? Gift { get; set; }
+                [EraAllowedValues("small", "medium")] public string? Size { get; set; }
+            }
+            [EraConfig] public partial class Untouched { public int Price { get; set; } }
+            """;
+        var first = Compile(input);
+        var driver = Driver(new EraConfigGenerator()).RunGenerators(first);
+        var changed = first.ReplaceSyntaxTree(first.SyntaxTrees.Single(),
+            Compile(input.Replace(from, to)).SyntaxTrees.Single());
+        var result = Assert.Single(driver.RunGeneratorsAndUpdateCompilation(changed, out var output, out _).GetRunResult().Results);
+        var reasons = result.TrackedOutputSteps.Values.SelectMany(s => s).SelectMany(s => s.Outputs)
+            .Select(o => o.Reason).ToArray();
+        Assert.Single(reasons, r => r == IncrementalStepRunReason.Cached);
+        Assert.Single(reasons, r => r == IncrementalStepRunReason.Modified);
+        Assert.DoesNotContain(output.GetDiagnostics(), item => item.Severity == DiagnosticSeverity.Error);
+    }
+
     private static readonly MetadataReference[] References =
         ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
         .Append(typeof(EraCompiler).Assembly.Location)
@@ -32,6 +75,15 @@ public sealed class GeneratorDriverTests
     [InlineData("ERAGEN006", "[EraSerializable] public class Broken { private Broken() {} }")]
     [InlineData("ERAGEN007", "[EraKojoLibrary] public static partial class Broken { [EraKojoCommand(\"FADE\")] public static void A() {} [EraKojoCommand(\"FADE\")] public static void B() {} }")]
     [InlineData("ERAGEN008", "[EraSerializable] public class Broken { public int[,] Matrix {get;set;} = new int[1,2]; }")]
+    [InlineData("ERAGEN009", "[EraConfig] public partial class Broken { [EraRange(5, 2)] public int Cost {get;set;} }")]
+    [InlineData("ERAGEN009", "[EraConfig] public partial class Broken { [EraRange(1, 5)] public bool Cost {get;set;} }")]
+    [InlineData("ERAGEN009", "[EraConfig] public partial class Broken { [EraLength(-1, 5)] public string? Name {get;set;} }")]
+    [InlineData("ERAGEN009", "[EraConfig] public partial class Broken { [EraElementRange(1, 5)] public int Cost {get;set;} }")]
+    [InlineData("ERAGEN009", "[EraConfig] public partial class Broken { [EraReference(\"item\")] public int Cost {get;set;} }")]
+    [InlineData("ERAGEN009", "[EraConfig] public partial class Broken { [EraReference(\"item\", MapKey = true)] public string? Text {get;set;} }")]
+    [InlineData("ERAGEN009", "[EraConfig] public partial class Broken { [EraReference(\"item\"), EraReference(\"flag\")] public string? Text {get;set;} }")]
+    [InlineData("ERAGEN009", "[EraConfig] public partial class Broken { [EraAllowedValues(\"ABC\", \"abc\", IgnoreCase = true)] public string? Text {get;set;} }")]
+    [InlineData("ERAGEN009", "[EraConfig] public partial class Broken { [EraAllowedValues] public string? Text {get;set;} }")]
     public void InvalidDeclarationsPointAtHostSource(string code, string source)
     {
         var compilation = Compile(source);
@@ -98,6 +150,24 @@ public sealed class GeneratorDriverTests
         var after = Assert.Single(driver.GetRunResult().GeneratedTrees).GetText().ToString();
         Assert.NotEqual(typed, after);
         Assert.Contains("Effect =", after);
+        Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void InlinePermissionAloneInvalidatesTheCommandDescriptor()
+    {
+        const string input = """
+            [EraKojoLibrary] public static partial class Sound {
+                [EraKojoCommand("DING", AllowInline = false)]
+                public static void Ding() {}
+            }
+            """;
+        var first = Compile(input);
+        var driver = Driver(new EraKojoGenerator()).RunGenerators(first);
+        var changed = first.ReplaceSyntaxTree(first.SyntaxTrees.Single(),
+            Compile(input.Replace("false", "true")).SyntaxTrees.Single());
+        driver = driver.RunGeneratorsAndUpdateCompilation(changed, out var output, out _);
+        Assert.Contains("AllowInline = true", Assert.Single(driver.GetRunResult().GeneratedTrees).GetText().ToString());
         Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
     }
 

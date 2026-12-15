@@ -23,6 +23,9 @@ public sealed partial class EraLspFeatures
 
         foreach (var (_, targetPath) in doc.ResolvedImportPaths)
         {
+            // ERK 片段按显式导入的名称绑定。不能从同库顺带找到未导入的同名段落。
+            if (doc.FileKind == EraFileKind.Kojo && targetPath.EndsWith(".erk", StringComparison.OrdinalIgnoreCase))
+                continue;
             if (targetPath.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
             {
                 var luaLoc = FindSymbolInLuaFile(targetPath, name);
@@ -207,27 +210,6 @@ public sealed partial class EraLspFeatures
         if (_workspace.Games.TryGetValue(key, out info)) return true;
         info = null;
         return false;
-    }
-
-    private static bool TryGetWordRangeAt(string line, int col, out string word, out int start, out int end)
-    {
-        col = Math.Clamp(col, 0, line.Length);
-        if (col == line.Length && col > 0 && IsIdentChar(line[col - 1])) col--;
-        else if (col > 0 && col < line.Length && !IsIdentChar(line[col]) && IsIdentChar(line[col - 1])) col--;
-
-        if (col >= line.Length || !IsIdentChar(line[col]))
-        {
-            word = "";
-            start = end = col;
-            return false;
-        }
-
-        start = col;
-        while (start > 0 && IsIdentChar(line[start - 1])) start--;
-        end = col + 1;
-        while (end < line.Length && IsIdentChar(line[end])) end++;
-        word = line[start..end];
-        return word.Length > 0;
     }
 
     private static bool TryGetStringLiteralAt(string line, int col, out string value)

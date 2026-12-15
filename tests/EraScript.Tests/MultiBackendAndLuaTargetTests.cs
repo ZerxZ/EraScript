@@ -11,6 +11,31 @@ namespace EraScript.Tests;
 
 public sealed class MultiBackendAndLuaTargetTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NuLuaCallbacksSurviveCollectionAfterConcurrentRegistration(bool luau)
+    {
+        var backends = Enumerable.Range(0, 8).Select(_ => luau
+            ? (IEraLuaBackend)NuLuaBackend.CreateLuau() : NuLuaBackend.CreateLua54()).ToArray();
+        try
+        {
+            Parallel.For(0, backends.Length, i =>
+                backends[i].RegisterFunction("host_id", (_, _) => ValueTask.FromResult<object?>(i)));
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            for (int i = 0; i < backends.Length; i++)
+            {
+                var values = await backends[i].ExecuteLuaAsync("return host_id()", "callbacks.lua");
+                Assert.Equal(i, Convert.ToInt32(Assert.Single(values)));
+            }
+        }
+        finally
+        {
+            foreach (var backend in backends) backend.Dispose();
+        }
+    }
+
     [Fact]
     public void LuaTargets_EmitStandardSpecificIdioms_For_Lua51_LuaJIT_Lua52_Lua53_Lua54_And_Luau()
     {

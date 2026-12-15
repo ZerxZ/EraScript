@@ -1,3 +1,4 @@
+using EraScript.Attributes;
 using EraScript.Kojo;
 using EraScript.Parsing;
 using DialogueCue = EraScript.Parsing.ErkKojoParser.DialogueCue;
@@ -6,13 +7,16 @@ namespace EraScript.Visual;
 public static partial class ErkVisualCodec
 {
     private static DialogueCue Voice(ErkVisualBlock block, DialogueCue? parent, ErkVisualDocument doc) =>
-        new DialogueCue(block.Speaker ?? "", block.Expression ?? "").Resolve(parent, doc.BoundCharacter ?? "self");
+        new DialogueCue(block.Speaker ?? "", block.Expression ?? "").Resolve(parent, doc.BoundCharacter ?? "self", doc.SpeakerAliases, doc.AliasExpressions);
 
     public static VisualFlowGraph BuildFlowGraph(ErkVisualDocument doc)
     {
         var graph = new VisualFlowGraph();
         int nodeSeq = 0;
         int rowCursor = 0;
+        var rules = doc.SourceCatalog?.KojoCatalog ?? EraBuiltInKojo.DefaultCatalog;
+        var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+        var jumps = new List<(string Node, string Target)>();
 
         string AddNode(string kind, string title, string subtitle, string? blockId, string? speaker, string? expr, int line, int col, int row)
         {
@@ -47,6 +51,15 @@ public static partial class ErkVisualCodec
                     case "comment":
                         continue;
 
+                    case "label":
+                    {
+                        string id = AddNode("label", "#" + blk.Text, "", blk.Id, null, null, blk.Line, col, rowCursor++);
+                        labels[blk.Text ?? ""] = id;
+                        ConnectAll(graph, tails, id);
+                        tails = [(id, null, "next")];
+                        break;
+                    }
+
                     case "speaker":
                         tails = BuildChain(blk.Body ?? [], tails, col, Voice(blk, speaker, doc));
                         break;
@@ -71,9 +84,13 @@ public static partial class ErkVisualCodec
                     case "action":
                     case "action_block":
                     {
-                        string nid = AddNode("action", "@DO 动作", Truncate((blk.Code ?? "").Replace('\n', ' '), 26), blk.Id, null, null, blk.Line, col, rowCursor++);
+                        string code = blk.Code ?? "";
+                        bool jump = rules.TryStripDirective(code, EraKojoDirectiveKind.SectionJump, out string target);
+                        string nid = AddNode("action", jump ? "@JUMP" : "演出", Truncate(code.Replace('\n', ' '), 26),
+                            blk.Id, null, null, blk.Line, col, rowCursor++);
                         ConnectAll(graph, tails, nid);
-                        tails = [(nid, null, "next")];
+                        if (jump && target.StartsWith('#')) jumps.Add((nid, target[1..]));
+                        tails = jump ? [] : [(nid, null, "next")];
                         break;
                     }
 
@@ -85,11 +102,24 @@ public static partial class ErkVisualCodec
                         break;
                     }
 
+                    case "while" when blk.Branches is [var loop]:
+                    {
+                        string id = AddNode("while", "@WHILE 循环", Truncate(loop.Condition ?? "", 26),
+                            blk.Id, null, null, blk.Line, col, rowCursor++);
+                        ConnectAll(graph, tails, id);
+                        var returns = BuildChain(loop.Blocks, [(id, "满足", "true")], col, speaker);
+                        ConnectAll(graph, returns, id);
+                        tails = [(id, "不满足", "false")];
+                        break;
+                    }
+
+                    case "random":
                     case "condition":
                     {
                         var branches = blk.Branches ?? [];
-                        string condTitle = branches.FirstOrDefault()?.Condition ?? "条件判断";
-                        string condId = AddNode("condition", "@IF 条件分支", Truncate(condTitle, 26), blk.Id, null, null, blk.Line, col, rowCursor++);
+                        bool random = blk.Kind == "random";
+                        string condTitle = random ? $"{branches.Count} 项" : branches.FirstOrDefault()?.Condition ?? "条件判断";
+                        string condId = AddNode(blk.Kind, random ? "@RANDOM 随机池" : "@IF 条件分支", Truncate(condTitle, 26), blk.Id, null, null, blk.Line, col, rowCursor++);
                         ConnectAll(graph, tails, condId);
 
                         var nextTails = new List<(string, string?, string)>();
@@ -97,9 +127,10 @@ public static partial class ErkVisualCodec
                         for (int bi = 0; bi < branches.Count; bi++)
                         {
                             var br = branches[bi];
-                            bool isElse = string.IsNullOrWhiteSpace(br.Condition);
+                            bool isElse = !random && string.IsNullOrWhiteSpace(br.Condition);
                             if (isElse) hasElse = true;
-                            string edgeLabel = isElse ? "@ELSE" : (bi == 0 ? $"@IF {Truncate(br.Condition!, 18)}" : $"@ELSEIF {Truncate(br.Condition!, 16)}");
+                            string edgeLabel = random ? $"#{bi + 1} {br.CaseHeader}".TrimEnd() :
+                                isElse ? "@ELSE" : (bi == 0 ? $"@IF {Truncate(br.Condition!, 18)}" : $"@ELSEIF {Truncate(br.Condition!, 16)}");
                             int branchCol = col + bi;
                             if (br.Blocks.Count == 0)
                             {
@@ -112,7 +143,7 @@ public static partial class ErkVisualCodec
                             }
                         }
 
-                        if (!hasElse)
+                        if (!hasElse && !random)
                         {
                             nextTails.Add((condId, "不满足", "false"));
                         }
@@ -158,8 +189,12 @@ public static partial class ErkVisualCodec
             string attrSummary = sec.Attributes.Count > 0
                 ? string.Join(" ", sec.Attributes.Select(a => $"@{a.Name}"))
                 : "@KOJO";
-            string startId = AddNode("section", $"@KOJO {sec.Name}", attrSummary, sec.Id, doc.BoundCharacter, null, sec.StartLine, 0, rowCursor++);
+            string startId = AddNode("section", sec.Header + sec.Name, attrSummary, sec.Id, doc.BoundCharacter, null, sec.StartLine, 0, rowCursor++);
             BuildChain(sec.Blocks, [(startId, null, "next")], 0);
+            foreach (var (node, target) in jumps)
+                if (labels.TryGetValue(target, out string? id)) ConnectAll(graph, [(node, "#" + target, "jump")], id);
+            labels.Clear();
+            jumps.Clear();
             rowCursor++;
         }
 
@@ -184,6 +219,13 @@ public static partial class ErkVisualCodec
             charaDisplayNames is not null && charaDisplayNames.TryGetValue(key, out var display) && !string.IsNullOrWhiteSpace(display)
                 ? display
                 : key;
+
+        string Present(string text, int line)
+        {
+            var rules = doc.SourceCatalog?.KojoCatalog ?? EraBuiltInKojo.DefaultCatalog;
+            return EraInlineAction.Project(KojoTextTemplate.Preview(text, doc.Texts), rules, (code, _) =>
+                ApplyStageAction(doc, new ErkVisualBlock { Code = code, Line = line }, snap, stageChars, ResolveDisplayName), afterClearOnly: true);
+        }
 
         void WalkBlocks(List<ErkVisualBlock> blocks, string sectionName, DialogueCue? speaker = null)
         {
@@ -211,6 +253,7 @@ public static partial class ErkVisualCodec
                         {
                             Key = actor,
                             Position = stageChars.GetValueOrDefault(actor)?.Position,
+                            Appearance = stageChars.GetValueOrDefault(actor)?.Appearance ?? "default",
                             DisplayName = ResolveDisplayName(actor),
                             Expression = expr,
                             IsSpeaking = true,
@@ -224,7 +267,7 @@ public static partial class ErkVisualCodec
                     snap.SpeakerName = ErkKojoParser.PreviewDisplayName(blk.DialogueOptions)
                         ?? string.Join("、", speakers.Select(ResolveDisplayName));
                     snap.Expression = expr;
-                    snap.Text = KojoTextTemplate.Preview(blk.Text ?? "", doc.Texts);
+                    snap.Text = Present(blk.Text ?? "", blk.Line);
                     snap.IsNarration = false;
                     snap.ActiveChoices.Clear();
                 }
@@ -237,7 +280,7 @@ public static partial class ErkVisualCodec
                     snap.SpeakerKey = null;
                     snap.SpeakerName = null;
                     snap.Expression = null;
-                    snap.Text = KojoTextTemplate.Preview(ErkKojoParser.NarrationText(blk.Text ?? ""), doc.Texts);
+                    snap.Text = Present(ErkKojoParser.NarrationText(blk.Text ?? ""), blk.Line);
                     snap.IsNarration = true;
                     snap.ActiveChoices.Clear();
                 }
@@ -267,7 +310,7 @@ public static partial class ErkVisualCodec
                 }
 
                 // 若目标位于某个条件或选项分支内部，递归进入包含目标的那条分支
-                if (blk.Kind == "condition" && blk.Branches is not null)
+                if (blk.Kind is "condition" or "random" or "while" && blk.Branches is not null)
                 {
                     foreach (var br in blk.Branches)
                     {

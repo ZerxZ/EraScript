@@ -370,6 +370,7 @@ public static class EraTextMateGenerator
             {
                 Include("#comments"),
                 Include("#kojo-header"),
+                Include("#speaker-alias"),
                 Include("#text-block"),
                 Include("#import-directive"),
                 Include("#do-multiline"),
@@ -387,6 +388,11 @@ public static class EraTextMateGenerator
                 ["comments"] = Patterns(
                     MatchRule("comment.line.double-slash.erakojo", "^\\s*//.*$"),
                     MatchRule("comment.line.double-dash.erakojo", "^\\s*--.*$")),
+
+                ["speaker-alias"] = CaptureRule(
+                    $@"^(@(?:{Alt(spec.KojoAliasDirectives)}))\s+([\p{{L}}_]\w*)\s*=\s*([\p{{L}}_]\w*)(?:\.([\p{{L}}_]\w*))?\s*$",
+                    ("1", "keyword.control.alias.erakojo"), ("2", "entity.name.type.class.speaker.erakojo"),
+                    ("3", "entity.name.type.class.speaker.erakojo"), ("4", "entity.name.function.expression.erakojo")),
 
                 ["text-block"] = Patterns(
                     CaptureRule($"^(@(?:{Alt(spec.KojoTextDirectives)}))\\s+([\\w.]+)\\s*[:：]\\s*(.*)$",
@@ -420,7 +426,7 @@ public static class EraTextMateGenerator
                 ["kojo-header"] = Patterns(
                     new Dictionary<string, object>
                     {
-                        ["match"] = "^\\s*(@KOJO)\\s+([A-Za-z_][A-Za-z0-9_]*)(.*)$",
+                        ["match"] = $@"^\s*(@(?:{Alt(spec.KojoSections)}))\s+([\p{{L}}_]\w*)(.*)$",
                         ["captures"] = new Dictionary<string, object>
                         {
                             ["1"] = new Dictionary<string, object> { ["name"] = "keyword.control.section.erakojo" },

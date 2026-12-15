@@ -24,7 +24,29 @@ Write `aria.smile:` on its own line and indent one spoken line per turn. Use `ar
 
 A trailing ` [ID: cafe.welcome]` keeps the translation key stable across text edits. The [optional player](src/EraScript/Kojo/Playback/EraDialoguePlayer.cs) uses the ID as a voice key unless `VOICE` overrides it. Use `[-]` or `[PAUSE]` for an explicit click and `[WAIT 0.3]` for a timed delay. A final `[>]` skips the default end prompt while preserving explicit waits. In older scripts and translations, replace the old `[-]` with `[WAIT 0.25]` before replacing the old `[>]` with `[-]`. See the [host example](example/CafeDialogue.cs).
 
-Write `aria,leo.normal: Enjoy! [AS: Team]` for one shared line. `@CALL serve` can refer to a later section. `@CHOICE` filters hidden options and rejects locked answers. The [café host](example/CafeDialogue.cs) records displayed text and selected labels in a session backlog. Use `LOG: false` to omit one line from it.
+Write `aria,leo.normal: Enjoy! [AS: Team]` for one shared line. `@CALL serve(table_number: 3)` can refer to a later section. `@CHOICE` filters hidden options and rejects locked answers. The [café host](example/CafeDialogue.cs) records displayed text and selected labels in a session backlog. Use `LOG: false` to omit one line from it.
+
+Declare `@ALIAS Host = aria.smile` to give `Host:` a default expression. Jump to `@LABEL menu` with `@JUMP #menu` inside the same section. Place `[-][@VOICE bell]` inside a line to cue audio after confirmation. Use `{table_number}` inside `@FRAGMENT serve(table_number: int)`. Indent individual lines under `@RANDOM` for equal odds and pass `--seed 2026` to reproduce a preview. [EraVoiceResolver](src/EraScript/Kojo/Playback/EraVoiceResolver.cs) checks locale parents and a fallback language using the host’s resource lookup.
+
+Use `ers preview` with `--set` and `--choose` to explore a route without running Lua. [EraDialogueCursor](src/EraScript/Kojo/Playback/EraDialogueCursor.cs) saves the next step and read status. Automatic reading replaces only the implicit end prompt. Explicit pauses still require input.
+
+Import a [fragment library](example/content/kojo/aria/counter.erk) with `@IMPORT { counter, focus } FROM "./counter.erk"`. The [opening scene](example/content/kojo/aria/opening.erk) calls `@CALL counter(actor: "aria")` and groups independent actions with `[@SHOW leo smirk right & @ANIMATE aria nod 0.3 & @STOP_VOICE]`. [EraStageTimeline](src/EraScript/Kojo/Playback/EraStageTimeline.cs) restores a completed line’s presentation. Call `Seal()` before committing a choice or reward. Bundles containing fragment libraries require an ERAB v3 reader.
+
+Use `@SCENE starlight_counter fade 1.2` to change backgrounds and `@ANIMATE aria nod 0.3` for a one-shot gesture. Pass `--timeline opening.html` to [ers preview](docs/LSP_AND_DEBUGGER.md) to inspect the selected route offline. [Stage bookmarks](docs/CSHARP_INTEROP.md) restore the last completed line and its background without replaying gestures.
+
+Declare `@LET cups = 2` inside a section, use `{cups}` in dialogue and test `@IF cups > 0`. Update the nearest visible local with `@SET cups = cups - 1`. Each branch, speaker block and loop iteration has its own scope. The compiler checks boolean conditions and reports assignments to unknown locals.
+
+Declare `@STATE visits = 0` at the top of each chapter that uses the counter. Update it with `@SET visits = visits + 1`. Chapters on the same VM share progress. The [two-chapter example](example/README.md#跨章节试走) uses `--state-out` and `--state-in` to carry a snapshot across previews. Its [stage library](example/story/stage.erk) composes presets with `@CALL`. Diagnostics flag recursive presets, unconditional section cycles and unreachable dialogue.
+
+The [café preset](example/content/kojo/aria/counter.erk) pairs `@MOVE` with `@CAMERA` in a declarative `@PRESET`. Use `@CALL focus("leo", "right")` to stage the next speaker. Add `--resources example/stage-resources.json` to preview to check [resource keys](example/stage-resources.json) in literal cues across branches and in bound cues on the selected route.
+
+Repeat `--locale` to check several languages in one pass. Each key is checked in the requested language, its parents, the optional `--fallback-locale` and its parents, then the neutral catalog. See the [manifest format](docs/LSP_AND_DEBUGGER.md#静态资源检查).
+
+Run `ers i18n status source.json ja.json` for coverage or `diff` for individual changes. Use `ers i18n sync source.json ja.json --out build/ja.json --review build/review.json` to preserve prior work for review. `ers i18n check source.json ja.json` requires complete translations. Add `--allow-missing` for a partial pack. [Translation workflow](docs/GENERATORS_AND_LOCALIZATION.md#增量维护译文)
+
+Use `ers i18n resolve` to combine translation packs by key. The [Japanese and English example](example/README.md#合并语言包) keeps source text when all translations are missing.
+
+Use `mei.smile:` on dialogue and `@FACE leo normal` for a listener. `@LOOK aria apron` changes the actor’s appearance independently. Add `--branches branches.html` to [preview](docs/LSP_AND_DEBUGGER.md) for a filterable report of conditions, hidden and locked choices, random draws and unvisited branches.
 
 
 A `@KOJO` section ends at its last line. Use `@RETURN` for an early exit. Both return `true`, so hosts using `stopOnHandled: true` stop there. Use `@RETURN false` to pass control to the next handler. The [stage components](src/EraScript/Kojo/Stage/) register cast, captions, timing and audio separately. See the [café host](example/CafeDirections.cs) for a working integration.
@@ -34,6 +56,10 @@ A `@KOJO` section ends at its last line. Use `@RETURN` for an early exit. Both r
 ## Highlights
 
 The [language server](docs/LSP_AND_DEBUGGER.md) resolves imports against unsaved Era documents for completion and navigation. Editing an export refreshes diagnostics in open files that depend on it. Completion, hover and signature help use the same registered descriptors. Custom configuration keys support navigation and rename across declarations and explicit inheritance references.
+
+When you open just the content folder, the bundled VS Code server loads typed fields, snippets and constraints from the nearest [`erascript.schema.json`](tooling/vscode-erascript/README.md#editing-custom-configuration). Without a schema it can still recognize custom block names from indented field calls.
+
+In the [first chapter](example/story/first.erk), use Go to Definition on `welcome`, rename the preset across importing chapters, or request a quick fix for a missing import. Stage commands use the nearest `stage-resources.json` inside the workspace. Add custom speaker kinds with `erascript.actorConfigKinds`. See the [editing guide](docs/LSP_AND_DEBUGGER.md#剧本导航与快速修复).
 
 - **Modern C# + JS/TS + YueScript + Jai Syntax**:
   - `function`, `@Attribute` decorator hooks, primary-constructor `class`, immutable `record` + `with { ... }`, compile-time `interface`, `enum`, null-safety & control-flow narrowing (`?.`, `??`, `??=`), slices & from-end indexing (`[^1]`, `[1..4]`).
@@ -50,6 +76,7 @@ The [language server](docs/LSP_AND_DEBUGGER.md) resolves imports against unsaved
 - **Roslyn generators**. Reference `EraScript.Generators` as an analyzer. Apply generated `RegisterToCatalog` methods to each compiler catalog before parsing.
   - `[EraModule]`, `[EraGlobal]` and `[EraHostType]` generate callable bindings or table proxies. `[EraSerializable]` generates a registered `IEraFormatter<T>`.
   - `[EraConfig]` supplies Xmake desugaring rules, typed list and map readers, literal range checks and editor metadata. `FromConfigDecl` preserves list order and duplicates. Use `LoadConfigAsync` for same-file inheritance and `EraWorkspace` for cross-file references. `[EraKojoHook]` normalizes names and provides `FromAttribute`.
+  - `[EraAllowedValues]` defines string choices. `[EraReference]` identifies entity keys in scalars, lists or either side of a map. Run `ers schema [kind]` for the [built-in reference](docs/CONFIG_REFERENCE.md) or add `--json`. Use `EraConfigDocumentation` with the host catalog to include custom types.
   - `[EraKojoLibrary]` describes commands, choice metadata and pacing tags. Install command implementations with `InstallToLua(rt.State)` or `InstallToBackend(engine.Backend)`. `EraCommonStageCommands` supplies schemas such as `@BGM` that require a host function. Implement and install the separate stage components to use `@SHOW` or `@CAPTION`. Custom extensions such as `@CUTIN` need the same registrations in the embedded language server.
 
 - **Native Lua Ecosystem Interop (EmmyLua, LuaLS & `.luarc.json` — zero `.d.ers`)**:
@@ -57,6 +84,7 @@ The [language server](docs/LSP_AND_DEBUGGER.md) resolves imports against unsaved
   - Emits inline EmmyLua/LuaLS annotations into compiled `.lua` files (`EmitLuaAnnotations = true`) and exports standard `---@meta` `.lua` + `.luarc.json` (`LuaAnnotationEmitter`).
 - **Multi-Format Localization**:
   - Round-trip codecs for ParaTranz JSON, GNU Gettext `.po`, RFC 4180 `.csv`, `.tsv`, and Godot 4 `.csv`, with `{placeholder}` and `[tag]` translation validation.
+  - Mark strings, list elements and map values with `[EraConfigField(Localized = true)]`. Set `Localized = false` to exclude an internal name. [EraConfigLocalization.Map](src/EraScript/Localization/EraConfigLocalization.cs) preserves the source tree when applying translations.
 - **Generated registries** group bindings by assembly or by an explicit `[EraRegistryGroup]`. Register the catalog and install the selected host instances separately. See [CafeRegistry](example/HostBindings.cs) and the [generator guide](docs/GENERATORS_AND_LOCALIZATION.md) for field constraints, immutable DTOs and diagnostics.
 
 ---

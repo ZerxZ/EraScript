@@ -10,24 +10,37 @@ namespace EraScript.Parsing;
 
 public static partial class ErkKojoParser
 {
-    private static IfStmt? ParseIfBlock(ParserState state, int baseIndent)
+    private static EraExpr? ParseCondition(ParserState state, SourceLine line, string text, string directive)
+    {
+        if (text.Length == 0)
+        {
+            state.Diagnostics.Add(new EraDiagnostic("ERA241", DiagnosticSeverity.Error,
+                $"{directive} 缺少布尔条件。", state.LineSpan(line)));
+            return null;
+        }
+        int offset = line.Raw.LastIndexOf(text, StringComparison.Ordinal);
+        var (expr, errors) = EraParser.ParseExpressionSnippet(new string(' ', Math.Max(0, offset)) + text,
+            state.FilePath, line.LineNumber);
+        state.Diagnostics.AddRange(errors);
+        if (expr != null) state.Conditions.Add(new(directive, expr, expr.Span));
+        return expr;
+    }
+
+    private static IfStmt? ParseIfBlock(ParserState state, int baseIndent, string? elseIf = null)
     {
         var rules = state.KojoRules;
         var ifLine = state.Current;
         var span = state.LineSpan(ifLine);
         state.Index++;
 
-        TryStripIf(rules, ifLine.Trimmed, out string condText);
+        string condText = elseIf ?? "";
+        if (elseIf == null) TryStripIf(rules, ifLine.Trimmed, out condText);
         if (condText.EndsWith(':'))
         {
             condText = condText[..^1].Trim();
         }
 
-        var (condExpr, condDiags) = EraParser.ParseExpressionSnippet(
-            condText,
-            state.FilePath,
-            ifLine.LineNumber);
-        state.Diagnostics.AddRange(condDiags);
+        var condExpr = ParseCondition(state, ifLine, condText, elseIf == null ? "@IF" : "@ELSEIF");
 
         // 条件表达式解析出错时仍继续吞并缩进体与配对的 @ELSEIF/@ELSE，避免孤立分支与卡死
         var thenStmts = ParseIndentedBody(state, baseIndent);
@@ -39,9 +52,7 @@ public static partial class ErkKojoParser
         {
             if (TryStripElseIf(rules, state.Current.Trimmed, out string elseIfCond))
             {
-                var next = state.Current;
-                state.Lines[state.Index] = next with { Trimmed = "@IF " + elseIfCond };
-                elseBranch = ParseIfBlock(state, baseIndent);
+                elseBranch = ParseIfBlock(state, baseIndent, elseIfCond);
             }
             else if (IsElseLine(rules, state.Current.Trimmed))
             {
@@ -140,6 +151,7 @@ public static partial class ErkKojoParser
             if (stubStmt is SwitchStmt { Cases.Count: > 0 } stubSw)
             {
                 var stubCase = stubSw.Cases[0];
+                if (stubCase.Guard is { } guard) state.Conditions.Add(new("@CASE WHEN", guard, caseSpan));
                 cases.Add(new SwitchCaseBranch(stubCase.Pattern, stubCase.Guard, caseBody, caseSpan));
             }
         }
@@ -147,169 +159,7 @@ public static partial class ErkKojoParser
         return subjectExpr is null ? null : new SwitchStmt(subjectExpr, isComplete, cases, span);
     }
 
-    private static List<EraStmt> ParseRandomBlock(ParserState state, int baseIndent)
-    {
-        var rules = state.KojoRules;
-        var randLine = state.Current;
-        var span = state.LineSpan(randLine);
-        state.Index++;
-        int groupId = ++state.RandomGroupCounter;
-
-        var branches = new List<(EraExpr? WeightExpr, EraExpr? WhenExpr, List<EraStmt> Body, SourceSpan Span)>();
-        SkipBlankAndComments(state);
-        if (state.Eof || state.Current.Indent <= baseIndent)
-        {
-            return [];
-        }
-
-        int caseIndent = state.Current.Indent;
-        while (!state.Eof)
-        {
-            SkipBlankAndComments(state);
-            if (state.Eof || state.Current.Indent < caseIndent) break;
-
-            var cl = state.Current;
-            if (cl.Indent != caseIndent || !TryStripCaseLine(rules, cl.Trimmed, out string caseRest)) break;
-
-            var caseSpan = state.LineSpan(cl);
-            state.Index++;
-
-            EraExpr? weightExpr = null;
-            EraExpr? whenExpr = null;
-            string meta = caseRest.TrimEnd(':').Trim();
-            if (meta.StartsWith('[') && meta.EndsWith(']'))
-            {
-                string inside = meta[1..^1].Trim();
-                var (objExpr, metaDiags) = EraParser.ParseExpressionSnippet(
-                    $"{{ {inside} }}",
-                    state.FilePath,
-                    cl.LineNumber);
-                state.Diagnostics.AddRange(metaDiags);
-                if (objExpr is ObjectLiteralExpr obj)
-                {
-                    foreach (var e in obj.Entries)
-                    {
-                        if (e.Key is not null &&
-                            rules.TryGetMetaKey(e.Key, EraKojoMetaTarget.RandomCase, out var metaDesc))
-                        {
-                            if (metaDesc.CanonicalKey == "weight") weightExpr = e.Value;
-                            else if (metaDesc.CanonicalKey == "when") whenExpr = e.Value;
-                        }
-                    }
-                }
-            }
-            else if (!string.IsNullOrEmpty(meta))
-            {
-                var (wExpr, wDiags) = EraParser.ParseExpressionSnippet(
-                    meta,
-                    state.FilePath,
-                    cl.LineNumber);
-                state.Diagnostics.AddRange(wDiags);
-                weightExpr = wExpr;
-            }
-
-            var body = ParseIndentedBody(state, caseIndent);
-            branches.Add((weightExpr, whenExpr, body, caseSpan));
-        }
-
-        if (branches.Count == 0) return [];
-
-        bool isSimpleUniform = branches.All(b => b.WeightExpr is null && b.WhenExpr is null);
-        if (isSimpleUniform)
-        {
-            string pickVar = $"__erk_rand_{groupId}";
-            var rngCall = new CallExpr(
-                new MemberExpr(new IdentExpr("Rng", span), "next_int", false, span),
-                [
-                    new EraCallArg(null, new IntLiteralExpr(0, span), span),
-                    new EraCallArg(null, new IntLiteralExpr(branches.Count, span), span),
-                ],
-                false,
-                span);
-            var swCases = branches
-                .Select((b, idx) => new SwitchCaseBranch(
-                    new ConstantPattern(new IntLiteralExpr(idx, b.Span), b.Span),
-                    null,
-                    b.Body,
-                    b.Span))
-                .ToArray();
-            return
-            [
-                new VarDeclStmt(true, pickVar, null, rngCall, span),
-                new SwitchStmt(new IdentExpr(pickVar, span), false, swCases, span),
-            ];
-        }
-
-        // 加权 / 带条件随机池：纯 EraScript 计算总权重 + Rng.next_int(0, total)
-        string totalVar = $"__erk_rw_{groupId}";
-        string rollVar = $"__erk_rp_{groupId}";
-        var stmts = new List<EraStmt>
-        {
-            new VarDeclStmt(false, totalVar, new SimpleTypeRef("int", span), new IntLiteralExpr(0, span), span),
-        };
-
-        foreach (var (w, cond, _, bSpan) in branches)
-        {
-            var weightVal = w ?? new IntLiteralExpr(1, bSpan);
-            var addStmt = new ExprStmt(new AssignExpr("+=", new IdentExpr(totalVar, bSpan), weightVal, bSpan), bSpan);
-            if (cond is not null)
-            {
-                stmts.Add(new IfStmt(cond, new BlockStmt([addStmt], bSpan), null, bSpan));
-            }
-            else
-            {
-                stmts.Add(addStmt);
-            }
-        }
-
-        var rollCall = new CallExpr(
-            new MemberExpr(new IdentExpr("Rng", span), "next_int", false, span),
-            [
-                new EraCallArg(null, new IntLiteralExpr(0, span), span),
-                new EraCallArg(null, new IdentExpr(totalVar, span), span),
-            ],
-            false,
-            span);
-
-        EraStmt? dispatchChain = null;
-        for (int i = branches.Count - 1; i >= 0; i--)
-        {
-            var (w, cond, body, bSpan) = branches[i];
-            var weightVal = w ?? new IntLiteralExpr(1, bSpan);
-            var ltCheck = new BinaryExpr("<", new IdentExpr(rollVar, bSpan), weightVal, bSpan);
-            EraExpr branchCond = cond is not null
-                ? new BinaryExpr("&&", cond, ltCheck, bSpan)
-                : ltCheck;
-
-            EraStmt? elsePart = null;
-            if (dispatchChain is not null)
-            {
-                var decStmt = new ExprStmt(new AssignExpr("-=", new IdentExpr(rollVar, bSpan), weightVal, bSpan), bSpan);
-                var guardedDec = cond is not null
-                    ? (EraStmt)new IfStmt(cond, new BlockStmt([decStmt], bSpan), null, bSpan)
-                    : decStmt;
-                elsePart = new BlockStmt([guardedDec, dispatchChain], bSpan);
-            }
-
-            dispatchChain = new IfStmt(branchCond, new BlockStmt(body, bSpan), elsePart, bSpan);
-        }
-
-        var innerBlock = new List<EraStmt>
-        {
-            new VarDeclStmt(false, rollVar, new SimpleTypeRef("int", span), rollCall, span),
-        };
-        if (dispatchChain is not null) innerBlock.Add(dispatchChain);
-
-        stmts.Add(new IfStmt(
-            new BinaryExpr(">", new IdentExpr(totalVar, span), new IntLiteralExpr(0, span), span),
-            new BlockStmt(innerBlock, span),
-            null,
-            span));
-
-        return stmts;
-    }
-
-    private static WhileStmt? ParseWhileBlock(ParserState state, int baseIndent)
+    private static EraStmt? ParseWhileBlock(ParserState state, int baseIndent)
     {
         var whileLine = state.Current;
         var span = state.LineSpan(whileLine);
@@ -318,23 +168,29 @@ public static partial class ErkKojoParser
         TryStripWhileLine(state.KojoRules, whileLine.Trimmed, out string condText);
         if (condText.EndsWith(':')) condText = condText[..^1].Trim();
 
-        var (condExpr, condDiags) = EraParser.ParseExpressionSnippet(
-            condText,
-            state.FilePath,
-            whileLine.LineNumber);
-        state.Diagnostics.AddRange(condDiags);
+        var condExpr = ParseCondition(state, whileLine, condText, "@WHILE");
 
+        int jumps = state.Labels?.JumpCount ?? 0;
+        state.LoopDepth++;
         var body = ParseIndentedBody(state, baseIndent);
-        return condExpr is null ? null : new WhileStmt(condExpr, new BlockStmt(body, span), span);
+        state.LoopDepth--;
+        if (condExpr is null) return null;
+        var loop = new WhileStmt(condExpr, new BlockStmt(body, span), span);
+        return state.Labels is { } labels && jumps != labels.JumpCount
+            ? SectionLabels.Propagate(loop) : loop;
     }
 
     private static ReturnStmt CompletedSection(SourceSpan span) => new(new BoolLiteralExpr(true, span), span);
 
-    private static bool EndsSection(EraStmt stmt) => stmt switch
+    private static bool EndsSection(EraStmt stmt) => EndsBlock(stmt, includeLoopExits: false);
+
+    private static bool EndsBlock(EraStmt stmt, bool includeLoopExits = true) => stmt switch
     {
         ReturnStmt => true,
-        BlockStmt block => block.Statements.Any(EndsSection),
-        IfStmt { ElseBranch: { } other } branch => EndsSection(branch.ThenBranch) && EndsSection(other),
+        BreakStmt or ContinueStmt => includeLoopExits,
+        BlockStmt block => block.Statements.Any(item => EndsBlock(item, includeLoopExits)),
+        IfStmt { ElseBranch: { } other } branch =>
+            EndsBlock(branch.ThenBranch, includeLoopExits) && EndsBlock(other, includeLoopExits),
         _ => false,
     };
 
@@ -363,6 +219,15 @@ public static partial class ErkKojoParser
             return null;
         }
 
+        if (trimmed.StartsWith('#'))
+        {
+            if (isJump && state.Labels is not null && IsSimpleIdent(trimmed[1..]))
+                return state.Labels.Jump(trimmed[1..], span, state.LoopDepth);
+            state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
+                "段内跳转写作 @JUMP #标签名。调用片段或其他段落请用 @CALL 名称。", span));
+            return null;
+        }
+
         string callExprText = trimmed.Contains('(') ? trimmed : $"{trimmed}()";
         string snippet = isJump ? $"return {callExprText}" : callExprText;
         var (stmt, diags) = EraParser.ParseStatementSnippet(
@@ -370,7 +235,17 @@ public static partial class ErkKojoParser
             state.FilePath,
             line.LineNumber);
         state.Diagnostics.AddRange(diags);
-        return stmt;
+        var expression = isJump ? (stmt as ReturnStmt)?.Value : (stmt as ExprStmt)?.Expression;
+        if (expression is not CallExpr { Callee: IdentExpr id } call) return stmt;
+
+        if (trimmed.StartsWith(id.Name, StringComparison.Ordinal) && state.ParameterNames?.Contains(id.Name) != true)
+            state.SectionSites.Add(new(id.Name, NameSpan(state, line, trimmed, id.Name)));
+
+        // 同文件的声明可能出现在后面，读完整个文件后再匹配签名。
+        var arguments = call.Arguments.ToList();
+        state.Calls.Add((id.Name, arguments, span));
+        var pending = call with { Arguments = arguments, KojoTransfer = span };
+        return isJump ? new ReturnStmt(pending, span) : new ExprStmt(pending, span);
     }
 
     private static List<EraStmt> ParseChoiceGroup(ParserState state, int baseIndent)
@@ -397,7 +272,8 @@ public static partial class ErkKojoParser
             var span = state.LineSpan(line);
             state.Index++;
 
-            var (customId, labelText, metaEntries) = ParseChoiceHeader(rest, line.LineNumber, span, state);
+            var (customId, labelText, metaEntries, tags) = ParseChoiceHeader(rest, line.LineNumber, span, state);
+            state.EventTags.UnionWith(tags);
             string choiceId = customId ?? $"choice_{optionSeq}";
             if (!seenChoiceIds.Add(choiceId))
             {
@@ -418,7 +294,7 @@ public static partial class ErkKojoParser
                 entries.Add(new ObjectEntry(false, "when", new BoolLiteralExpr(true, span), span));
             entries.AddRange(metaEntries);
 
-            optionObjects.Add(new ArrayElement(false, new ObjectLiteralExpr(entries, span)));
+            optionObjects.Add(new ArrayElement(false, new ObjectLiteralExpr(entries, span) { ChoiceTags = tags }));
 
             var body = ParseIndentedBody(state, baseIndent);
             branches.Add((choiceId, body, span));
@@ -450,82 +326,67 @@ public static partial class ErkKojoParser
         return result;
     }
 
-    private static (string? CustomId, string LabelText, List<ObjectEntry> MetaEntries) ParseChoiceHeader(
+    private static (string? CustomId, string LabelText, List<ObjectEntry> MetaEntries, IReadOnlyList<string> Tags) ParseChoiceHeader(
         string rest,
         int lineNumber,
         SourceSpan span,
         ParserState state)
     {
         var rules = state.KojoRules;
-        string? customId = null;
+        var (customId, label, inside) = SplitChoiceHeader(rest, rules);
         var metaEntries = new List<ObjectEntry>();
-
-        // 1. 可选前置显式 ID：? "solo" 独自迎战
-        if (rest.StartsWith('"'))
+        IReadOnlyList<string>? tags = null;
+        if (inside is not null)
         {
-            int closeQuote = FindClosingQuote(rest, 0);
-            if (closeQuote > 0 && closeQuote + 1 < rest.Length && char.IsWhiteSpace(rest[closeQuote + 1]))
+            var (objExpr, diags) = EraParser.ParseExpressionSnippet(
+                $"{{ {inside} }}",
+                state.FilePath,
+                lineNumber);
+            state.Diagnostics.AddRange(diags);
+            if (objExpr is ObjectLiteralExpr obj)
             {
-                customId = UnquoteIfWrapped(rest[..(closeQuote + 1)]);
-                rest = rest[(closeQuote + 1)..].Trim();
-            }
-        }
-
-        // 2. 可选尾随条件/锁定/宿主扩展元数据：[LOCK: ..., REASON: "...", WHEN: ..., COST: ...]
-        if (rest.EndsWith(']'))
-        {
-            int openBracket = FindMatchingOpeningBracketFromEnd(rest);
-            if (openBracket > 0 && char.IsWhiteSpace(rest[openBracket - 1]))
-            {
-                string inside = rest[(openBracket + 1)..^1].Trim();
-                if (rules.LooksLikeChoiceMetaBlock(inside))
+                foreach (var e in obj.Entries)
                 {
-                    rest = rest[..openBracket].Trim();
-                    var (objExpr, diags) = EraParser.ParseExpressionSnippet(
-                        $"{{ {inside} }}",
-                        state.FilePath,
-                        lineNumber);
-                    state.Diagnostics.AddRange(diags);
-                    if (objExpr is ObjectLiteralExpr obj)
+                    bool interpolate = false;
+                    string normKey;
+                    if (e.Key is not null &&
+                        rules.TryGetMetaKey(e.Key, EraKojoMetaTarget.Choice, out var metaDesc))
                     {
-                        foreach (var e in obj.Entries)
-                        {
-                            bool interpolate = false;
-                            string normKey;
-                            if (e.Key is not null &&
-                                rules.TryGetMetaKey(e.Key, EraKojoMetaTarget.Choice, out var metaDesc))
-                            {
-                                normKey = metaDesc.CanonicalKey;
-                                interpolate = metaDesc.InterpolateStringValue;
-                            }
-                            else
-                            {
-                                normKey = e.Key ?? "";
-                            }
+                        normKey = metaDesc.CanonicalKey;
+                        interpolate = metaDesc.InterpolateStringValue;
+                    }
+                    else
+                    {
+                        normKey = e.Key ?? "";
+                    }
 
-                            if (normKey == "id" && e.Value is StringLiteralExpr idStr)
-                            {
-                                customId = idStr.Value;
-                            }
-                            else if (interpolate &&
-                                     e.Value is StringLiteralExpr strLit &&
-                                     (strLit.Value.Contains("${", StringComparison.Ordinal) ||
-                                     strLit.Value.Contains("{#", StringComparison.Ordinal)))
-                            {
-                                metaEntries.Add(e with { Key = normKey, Value = BuildErkTextExpr(strLit.Value, span, state, metadata: true) });
-                            }
-                            else
-                            {
-                                metaEntries.Add(e with { Key = normKey });
-                            }
-                        }
+                    if (normKey == "tags")
+                    {
+                        if (tags != null)
+                            state.Diagnostics.Add(new("ERA100", DiagnosticSeverity.Error, "同一选项只能声明一次 TAGS。", e.Span));
+                        tags = ReadEventTags(e.Value, state.Diagnostics);
+                    }
+                    else if (normKey == "id" && e.Value is StringLiteralExpr idStr)
+                    {
+                        customId = idStr.Value;
+                    }
+                    else if (interpolate &&
+                             e.Value is StringLiteralExpr strLit &&
+                             (state.ParameterNames is { Count: > 0 } && strLit.Value.Contains('{') ||
+                              strLit.Value.Contains("${", StringComparison.Ordinal) ||
+                             strLit.Value.Contains("{#", StringComparison.Ordinal)))
+                    {
+                        metaEntries.Add(e with { Key = normKey, Value = BuildErkTextExpr(strLit.Value, span, state, metadata: true) });
+                    }
+                    else
+                    {
+                        metaEntries.Add(e with { Key = normKey });
                     }
                 }
             }
         }
 
-        string label = UnquoteIfWrapped(rest.Trim());
-        return (customId, label, metaEntries);
+        return (customId, label, metaEntries, tags ?? []);
     }
 
     private static EraStmt? ParseActionCommand(
@@ -543,8 +404,11 @@ public static partial class ErkKojoParser
         if (!parenthesized && cmd.ArgumentStyle != EraKojoArgumentStyle.Script)
         {
             // 台词和资源名直接构造字面量，正文中的引号和代码片段不会进入脚本解析器。
-            var args = cmd.ReadLiteralArguments(argsRest)
-                .Select(value => new EraCallArg(null, new StringLiteralExpr(value, span), span)).ToArray();
+            var literals = cmd.ReadLiteralArguments(argsRest);
+            if (cmd.AcceptsCount(literals.Length) && !EraStageCue.ValidTemplate(cmd.StageEffect, literals))
+                state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
+                    $"@{cmd.DirectiveName} {EraStageCue.InvalidArguments(cmd.StageEffect)}", span));
+            var args = literals.Select(value => new EraCallArg(null, BuildErkTextExpr(value, span, state, literalArgument: true), span)).ToArray();
             statement = new ExprStmt(new CallExpr(new IdentExpr(cmd.FunctionName, span), args, false, span), span);
         }
         else
@@ -558,10 +422,8 @@ public static partial class ErkKojoParser
 
         if (statement is ExprStmt { Expression: CallExpr call })
         {
-            var parameters = cmd.Signature.Parameters;
             int supplied = call.Arguments.Count;
-            if (supplied < parameters.Count(p => !p.Optional) ||
-                (!cmd.Signature.IsVariadic && supplied > parameters.Count))
+            if (!cmd.AcceptsCount(supplied))
             {
                 state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
                     $"@{cmd.DirectiveName} 的参数数量不正确，收到 {supplied} 个。{cmd.Signature}", span));
@@ -675,6 +537,11 @@ public static partial class ErkKojoParser
         var mapped = new List<EraAttribute>(attrs.Count);
         foreach (var a in attrs)
         {
+            if (IsTagDirective(rules, a.Name))
+            {
+                mapped.Add(a);
+                continue;
+            }
             string mappedName = rules.NormalizeHookName(
                 a.Name,
                 catalog?.KojoHookAttributes,

@@ -8,6 +8,15 @@ namespace EraScript.Example;
 /// <summary>控制台逐段输出台词。没有音频和输入设备时，将配音、等待等请求写入时间线。</summary>
 internal static class CafeDialogue
 {
+    // 控制台只展示宿主命中的资源名。游戏可以换成自己的音频资源目录。
+    private static string? FindVoice(string locale, string key) => (locale, key) switch
+    {
+        ("zh", "cafe.welcome") => "zh/cafe.welcome",
+        ("ja", "cafe.welcome") => "ja/cafe.welcome",
+        ("", "cafe.serve") => "cafe.serve",
+        _ => null
+    };
+
     internal static void Install(EraRuntime runtime, GuestProfile guest, CafeStageGlobals stage)
     {
         var timeline = stage.Timeline;
@@ -34,7 +43,12 @@ internal static class CafeDialogue
                 else if (step.Kind == EraDialogueStepKind.Delay)
                     timeline.Add($"停顿 {step.Seconds:G} 秒");
                 else if (step.Kind == EraDialogueStepKind.Voice)
-                    timeline.Add($"配音 {step.Value}");
+                {
+                    if (EraVoiceResolver.Resolve(step.Value, "zh-Hans", FindVoice) is { } voice)
+                        timeline.Add($"配音 {voice}");
+                }
+                else if (step.Action is { } action)
+                    timeline.Add($"行内演出 @{action.Directive} {string.Join(" ", action.Arguments)}".TrimEnd());
                 else if (step.Kind != EraDialogueStepKind.Confirm)
                     timeline.Add($"{step.Kind} {step.Value}".TrimEnd());
                 return ValueTask.CompletedTask;

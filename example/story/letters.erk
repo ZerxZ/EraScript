@@ -1,0 +1,12 @@
+@FILE_TAGS("NTR")
+
+@TEXT title: 未寄出的信
+
+@EVENT("letter_found", ONCE: true)
+@KOJO discovery
+    aria: 信封上写的名字，为什么不是我？
+
+@EVENT("letter_reply")
+@TAGS("日常")
+@KOJO reply
+    aria: 那封信还在抽屉里。我今天不想打开它。

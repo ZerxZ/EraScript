@@ -20,6 +20,8 @@ public sealed partial class LuaEmitter
             {
                 EmitStmt(stmt);
                 endsWithJump = stmt is ReturnStmt or BreakStmt or ContinueStmt;
+                // Lua 要求 return 位于块尾。保留诊断用的 AST，只省略同一块内已不可达的剧本语句。
+                if (endsWithJump && _fileKind == EraFileKind.Kojo) break;
             }
 
             if (!endsWithJump)
@@ -398,6 +400,12 @@ public sealed partial class LuaEmitter
 
     private void EmitAssignStmt(AssignExpr assign)
     {
+        if (assign is { IsStoryStateWrite: true, Target: IdentExpr state })
+        {
+            WriteLine($"__era_erk_set({Quote(state.Name)}, {EmitExpr(assign.Value)})", assign.Span);
+            return;
+        }
+
         string lhs = EmitExpr(assign.Target);
         string rhs = EmitExpr(assign.Value);
 
@@ -470,7 +478,8 @@ public sealed partial class LuaEmitter
             return;
         }
 
-        if (_options.Target.SupportsGoto())
+        // 剧本包可在 MoonSharp 上播放。其 goto 跨越循环局部变量会破坏栈，剧本复用结构化循环。
+        if (_options.Target.SupportsGoto() && _fileKind != EraFileKind.Kojo)
         {
             string contLabel = NextTemp("__era_cont");
             _loopControlStack.Push((contLabel, null));
@@ -493,7 +502,7 @@ public sealed partial class LuaEmitter
             return;
         }
 
-        // Lua 5.1 降级：repeat ... until true + 外部 break 标志
+        // Lua 5.1 和跨后端剧本均用 repeat ... until true + 外部 break 标志
         string breakFlag = NextTemp("_brk");
         WriteLine($"local {breakFlag} = false");
         WriteLine("repeat");

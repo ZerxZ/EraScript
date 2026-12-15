@@ -11,6 +11,15 @@ import {
 let client: LanguageClient | undefined;
 let statusBarItem: vscode.StatusBarItem | undefined;
 let outputChannel: vscode.OutputChannel | undefined;
+let lifecycle = Promise.resolve();
+let activeLaunch: string | undefined;
+
+// A starting LanguageClient cannot be stopped. Serialize activation, restarts and shutdown.
+function enqueue(change: () => Promise<void>): Promise<void> {
+  const pending = lifecycle.then(change);
+  lifecycle = pending.catch((err) => outputChannel?.appendLine(`[EraScript] ${err}`));
+  return pending;
+}
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   outputChannel = vscode.window.createOutputChannel('EraScript Language Server');
@@ -21,11 +30,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   statusBarItem.tooltip = 'Click to restart the EraScript Language Server';
   context.subscriptions.push(statusBarItem);
 
+  const fileWatcher = vscode.workspace.createFileSystemWatcher('**/{*.ers,*.erc,*.erk,*.lua,*.luarc.json,mod.json,stage-resources.json,erascript.schema.json}');
+  context.subscriptions.push(fileWatcher);
+  const refresh = (force = false) => enqueue(() => refreshClient(context, fileWatcher, force));
+
   context.subscriptions.push(
     vscode.commands.registerCommand('erascript.restartServer', async () => {
-      await stopClient();
-      await startClient(context);
-      vscode.window.showInformationMessage('EraScript Language Server restarted.');
+      await refresh(true);
+      if (client?.state === State.Running) {
+        vscode.window.showInformationMessage('EraScript Language Server restarted.');
+      }
     })
   );
 
@@ -37,22 +51,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         e.affectsConfiguration('erascript.lsp.dotnetPath') ||
         e.affectsConfiguration('erascript.lsp.verbose')
       ) {
-        await stopClient();
-        await startClient(context);
+        await refresh();
       }
     })
   );
 
-  await startClient(context);
+  await refresh();
 }
 
 export async function deactivate(): Promise<void> {
-  await stopClient();
+  await enqueue(stopClient);
 }
 
-async function startClient(context: vscode.ExtensionContext): Promise<void> {
+async function refreshClient(context: vscode.ExtensionContext, fileWatcher: vscode.FileSystemWatcher, force: boolean): Promise<void> {
   const cfg = vscode.workspace.getConfiguration('erascript');
   if (!cfg.get<boolean>('lsp.enable', true)) {
+    await stopClient();
     updateStatusBar('$(circle-slash) EraScript LSP: Off', true);
     return;
   }
@@ -60,6 +74,11 @@ async function startClient(context: vscode.ExtensionContext): Promise<void> {
   const dotnetPath = cfg.get<string>('lsp.dotnetPath', 'dotnet') || 'dotnet';
   const verbose = cfg.get<boolean>('lsp.verbose', false);
   const resolved = resolveServerLaunch(context, cfg.get<string>('lsp.serverPath', ''), dotnetPath, verbose);
+
+  // VS Code can report configuration changes during startup even when the launch options are unchanged.
+  const launch = JSON.stringify(resolved);
+  if (!force && client?.state === State.Running && launch === activeLaunch) return;
+  await stopClient();
 
   if (!resolved) {
     outputChannel?.appendLine(
@@ -81,9 +100,6 @@ async function startClient(context: vscode.ExtensionContext): Promise<void> {
     },
   };
 
-  const fileWatcher = vscode.workspace.createFileSystemWatcher('**/*.{ers,erc,erk,lua,luarc.json,mod.json}');
-  context.subscriptions.push(fileWatcher);
-
   const clientOptions: LanguageClientOptions = {
     documentSelector: [
       { scheme: 'file', language: 'erascript' },
@@ -99,6 +115,7 @@ async function startClient(context: vscode.ExtensionContext): Promise<void> {
     },
     outputChannel,
     initializationOptions: {
+      actorConfigKinds: cfg.get<string[]>('actorConfigKinds', []),
       externalModules: cfg.get<Record<string, string>>('externalModules', {}),
       inlayHints: {
         enable: cfg.get<boolean>('inlayHints.enable', true),
@@ -128,7 +145,9 @@ async function startClient(context: vscode.ExtensionContext): Promise<void> {
 
   try {
     await client.start();
+    activeLaunch = launch;
   } catch (err) {
+    await stopClient();
     outputChannel?.appendLine(`[EraScript] Failed to start LSP: ${String(err)}`);
     updateStatusBar('$(error) EraScript LSP', true);
   }
@@ -138,10 +157,11 @@ async function stopClient(): Promise<void> {
   if (client) {
     const c = client;
     client = undefined;
+    activeLaunch = undefined;
     try {
-      await c.stop();
-    } catch {
-      // ignore shutdown errors
+      await c.dispose();
+    } catch (err) {
+      outputChannel?.appendLine(`[EraScript] Failed to stop LSP: ${err}`);
     }
   }
 }

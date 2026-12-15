@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using EraScript.Ast;
+using EraScript.Config;
 using EraScript.Diagnostics;
 using EraScript.Lsp.Protocol;
 using EraScript.Semantics;
@@ -18,6 +19,43 @@ internal sealed class ConfigEntityIndex
     private readonly Dictionary<string, IReadOnlyList<ConfigEntry>> _characters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, EraType> _flagTypes = new(StringComparer.Ordinal);
 
+    private readonly HashSet<string> _typedKinds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string[]> _inferredKinds = new(StringComparer.OrdinalIgnoreCase);
+
+    internal void RememberKinds(string path, HashSet<string> kinds)
+    {
+        _inferredKinds[path] = [.. kinds];
+        _typedKinds.UnionWith(kinds);
+    }
+
+    internal void RegisterInferredKinds(string path, HostTypeCatalog catalog)
+    {
+        if (_inferredKinds.TryGetValue(path, out var kinds)) catalog.RegisterConfigKind(kinds);
+    }
+
+    internal void IncludeCatalog(HostTypeCatalog catalog)
+    {
+        _typedKinds.UnionWith(catalog.CustomConfigKinds);
+        foreach (var descriptor in catalog.ConfigDesugarCatalog.Descriptors.Values)
+        foreach (var field in descriptor.Fields.Values)
+        {
+            if (field.KeyReference is { } key) _typedKinds.Add(ConfigScope.CanonicalKind(catalog, key.Kind));
+            if (field.ValueReference is { } value) _typedKinds.Add(ConfigScope.CanonicalKind(catalog, value.Kind));
+        }
+    }
+
+    internal IReadOnlyDictionary<string, ErcEntityInfo> Actors { get; private set; } =
+        ReadOnlyDictionary<string, ErcEntityInfo>.Empty;
+
+    // 额外实体只参与编辑器的发言人导航和候选，不替宿主注册运行时对象或改写其类型。
+    internal void IndexActors(IEnumerable<string> kinds)
+    {
+        var actors = new Dictionary<string, ErcEntityInfo>(OfKind("chara"), StringComparer.Ordinal);
+        foreach (string kind in kinds)
+            foreach (var (key, actor) in OfKind(kind)) actors.TryAdd(key, actor);
+        Actors = actors.AsReadOnly();
+    }
+
     internal EraType? FlagType(string key) => _flagTypes.GetValueOrDefault(key);
 
     internal void RegisterSymbols(HostTypeCatalog catalog)
@@ -35,12 +73,15 @@ internal sealed class ConfigEntityIndex
     internal IReadOnlyDictionary<string, ErcEntityInfo> OfKind(string kind) =>
         _entities.TryGetValue(kind, out var entities) ? entities : ReadOnlyDictionary<string, ErcEntityInfo>.Empty;
 
-    internal void Add(EraScriptFile ast, string source, HostTypeCatalog? catalog)
+    internal void Add(EraScriptFile ast, string source, HostTypeCatalog catalog)
     {
         string[]? lines = null;
         foreach (var decl in ast.Declarations)
         {
-            if (decl is not ConfigDecl cfg || string.IsNullOrWhiteSpace(cfg.Key)) continue;
+            if (decl is DefaultsDecl defaults) AddReferences(defaults.TargetKind, defaults.Entries);
+            if (decl is not ConfigDecl cfg) continue;
+            AddReferences(cfg.Kind, cfg.Entries);
+            if (string.IsNullOrWhiteSpace(cfg.Key)) continue;
 
             var meta = new Dictionary<string, string>(StringComparer.Ordinal);
             string? displayName = null;
@@ -61,8 +102,8 @@ internal sealed class ConfigEntityIndex
             var talent = cfg.Kind == "talent" ? HostTypeCatalog.ParseTalentDefinitionFromConfig(cfg) : null;
             entries[cfg.Key] = new(cfg.Kind, cfg.Key, ast.FilePath, cfg.Span, displayName, desc, meta, talent);
 
-            // 内置角色等符号还可以直接出现在脚本和口上。宿主扩展只索引可确定类型的声明和继承。
-            if (catalog?.CustomConfigKinds.Contains(cfg.Kind) != true) continue;
+            // 没有声明引用关系的内置符号仍可在脚本和对话中按原有规则查找。
+            if (!_typedKinds.Contains(cfg.Kind)) continue;
             lines ??= EraLspWorkspace.SplitLines(source);
             if (cfg.KeySpan is { } span) AddOccurrence(new(cfg.Kind, cfg.Key), span, lines, declaration: true);
             foreach (var entry in cfg.Entries)
@@ -71,6 +112,25 @@ internal sealed class ConfigEntityIndex
                     AddOccurrence(new(cfg.Kind, parent.Value), parent.Span, lines, declaration: false);
             }
         }
+        void AddReferences(string? kind, IReadOnlyList<ConfigEntry> entries)
+        {
+            if (!catalog.ConfigDesugarCatalog.TryGetDescriptor(kind, out var descriptor)) return;
+            foreach (var use in EraConfigReferences.InSource(descriptor, entries))
+            {
+                lines ??= EraLspWorkspace.SplitLines(source);
+                var target = ConfigScope.CanonicalKind(catalog, use.Target.Kind);
+                AddOccurrence(new(target, use.Key), use.Span, lines, declaration: false);
+            }
+        }
+    }
+
+    internal IEnumerable<EraDiagnostic> Diagnostics(AnalyzedDocument document)
+    {
+        if (document.CompileResult.Ast is not { FileKind: EraFileKind.Config } ast) return [];
+        var catalog = document.Catalog;
+        var references = new EraConfigReferences(catalog, kind =>
+            OfKind(kind).Keys.Concat(catalog.GetConfigKeys(kind)).ToHashSet(StringComparer.Ordinal));
+        return references.Validate(ast, [], null);
     }
 
     private void AddOccurrence(Key key, SourceSpan span, string[] lines, bool declaration)

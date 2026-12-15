@@ -32,7 +32,10 @@ public sealed partial class LuaEmitter
                 WriteLine($"local {modVar} = __era_import({Quote(imp.ModulePath)})", imp.Span);
                 foreach (var name in imp.Names)
                 {
-                    WriteLine($"local {name} = {modVar}.{name}", imp.Span);
+                    if (imp.IsFragmentImport)
+                        EmitLocalBinding(name, $"{modVar}[{Quote(name)}]", false, imp.Span);
+                    else
+                        WriteLine($"local {name} = {modVar}.{name}", imp.Span);
                 }
 
                 break;
@@ -60,6 +63,10 @@ public sealed partial class LuaEmitter
 
             case FunctionDecl fn:
                 EmitFunctionDecl(fn);
+                break;
+
+            case KojoStateDecl state:
+                EmitStoryState(state);
                 break;
 
             case TopLevelStmtDecl top:
@@ -329,6 +336,9 @@ public sealed partial class LuaEmitter
         string ps = EmitParamList(fn.Parameters);
         WriteLine(predeclared ? $"{safeFnName} = function({ps})" : $"local function {safeFnName}({ps})", fn.Span);
         _indent++;
+        if (fn.EventTags.Count > 0)
+            WriteLine($"if not {EmitEventTagCheck(fn.EventTags)} then return false end", fn.Span);
+
         // .erk 口上文件按 kojo/<chara_key>/*.erk 自动兜底绑定 self（若宿主已设置全局 self 则优先使用宿主 self）
         if (_fileKind == EraFileKind.Kojo &&
             !fn.Parameters.Any(p => p.Name == "self") &&

@@ -55,6 +55,12 @@ target_end()
 
 ## 2. Multi-Format Localization (`LocalizationCodec`)
 
+Use the current source and the actual language pack for coverage. A resolved table already contains fallback text. `EraTranslationCatalog.Compare` classifies each key as `ready`, `added`, `untranslated`, `changed`, `invalid` or `removed`. Only `ready` preserves a translation and its stage in `Synchronize()`. Source order and current context win. `Items.Where(row => row.NeedsReview)` keeps prior originals and translations for changed, invalid and removed keys. Keep the review file outside the runtime locale directory.
+
+The CLI commands `status`, `diff`, `sync` and `check` take the source file first. `validate` takes the translated file first. Use `--json` to parse reports. A successful `status` gives counts. Use `check` for pass or fail. `--allow-missing` permits added or blank translations and still rejects stale, invalid and removed entries. A renamed key is removed plus added.
+
+Register configuration descriptors before compiling. `[EraConfigField(Localized = true)]` includes direct string literals and immediate list or map values. The exported keys use canonical field names, one-based list positions and original map keys. A mapping callback receives the relative path such as `lines.2` and its original literal. Returning `null` keeps the original. Set `includeConventions: false` in `EraConfigLocalization.Map` when only explicit opt-ins should be displayed.
+
 Each `@TEXT` block is one translation unit, including its line breaks. For `kojo/aria/opening.erk`, `@TEXT greeting` becomes `kojo.aria.opening.text.greeting`. A file outside the character tree uses `<file-stem>.text.<key>`. Check for collisions when merging equally named files. Read `unit.CompileResult.KojoTexts` for the original key, body and source span.
 
 A speaker header such as `mei.smile:` adds no translation. Every indented spoken line has its own entry. Append ` [ID: station.greet]` for a stable key such as `kojo.mei.port.line.station.greet` in `kojo/mei/port.erk`. Preserve it across rewrites, expression changes and section renames. Untagged speech retains the hash-based key. Preserve pacing tags in the translated string, relocating them as needed. Keep options out of translated text.
@@ -110,7 +116,7 @@ Use `LocalizationCodec.ValidateTranslations(entries)` to verify translated entri
 | `ERA226` | Error | Security / VFS | Sandbox boundary violation: a path outside the allowed root, absolute path import, symlink escape, write to read-only VFS, or unauthorized external `@alias/...` namespace. |
 | `ERA227` | Error | TypeChecker | Variadic parameter `...args` is not in the final position, declares a default value, or has a non-array type annotation. |
 | `ERA228` | Error | Workspace / TypeChecker | Duplicate `.erc` entity key / numeric `id` across workspace, or duplicate `@CHOICE` ID within a `.erk` choice group. |
-| `ERA229` | Error | Compiler / Workspace | Cyclic `extends` in a file or across files. The workspace also checks missing parents and dangling `relations`, `schedule` and `connections` entries. |
+| `ERA229` | Error | Compiler / Workspace | Cyclic `extends` in a file or across files. The workspace checks missing parents and merged `[EraReference]` values, including `relations` keys, `schedule` values and `connections` elements. |
 | `ERA230` | Error | Modding | Missing required Mod dependency or installed dependency version below `MinVersion`. |
 | `ERA231` | Error | Modding | Circular Mod dependency detected across `mod.json` / `mod.erc` manifests. |
 | `ERA232` | Error | Modding | Active Mod conflicts with an entry in `incompatible_with`. |
@@ -124,4 +130,6 @@ Use `LocalizationCodec.ValidateTranslations(entries)` to verify translated entri
 
 ## Host build diagnostics
 
-`ERAGEN001`–`ERAGEN008` are emitted during C# compilation. Inspect the annotated C# declaration or registry first. For overload conflicts assign distinct `[EraName]` values. For unsupported helpers use `[EraIgnore]`. For missing constructors verify public parameters against property names and types. Run the upstream `GeneratorDriverTests` suite for source diagnostics and cache behavior.
+`ERAGEN001`–`ERAGEN009` are emitted during C# compilation. Inspect the annotated C# declaration or registry first. For overload conflicts assign distinct `[EraName]` values. For unsupported helpers use `[EraIgnore]`. For missing constructors verify public parameters against property names and types. Run the upstream `GeneratorDriverTests` suite for source diagnostics and cache behavior.
+
+For `ERAGEN009` inspect the property type, bound order, length, duplicate choices and reference position. A map key and a map value may each have one target. For `ERA229` inspect the original source location after applying defaults, inheritance and collection edits.
