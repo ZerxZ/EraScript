@@ -19,7 +19,7 @@ Set `erascript.externalModules` to an object mapping aliases to read-only direct
 ## Check the active catalog
 
 - In `.erc`, try `chara("aria")` and type `set_`. Field verbs come from `[EraConfig]` descriptors. The server registers `EraModManifest` specifically for `mod.erc`.
-- Type `@TEXT` at the top level and indent the body to author static UI lines. Each key appears as a constant in the outline. Use `@KOJO` for lines that play during an event.
+- Type `@TEXT` at the top level and indent the body to author static UI lines. Use `@TEXT reply: Meet at the pier` for one line or the `texts` snippet for a group. Each key appears as a constant in the outline. Type `{#` to complete local keys. Hover, go to definition, find references and rename work on the entire dotted key within the file. Use `@KOJO` for lines that play during an event.
 - Use the `speaker` snippet or type `mei.smile:` and press Enter. Each indented line is a separate utterance. Inside the block, `.happy: Hello!` changes one line and `>` marks narration. Dedent to change speakers. The `mei:` completion uses the default expression.
 - After a spoken line type a space and `[` to complete `ID`, `VOICE`, `SPEED` or `AUTO`. With dialogue playback enabled, `[-]` or `[PAUSE]` waits for a click and `[WAIT 0.3]` waits for a timer. Place `[>]` at the end of the text before any options to skip only the default prompt.
 - End a section after the last line or use `@RETURN` to exit early. With the corresponding host components installed, write `@SHOW aria smile left` for cast cues and `@CAPTION Three days later` for literal text. Use `@CAPTION(message)` to pass a script variable.

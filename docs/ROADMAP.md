@@ -36,7 +36,7 @@ flowchart LR
   - **Roslyn 零反射增量源生成器**（`EraScript.Generators`）：类级 `[EraModule]`/`[EraGlobal]`/`[EraHostType]` 自动转 `snake_case` 与剥离 `Async`；
   - **`EraWorkspace` + `build.ers`** 元编程工作台与 **5 种多格式本地化编解码**（ParaTranz JSON / GNU Gettext `.po` / `.csv` / `.tsv` / Godot `.csv`）及占位符/标签校验（`ERA302`/`ERA303`）；
   - **三文件独立分层架构（`.erc` / `.erk` / `.ers`）**：`data/chara/*.erc` 角色分文件与静态配置（`ERA217`）、`kojo/<chara>/*.erk` 角色口上与路径自动绑定（`ERA218` + `kojo.<chara>` ParaTranz 上下文）、`.ers` 通用脚本与可选严格分离（`ERA219`）；
-  - **具名静态台词**。`.erk` 中的 `@TEXT` 可由宿主直接读取。已覆盖多行本地化、文档大纲、高亮与 [EraBundle 新旧格式](LSP_AND_DEBUGGER.md)。
+  - **具名静态台词**。`.erk` 中的 `@TEXT` 可由宿主直接读取。已覆盖成组文案、`{#key}` 文件内引用、重命名、多行本地化、文档大纲、高亮与 [EraBundle 新旧格式](LSP_AND_DEBUGGER.md)。
   - **原生 Lua 生态双向融合（零 `.d.ers`）**：原生解析 `.luarc.json`（`LuaRcConfig`）、自动推导 EmmyLua/LuaLS `---@meta` 与纯无注解 `.lua` 模块（`LuaAnnotationLoader`）、按需加载 Lua 标准内置库签名（`LuaStdLibCatalog`），支持导出内联注解 `.lua`、`---@meta` 与 `.luarc.json`（`LuaAnnotationEmitter`），并提供完整 Lua + `.ers` 双向混用示例（`example/content/lua_interop/`）；
   - **`.ers` 原生 Lua 兼容（`ERA401` Info）与 `.erc`/`.erk` 领域名称和别名归一化**：特定游戏配置块、钩子特性与文本函数均通过 `HostTypeCatalog` 外部按需注册，零业务耦合。
 

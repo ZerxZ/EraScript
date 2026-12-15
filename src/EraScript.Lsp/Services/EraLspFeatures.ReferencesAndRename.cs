@@ -1,6 +1,7 @@
 using EraScript.Ast;
 using EraScript.Formatting;
 using EraScript.Lexing;
+using EraScript.Lsp.Services.Kojo;
 using EraScript.Lsp.Protocol;
 
 namespace EraScript.Lsp.Services;
@@ -29,6 +30,11 @@ public sealed partial class EraLspFeatures
     {
         string line = GetLine(doc.Lines, pos.Line);
         if (string.IsNullOrEmpty(line)) return [];
+
+        if (KojoTextSymbols.At(doc, pos) is { } textKey)
+            return KojoTextSymbols.Occurrences(doc.CompileResult.Ast, doc.Lines)
+                .Where(item => item.Key == textKey.Key && (includeDeclaration || !item.Declaration))
+                .Select(item => new LspLocation(doc.Uri, item.Range)).ToArray();
 
         var entities = _workspace.Entities;
         if (entities.At(doc.FilePath, pos) is { } key) return entities.References(key, includeDeclaration);
@@ -62,7 +68,15 @@ public sealed partial class EraLspFeatures
 
             string uri = EraLspWorkspace.FilePathToUri(path);
             var kind = EraFileKindExtensions.FromFilePath(path);
-            foreach (var range in CollectSymbolOccurrences(text, path, kind, symbol))
+            var occurrences = CollectSymbolOccurrences(text, path, kind, symbol);
+            if (occurrences.Count == 0) continue;
+            if (kind == EraFileKind.Kojo)
+            {
+                var keys = KojoTextSymbols.Occurrences(_workspace.GetParsedAst(path), EraLspWorkspace.SplitLines(text)).ToArray();
+                occurrences.RemoveAll(range => keys.Any(item => item.Range.Start.Line == range.Start.Line &&
+                    item.Range.Start.Character <= range.Start.Character && item.Range.End.Character >= range.End.Character));
+            }
+            foreach (var range in occurrences)
             {
                 // 自定义配置键只参与本类型的引用查询，避免反向重命名同名脚本变量时覆盖它。
                 if (kind == EraFileKind.Config && entities.At(path, range.Start) is not null) continue;
@@ -83,10 +97,11 @@ public sealed partial class EraLspFeatures
 
     public LspWorkspaceEdit? RenameSymbol(AnalyzedDocument doc, LspPosition pos, string newName)
     {
-        if (string.IsNullOrWhiteSpace(newName) || !IsValidIdentifier(newName) || EraLexer.KeywordKinds.ContainsKey(newName))
+        if (KojoTextSymbols.At(doc, pos) is { } textKey)
         {
-            return null;
+            if (!KojoTextSymbols.CanRename(doc, textKey.Key, newName)) return null;
         }
+        else if (!IsValidIdentifier(newName) || EraLexer.KeywordKinds.ContainsKey(newName)) return null;
 
         var locations = GetReferences(doc, pos, includeDeclaration: true);
         if (locations.Count == 0) return null;

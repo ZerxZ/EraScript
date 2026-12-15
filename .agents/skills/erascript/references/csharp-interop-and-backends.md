@@ -82,6 +82,8 @@ int fired = await rt.Hooks.InvokeAsync(rt.State, "OrderReady");
 
 For stage cues, derive the components the host needs from `EraCastCommands`, `EraCaptionCommands`, `EraPacingCommands` or `EraAudioCommands` in `EraScript.Kojo`. Call `captions.InstallToBackend(rt.Backend)` on your concrete instance. The backend shares `rt.State`. With `EraEngine` use `engine.Backend`. Let the runtime own disposal. Implement `WaitAsync` and `PauseAsync` with cancellation on asynchronous VMs. On synchronous VMs record the cue for playback and return `ValueTask.CompletedTask`.
 
+Index `result.KojoTexts` by file and key. A spoken `{#reply}` reference already contains the declared value when the host receives the line. Recompile after changing a value. A runtime dictionary edit does not alter a compiled scene.
+
 For dialogue, instantiate `new EraDialoguePlayer(rt.Backend, rt.Compiler.Catalog.KojoCatalog)` after registration. In `UseSayHandler` call `player.Plan(request.Text, request.Options)` before returning from the callback. A plan has `Id`, `Speed` and ordered `Steps`. For static previews use `plan.VisibleText`. The incoming `request.Text` still contains markup. Play each `Confirm` step exactly once. A final `[>]` suppresses only the default prompt. `Voice` suggests a resource key. Resolve it in the current scene and tolerate missing recordings. Handle `Text`, `Delay`, `Confirm`, `Clear` and `Tag` through the host. `await plan.PlayAsync(present, ct)` waits for each step. Synchronous backends can enqueue the plan and return `ValueTask.CompletedTask`. Substitute player-supplied values after splitting the translated text into steps.
 
 

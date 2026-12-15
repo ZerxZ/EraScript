@@ -389,6 +389,21 @@ public static class EraTextMateGenerator
                     MatchRule("comment.line.double-dash.erakojo", "^\\s*--.*$")),
 
                 ["text-block"] = Patterns(
+                    CaptureRule($"^(@(?:{Alt(spec.KojoTextDirectives)}))\\s+([\\w.]+)\\s*[:：]\\s*(.*)$",
+                        ("1", "keyword.control.text.erakojo"), ("2", "entity.name.constant.erakojo"),
+                        ("3", "string.unquoted.erakojo")),
+                    new Dictionary<string, object>
+                    {
+                        ["begin"] = $"^(@(?:{Alt(spec.KojoTextDirectives)}))\\s*$",
+                        ["beginCaptures"] = Captures(("1", "keyword.control.text.erakojo")),
+                        ["end"] = "^(?=\\S)",
+                        ["patterns"] = new object[]
+                        {
+                            Include("#comments"),
+                            CaptureRule("^\\s+([\\w.]+)\\s*[:：]\\s*(.*)$", ("1", "entity.name.constant.erakojo"),
+                                ("2", "string.unquoted.erakojo")),
+                        },
+                    },
                     new Dictionary<string, object>
                     {
                         ["begin"] = $"^(@(?:{Alt(spec.KojoTextDirectives)}))\\s+([\\w.]+)\\s*$",
@@ -612,6 +627,7 @@ public static class EraTextMateGenerator
                                 ("2", "punctuation.separator.key-value.erakojo")),
                         },
                     },
+                    MatchRule("variable.other.constant.erakojo", @"(?<!\\)\{#[\p{L}_][\p{L}\p{Nd}_.]*\}"),
                     MatchRule("variable.other.placeholder.erakojo", "\\{[A-Za-z_][A-Za-z0-9_.]*\\}"),
                     MatchRule("keyword.operator.pacing.erakojo", $"\\[(?:{pacingAlt})\\]")),
             },

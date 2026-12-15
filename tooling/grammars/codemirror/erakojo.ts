@@ -6,10 +6,12 @@ import type { EraStreamParser } from "./erascript";
 interface EraKojoState {
   inDoBlock: boolean;
   braceDepth: number;
-  lineMode: "start" | "script" | "dialogue";
+  lineMode: "start" | "script" | "dialogue" | "textKey" | "literal";
+  textBlock: "group" | "body" | null;
 }
 const HOOK_DIRECTIVES = new Set(["COMMAND", "DAILY", "EVENT", "KOJO", "TALK"]);
 const CONTROL_DIRECTIVES = new Set(["BREAK", "CALL", "CASE", "CHOICE", "CONTINUE", "DO", "ELSE", "ELSEIF", "IF", "IMPORT", "JUMP", "MATCH", "RANDOM", "RETURN", "TEXT", "WHILE"]);
+const TEXT_DIRECTIVES = new Set(["TEXT"]);
 const ACTION_DIRECTIVES = new Set(["BG", "BGM", "CAMERA_ZOOM", "CAPTION", "CLEAR", "HIDE", "HIDE_ALL", "PAUSE", "SE", "SFX", "SHOW", "STOP_BGM", "STOP_VOICE", "TITLE", "TOAST", "TRANS", "VOICE", "WAIT"]);
 const LITERAL_ACTIONS = new Set(["CAPTION", "HIDE", "SHOW", "TITLE", "VOICE"]);
 const CHOICE_META_KEYS = new Set(["AUTO", "ID", "IF", "LOCK", "REASON", "SPEED", "VOICE", "WEIGHT", "WHEN"]);
@@ -21,14 +23,29 @@ export const eraKojoStreamParser: EraStreamParser<EraKojoState> = {
     commentTokens: { line: "//" },
   },
   startState(): EraKojoState {
-    return { inDoBlock: false, braceDepth: 0, lineMode: "start" };
+    return { inDoBlock: false, braceDepth: 0, lineMode: "start", textBlock: null };
   },
   token(stream, state): string | null {
     if (stream.sol()) {
       state.lineMode = state.inDoBlock ? "script" : "start";
+      if (state.textBlock && !stream.match(/^\s*(?:\/\/|$)/, false)) {
+        if (!stream.match(/^\s/, false)) state.textBlock = null;
+        else state.lineMode = state.textBlock === "group" ? "textKey" : "literal";
+      }
     }
 
     if (stream.eatSpace()) return null;
+    if (state.lineMode === "textKey") {
+      if (stream.match(/^[\w.\u0080-\uFFFF]+?(?=\s*(?:[:：]|$))/)) {
+        state.lineMode = "literal";
+        return "propertyName";
+      }
+      state.lineMode = "literal";
+    }
+    if (state.lineMode === "literal") {
+      stream.skipToEnd();
+      return "string";
+    }
 
     if (state.inDoBlock) {
       if (stream.match("//")) {
@@ -68,6 +85,11 @@ export const eraKojoStreamParser: EraStreamParser<EraKojoState> = {
 
       if (stream.match(/^@[A-Z_][A-Z0-9_]*/)) {
         const name = stream.current().slice(1);
+        if (TEXT_DIRECTIVES.has(name)) {
+          state.textBlock = stream.match(/^\s*$/, false) ? "group" : "body";
+          state.lineMode = "textKey";
+          return "controlKeyword";
+        }
         if (name === "KOJO" || CONTROL_DIRECTIVES.has(name)) {
           state.lineMode = name === "CHOICE" ? "dialogue" : "script";
           return "controlKeyword";
@@ -108,7 +130,7 @@ export const eraKojoStreamParser: EraStreamParser<EraKojoState> = {
     if (stream.match(PACING_TAG_RE)) {
       return "meta";
     }
-    if (stream.match(/^\{[A-Za-z_][A-Za-z0-9_.]*\}/)) {
+    if (stream.match(/^\{(?:#[\w.\u0080-\uFFFF]+|[A-Za-z_][A-Za-z0-9_.]*)\}/)) {
       return "variableName";
     }
     if (stream.match(/^[A-Z_]+(?=\s*:)/)) {

@@ -51,6 +51,7 @@ public static partial class ErkKojoParser
         public int RandomGroupCounter { get; set; }
         public DialogueCue? SpeakerBlock { get; set; }
         public HashSet<string> DialogueIds { get; } = new(StringComparer.Ordinal);
+        public List<KojoTextReference> TextReferences { get; } = [];
 
         public bool Eof => Index >= Lines.Count;
         public SourceLine Current => Lines[Index];
@@ -78,8 +79,7 @@ public static partial class ErkKojoParser
 
             if (TryStripTextHeader(state.KojoRules, line.Trimmed, out var key))
             {
-                var text = ParseTextBlock(state, key, textKeys);
-                if (text is not null) decls.Add(text);
+                ParseTextBlock(state, key, textKeys, decls);
                 continue;
             }
 
@@ -202,13 +202,20 @@ public static partial class ErkKojoParser
             }
         }
 
-        var partialAst = decls.Count > 0 ? new EraScriptFile(filePath, decls, EraFileKind.Kojo) : null;
-        if (state.Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))
-        {
-            return (partialAst, state.Diagnostics);
-        }
+        // 整份剧本读完再检查，允许先写台词，后附文案。
+        foreach (var reference in state.TextReferences)
+            if (!textKeys.Contains(reference.Key))
+                state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
+                    $"当前文件未声明 @TEXT {reference.Key}。", reference.Span));
 
-        return (new EraScriptFile(filePath, decls, EraFileKind.Kojo), state.Diagnostics);
+        if (decls.Count == 0 && state.Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))
+            return (null, state.Diagnostics);
+
+        var file = new EraScriptFile(filePath, decls, EraFileKind.Kojo)
+        {
+            KojoTextReferences = state.TextReferences.ToArray()
+        };
+        return (file, state.Diagnostics);
     }
 
     private static FunctionDecl? ParseKojoSection(ParserState state, List<EraAttribute> leadingAttrs)

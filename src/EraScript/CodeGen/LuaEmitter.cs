@@ -27,6 +27,7 @@ public sealed partial class LuaEmitter
     private readonly EraFileKind _fileKind;
     private readonly TypeCheckResult _typeInfo;
     private readonly EraEmitOptions _options;
+    private IReadOnlyDictionary<string, string>? _kojoTexts;
     private readonly IReadOnlyDictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>? _baseConfigEntries;
     private readonly Stack<(ScopeKind Kind, List<EraStmt> Defers)> _deferScopes = new();
     private readonly Stack<string> _fallthroughVarStack = new();
@@ -66,6 +67,7 @@ public sealed partial class LuaEmitter
         var sub = new LuaEmitter(_sourceMap.FilePath, _fileKind, _typeInfo, _options, sharedSourceMap: _sourceMap, baseConfigEntries: _baseConfigEntries)
         {
             _tempCounter = _tempCounter,
+            _kojoTexts = _kojoTexts,
         };
         // 继承外层词法重定向（static let / spill 局部变量）
         foreach (var scope in _identRedirectScopes.Reverse())
@@ -84,6 +86,8 @@ public sealed partial class LuaEmitter
         IReadOnlyDictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>? baseConfigEntries = null)
     {
         var emitter = new LuaEmitter(file.FilePath, file.FileKind, typeInfo, options, inheritedDefaults, baseConfigEntries: baseConfigEntries);
+        if (file.KojoTextReferences.Count > 0)
+            emitter._kojoTexts = file.Declarations.OfType<KojoTextDecl>().ToDictionary(t => t.Key, t => t.Text, StringComparer.Ordinal);
         emitter.EmitFile(file);
         return (emitter._sb.ToString(), emitter._sourceMap);
     }

@@ -424,6 +424,8 @@ target_end()
 
 `@TEXT` 是 `EraKojoDirectiveKind.TextBlock` 对应的顶层指令，声明位于 [EraBuiltInKojo.cs](../src/EraScript/Kojo/EraBuiltInKojo.cs)。[解析器](../src/EraScript/Parsing/ErkKojoParser.Text.cs)保留正文和段头位置。[翻译提取](../src/EraScript/Localization/ParaTranzExtractor.cs)把多行正文作为一条词条处理。
 
+每个 `@TEXT` 分组条目单独提取。`@TEXT reply: 在店里等你` 提供一条译文，`mei: 我选「{#reply}」。` 提供另一条。译者可以移动 `{#reply}`，请保留键名。原文内容的修改不会改变引用它的台词模板。静态文案按文件解析，打包前需要重新编译。参见[跨后端与打包测试](../tests/EraScript.Tests/KojoManagedTextTests.cs)。
+
 `@KOJO` 中的连续发言按实际台词行提取。`mei.smile:` 这样的发言块标题不产生词条，正文的说话人和表情会写入各自的上下文。见[连续发言测试](../tests/EraScript.Tests/KojoSpeakerTests.cs)。
 
 给台词附加 ` [ID: station.ticket]` 后，`kojo/mei/port.erk` 中的翻译键为 `kojo.mei.port.line.station.ticket`。普通文件使用 `<文件主名>.line.<ID>`。移动文件、改变文件主名或变更角色目录时仍要迁移前缀。无 ID 的旧台词继续使用原有哈希。行末参数不进入译文，句内标签保留。`@TEXT` 的键命名规则独立。

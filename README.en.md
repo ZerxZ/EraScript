@@ -18,7 +18,7 @@ EraScript is a C# 14 and .NET 10 compiler and runtime for character-driven games
 
 `EraWorkspace` processes configuration, scripts and dialogue in that order. The six built-in kinds are `game`, `chara`, `talent`, `flag`, `item` and `location`. The Mod loader handles `mod.erc` separately. `StrictFileSeparation` also rejects configuration scopes and dialogue hooks in `.ers` (`ERA219`).
 
-Keep greetings, inscriptions and letter text in `.erk`. Use a top-level `@TEXT greeting` line followed by an indented body. After a successful compile, read `result.KojoTexts` without running Lua. Keys are local to the file. A multiline block becomes one localization entry. Use `@KOJO` for performed dialogue. The [opening scene](example/content/kojo/aria/opening.erk) shows both forms.
+Keep greetings, inscriptions and letter text in `.erk`. Write `@TEXT reply: Meet at the pier` and refer to it in dialogue or choices as `{#reply}`. Group short `key: value` lines under one `@TEXT` or use `@TEXT greeting` followed by an indented multiline body. After a successful compile, read `result.KojoTexts` without running Lua. Keys are local to the file. A multiline block becomes one localization entry. Use `@KOJO` for performed dialogue. The [opening scene](example/content/kojo/aria/opening.erk) shows both forms.
 
 Write `aria.smile:` on its own line and indent one spoken line per turn. Use `aria:` for the default expression. Within the block, `.happy: Welcome!` changes just that line, `>` introduces narration and dedenting ends the speaker's turn. See the [closing scene](example/content/kojo/aria/evening.erk).
 

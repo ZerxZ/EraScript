@@ -107,6 +107,37 @@ public static partial class ErkVisualCodec
         return doc;
     }
 
+    private static void AppendStaticTexts(StringBuilder sb, IReadOnlyDictionary<string, string> texts)
+    {
+        bool inGroup = false;
+        foreach (var (key, text) in texts)
+        {
+            // 连续短文案合并成一组。需要保留前导空白的正文仍用多行格式转义。
+            if (text.Length > 0 && !char.IsWhiteSpace(text[0]) && text.IndexOfAny(['\r', '\n']) < 0)
+            {
+                if (!inGroup) sb.AppendLine("@TEXT");
+                inGroup = true;
+                sb.Append("    ").Append(key).Append(": ").AppendLine(text);
+                continue;
+            }
+
+            if (inGroup) sb.AppendLine();
+            inGroup = false;
+            sb.Append("@TEXT ").AppendLine(key);
+            foreach (string line in text.ReplaceLineEndings("\n").Split('\n'))
+            {
+                sb.Append("    ");
+                if (line.Length == 0 || line[0] is '@' or '>' || char.IsWhiteSpace(line[0]) ||
+                    line.StartsWith("//", StringComparison.Ordinal) || line.StartsWith("/*", StringComparison.Ordinal))
+                    sb.Append(line.Length == 0 ? ">" : "> ");
+                sb.AppendLine(line);
+            }
+            sb.AppendLine();
+        }
+
+        if (inGroup) sb.AppendLine();
+    }
+
     public static string ToSource(ErkVisualDocument doc)
     {
         var sb = new StringBuilder();
@@ -124,19 +155,7 @@ public static partial class ErkVisualCodec
 
         if (doc.Imports.Count > 0) sb.AppendLine();
 
-        foreach (var (key, text) in doc.Texts)
-        {
-            sb.Append("@TEXT ").AppendLine(key);
-            foreach (string line in text.ReplaceLineEndings("\n").Split('\n'))
-            {
-                sb.Append("    ");
-                if (line.Length == 0 || line[0] is '@' or '>' || char.IsWhiteSpace(line[0]) ||
-                    line.StartsWith("//", StringComparison.Ordinal) || line.StartsWith("/*", StringComparison.Ordinal))
-                    sb.Append(line.Length == 0 ? ">" : "> ");
-                sb.AppendLine(line);
-            }
-            sb.AppendLine();
-        }
+        AppendStaticTexts(sb, doc.Texts);
 
         for (int s = 0; s < doc.Sections.Count; s++)
         {

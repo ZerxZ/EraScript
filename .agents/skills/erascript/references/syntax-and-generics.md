@@ -160,6 +160,8 @@ With the optional player, write `\[PAUSE\]` to display the tag literally. Use `[
 
 Use `@TEXT greeting` or `@TEXT letter.note` at column zero with a nonempty indented body. Keys are case-sensitive dotted identifiers, unique per file. Blank lines and comments are skipped. Write a single `>` for a blank line or `> @name` for a literal leading at sign. Colons, `{name}` and `${expr}` stay literal. Speaker cues, expressions, choices and commands belong in playable `@KOJO` sections. Missing text, duplicate keys and nested headers produce `ERA100`.
 
+For a single value write `@TEXT reply: Meet at the pier`. To group short values, write `@TEXT` alone and indent one `key: value` per line at the same depth. Both `:` and `：` work. Dialogue, narration, choice labels and interpolated reasons can reference any key from the same file with `{#reply}`. Forward references work. Use `\{#reply}` to print the reference literally. A declaration's content is inserted once. It is never executed as script or scanned for more references. An unknown key reports `ERA100`.
+
 ```erk
 // kojo/aria/daily_talk.erk
 @TEXT letter.note

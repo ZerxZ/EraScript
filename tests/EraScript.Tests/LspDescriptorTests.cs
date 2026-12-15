@@ -66,6 +66,45 @@ public sealed class LspDescriptorTests : IDisposable
     }
 
     [Fact]
+    public void Kojo_TextKeysCompleteNavigateAndRenameOnlyInTheirFile()
+    {
+        Open("other.erk", "@TEXT letter.ship: 他处\nmei: {#letter.ship}");
+        var doc = Open("reply.erk", """
+            @TEXT
+                letter.ship: 搭船去接你
+                letter.wait: 在店里等你
+            @TEXT note: {#letter.ship}
+            mei: 你写了「{#letter.ship}」。{#letter.ship}
+            mei: \{#letter.ship}。
+            """);
+        int key = doc.Lines[4].IndexOf("letter.ship", StringComparison.Ordinal);
+        var cursor = new LspPosition(4, key + 8);
+        var definition = Assert.IsType<LspLocation>(_features.GetDefinition(doc, cursor));
+        Assert.Equal(doc.Uri, definition.Uri);
+        Assert.Equal(new LspPosition(1, 4), definition.Range.Start);
+        Assert.Equal(new LspPosition(1, 15), definition.Range.End);
+        Assert.Equal(definition.Range, _features.GetDocumentSymbols(doc).Single(s => s.Name == "letter.ship").SelectionRange);
+        Assert.Equal("ship", Completion(doc, 4, key + 11, "letter.ship").InsertText);
+        Assert.Contains("搭船去接你", _features.GetHover(doc, cursor)!.Contents.Value);
+        Assert.Equal(2, _features.GetReferences(doc, definition.Range.Start, false).Count);
+        var edits = Assert.Single(_features.RenameSymbol(doc, cursor, "route.sail")!.Changes);
+        Assert.Equal(doc.Uri, edits.Key);
+        Assert.Equal(3, edits.Value.Count);
+        Assert.All(edits.Value, edit =>
+            Assert.Equal("letter.ship", doc.Lines[edit.Range.Start.Line][edit.Range.Start.Character..edit.Range.End.Character]));
+        Assert.Null(_features.RenameSymbol(doc, cursor, "letter.wait"));
+        Assert.Null(_features.RenameSymbol(doc, cursor, "bad..key"));
+    }
+
+    [Fact]
+    public void Kojo_TextCompletionUsesPartialDocumentsAndClosesThePlaceholder()
+    {
+        var doc = Open("letter.erk", "@TEXT return.note: 我回来了。\nmei: {#");
+        Assert.Equal("return.note}", Completion(doc, 1, doc.Lines[1].Length, "return.note").InsertText);
+        Assert.Equal(new LspPosition(0, 6), Assert.Single(_features.GetDocumentSymbols(doc)).SelectionRange.Start);
+    }
+
+    [Fact]
     public void Kojo_TextUsesTheGeneratedTopLevelDirective()
     {
         var doc = Open("lobby.erk", "@TEXT greeting\n    欢迎回来。");

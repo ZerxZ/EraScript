@@ -1,3 +1,4 @@
+using EraScript.Kojo;
 using EraScript.Parsing;
 using DialogueCue = EraScript.Parsing.ErkKojoParser.DialogueCue;
 namespace EraScript.Visual;
@@ -53,7 +54,7 @@ public static partial class ErkVisualCodec
                     case "dialogue":
                     {
                         var (sp, expr) = Voice(blk, speaker, doc);
-                        string nid = AddNode("dialogue", $"{sp}({expr})", Truncate(blk.Text ?? "", 26), blk.Id, sp, expr, blk.Line, col, rowCursor++);
+                        string nid = AddNode("dialogue", $"{sp}({expr})", Truncate(KojoTextTemplate.Preview(blk.Text ?? "", doc.Texts), 26), blk.Id, sp, expr, blk.Line, col, rowCursor++);
                         ConnectAll(graph, tails, nid);
                         tails = [(nid, null, "next")];
                         break;
@@ -61,7 +62,7 @@ public static partial class ErkVisualCodec
 
                     case "narration":
                     {
-                        string nid = AddNode("narration", "旁白", Truncate(ErkKojoParser.NarrationText(blk.Text ?? ""), 26), blk.Id, null, null, blk.Line, col, rowCursor++);
+                        string nid = AddNode("narration", "旁白", Truncate(KojoTextTemplate.Preview(ErkKojoParser.NarrationText(blk.Text ?? ""), doc.Texts), 26), blk.Id, null, null, blk.Line, col, rowCursor++);
                         ConnectAll(graph, tails, nid);
                         tails = [(nid, null, "next")];
                         break;
@@ -123,14 +124,15 @@ public static partial class ErkVisualCodec
                     case "choice_group":
                     {
                         var choices = blk.Choices ?? [];
-                        string hubId = AddNode("choice", $"@CHOICE 选项 ({choices.Count})", string.Join(" / ", choices.Select(c => Truncate(c.Label, 10))), blk.Id, null, null, blk.Line, col, rowCursor++);
+                        string hubId = AddNode("choice", $"@CHOICE 选项 ({choices.Count})", string.Join(" / ", choices.Select(c => Truncate(KojoTextTemplate.Preview(c.Label, doc.Texts), 10))), blk.Id, null, null, blk.Line, col, rowCursor++);
                         ConnectAll(graph, tails, hubId);
 
                         var nextTails = new List<(string, string?, string)>();
                         for (int ci = 0; ci < choices.Count; ci++)
                         {
                             var ch = choices[ci];
-                            string label = string.IsNullOrWhiteSpace(ch.ChoiceId) ? ch.Label : $"{ch.Label} [{ch.ChoiceId}]";
+                            string label = KojoTextTemplate.Preview(ch.Label, doc.Texts);
+                            if (!string.IsNullOrWhiteSpace(ch.ChoiceId)) label += $" [{ch.ChoiceId}]";
                             if (ch.Blocks.Count == 0)
                             {
                                 nextTails.Add((hubId, Truncate(label, 20), "choice"));
@@ -217,7 +219,7 @@ public static partial class ErkVisualCodec
                     snap.SpeakerKey = spKey;
                     snap.SpeakerName = ResolveDisplayName(spKey);
                     snap.Expression = expr;
-                    snap.Text = blk.Text ?? "";
+                    snap.Text = KojoTextTemplate.Preview(blk.Text ?? "", doc.Texts);
                     snap.IsNarration = false;
                     snap.ActiveChoices.Clear();
                 }
@@ -230,7 +232,7 @@ public static partial class ErkVisualCodec
                     snap.SpeakerKey = null;
                     snap.SpeakerName = null;
                     snap.Expression = null;
-                    snap.Text = ErkKojoParser.NarrationText(blk.Text ?? "");
+                    snap.Text = KojoTextTemplate.Preview(ErkKojoParser.NarrationText(blk.Text ?? ""), doc.Texts);
                     snap.IsNarration = true;
                     snap.ActiveChoices.Clear();
                 }
@@ -242,10 +244,10 @@ public static partial class ErkVisualCodec
                     snap.ActiveChoices = (blk.Choices ?? []).Select(c => new StageChoicePreview
                     {
                         ChoiceId = c.ChoiceId,
-                        Label = c.Label,
+                        Label = KojoTextTemplate.Preview(c.Label, doc.Texts),
                         WhenExpr = c.When,
                         LockExpr = c.Lock,
-                        Reason = c.Reason,
+                        Reason = c.Reason is null ? null : KojoTextTemplate.Preview(c.Reason, doc.Texts),
                         FirstBlockId = c.Blocks.FirstOrDefault()?.Id,
                     }).ToList();
                 }

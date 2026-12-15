@@ -94,6 +94,7 @@
 | 配置作用域与动词 | [ConfigScope](../src/EraScript.Lsp/Services/Configuration/ConfigScope.cs)、[ConfigSymbols](../src/EraScript.Lsp/Services/Configuration/ConfigSymbols.cs)、[ConfigArguments](../src/EraScript.Lsp/Services/Configuration/ConfigArguments.cs) | 目标类型决定可用字段。`defaults` 自己决定结束符。宿主的同名字段不会继承内置游戏预设 |
 | 配置实体定位 | [ConfigEntityIndex](../src/EraScript.Lsp/Services/Configuration/ConfigEntityIndex.cs) | 使用 AST 中的键跨度，区分同名的不同类型。宿主自定义实体的引用范围是声明和显式继承 |
 | 静态台词 | [正文解析](../src/EraScript/Parsing/ErkKojoParser.Text.cs)、[翻译提取](../src/EraScript/Localization/ParaTranzExtractor.cs)、[打包](../src/EraScript/Packaging/EraBundle.cs) | 宿主按路径和键读取，不执行 Lua。见 [KojoTextTests](../tests/EraScript.Tests/KojoTextTests.cs) |
+| 文案引用 | [模板扫描](../src/EraScript/Kojo/KojoTextTemplate.cs)、[插值解析](../src/EraScript/Parsing/ErkKojoParser.Interpolation.cs)、[编辑器](../src/EraScript.Lsp/Services/Kojo/KojoTextSymbols.cs) | 解析后统一检查键。提取器保留模板，预览和 Lua 发射使用本文件的正文。见[共用文案测试](../tests/EraScript.Tests/KojoManagedTextTests.cs) |
 | 连续发言 | [对白解析](../src/EraScript/Parsing/ErkKojoParser.Dialogue.cs)、[编辑器](../src/EraScript.Lsp/Services/Kojo/KojoSymbols.cs)与[预览](../src/EraScript/Visual/ErkVisualCodec.StageAndGraph.cs) | 共享角色前缀和缩进规则，每句按原始行生成调用。见 [KojoSpeakerTests](../tests/EraScript.Tests/KojoSpeakerTests.cs) |
 | 台词呈现 | [行末参数](../src/EraScript/Parsing/ErkKojoParser.DialogueOptions.cs)、[节奏描述](../src/EraScript/Kojo/Stage/EraDialogueCues.cs)、[播放计划](../src/EraScript/Kojo/Playback/) | 编译时分离字面量参数和正文。运行时每句只产生一次回调。宿主按需逐段播放。见[契约测试](../tests/EraScript.Tests/KojoDialoguePlaybackTests.cs) |
 | 剧本收尾 | [段落解析](../src/EraScript/Parsing/ErkKojoParser.cs)、[指令解析](../src/EraScript/Parsing/ErkKojoParser.Directives.cs) | 仅在段落边界补默认返回，保留显式结果与跳转。见 [KojoSectionTests](../tests/EraScript.Tests/KojoSectionTests.cs) |
@@ -114,6 +115,8 @@
 #### 对白的编译与播放边界
 
 参考 [Naninovel 的剧本编写指南](https://naninovel.com/guide/scenario-scripting)和[语音关联方式](https://naninovel.com/guide/voicing)。本地包 1.21 的 `GenericLineCompiler` 处理发言人和行内指令，`CommandCompiler` 解析参数，`ScriptTextIdentifier` 负责文本标识，`PrintText` 处理呈现和语音。EraScript 将这些职责分给现有前端、生成的描述符、翻译提取器和独立的播放组件。
+
+参考 [Naninovel 的 Managed Text](https://naninovel.com/guide/managed-text)。本地包的 `ManagedTextUtils` 区分单行和多行记录，`TextManager` 与 `TextManagerExtensions` 负责按文档和键查值。ERK 的作用域是单个文件。`{#key}` 在编译时绑定，运行时不需要全局文案服务，引用也不会引入新的 Lua 能力。
 
 - 以一行作为一次发言。编译后仍然是一条调用。播放时根据译文分段，可以调整停顿位置而不改变历史条数。
 - 显式 `ID` 对应文件内稳定的台词键。语音资源查找由宿主决定，跨文件需带上场景或文件名。

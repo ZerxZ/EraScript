@@ -99,7 +99,7 @@ example/
 
 ## 跟踪一次配置和口上调用
 
-[开店口上](content/kojo/aria/opening.erk)同时提供 `@TEXT greeting` 和 `@TALK`。示例先枚举 `kojoUnit.CompileResult.KojoTexts` 输出问候，再装入 Lua 并触发演出。可只改问候并重新运行，核对问候会变化、钩子次数保持不变。
+[开店口上](content/kojo/aria/opening.erk)在一个 `@TEXT` 分组中声明 `greeting` 和 `menu.latte`。拿铁选项通过 `{#menu.latte}` 复用菜单标题。示例先枚举 `kojoUnit.CompileResult.KojoTexts` 输出问候，再装入 Lua 并触发演出。可只改问候并重新运行，核对问候会变化、钩子次数保持不变。
 
 [人物与字幕组件](CafeDirections.cs)分别把 `@SHOW aria smile left` 和 `@TITLE`、`@CAPTION` 记录到演出时间线。可在[宿主绑定](HostBindings.cs)查看两次 `InstallToBackend` 调用。段落自然结束等同于 `@RETURN true`，提前结束只写 `@RETURN`。
 

@@ -147,7 +147,7 @@ public sealed partial class EraKojoAttrHook
     EraKojoDirectiveKind.TextBlock,
     IsTopLevel = true,
     Detail = "声明具名静态台词",
-    Documentation = "【.erk】`@TEXT key` 后缩进写正文。可用点分键，多行以换行连接。宿主从编译结果读取，不触发剧情或插值。",
+    Documentation = "【.erk】单行写 `@TEXT key: 正文`，多行在 `@TEXT key` 下缩进。单独的 `@TEXT` 下可成组写 `键: 正文`。台词用 `{#key}` 引用本文件文案。",
     SnippetWithoutAt = "TEXT ${1:greeting}\n    ${2:欢迎回来。}")]
 [EraKojoControlDirective(
     "IMPORT",

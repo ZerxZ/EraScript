@@ -56,10 +56,28 @@ public sealed partial class LuaEmitter
     private string EmitTemplateString(TemplateStringExpr tpl)
     {
         if (tpl.Parts.Count == 0) return "\"\"";
-        var parts = tpl.Parts.Select(p => p.IsExpression && p.Expression is not null
-            ? $"__era_str({EmitExpr(p.Expression)})"
-            : Quote(p.RawText));
-        return $"({string.Join(" .. ", parts)})";
+        // 静态文案只在发射时展开。翻译提取保留引用，Lua 只接收合并并转义过的字面量。
+        var parts = new List<string>();
+        var literal = new StringBuilder();
+        foreach (var part in tpl.Parts)
+        {
+            if (part.IsExpression && part.Expression is { } expression)
+            {
+                FlushLiteral();
+                parts.Add($"__era_str({EmitExpr(expression)})");
+            }
+            else if (part.TextReference is { } reference) literal.Append(_kojoTexts![reference.Key]);
+            else literal.Append(part.RawText);
+        }
+        FlushLiteral();
+        return parts.Count == 0 ? "\"\"" : $"({string.Join(" .. ", parts)})";
+
+        void FlushLiteral()
+        {
+            if (literal.Length == 0) return;
+            parts.Add(Quote(literal.ToString()));
+            literal.Clear();
+        }
     }
 
     private string EmitArrayLiteral(ArrayLiteralExpr arr)

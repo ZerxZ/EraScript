@@ -117,6 +117,8 @@ string greeting = texts["greeting"];
 
 `KojoTexts` 也保留每个段头的 `Span`。同一键可在多位角色的不同文件中复用。若宿主要合并为全局键表，合并时检查冲突。只接收静态正文的入口可检查 `result.Ast!.Declarations.All(d => d is KojoTextDecl)`，类型位于 `EraScript.Ast`。混合场景若已执行 `ExecuteAsync`，使用返回的 `CompileResult` 即可。
 
+`@TEXT reply: 在店里等你` 和多行声明使用相同的 `KojoTextDecl`。`result.Ast!.KojoTextReferences` 列出本文件的引用及键所在位置。编译器把 `{#reply}` 换成字符串字面量，宿主收到的发言已含正文，无需再做键替换。直接改动宿主端字典不会改写已编译的脚本。语言包若要变更这些值，请在编译前应用对应翻译。
+
 ### 执行脚本并接收对白
 
 当一行只写 `mei.smile:` 时，每个缩进的台词行独立触发一次发言回调。标题行不产生空台词。`.happy: 台词` 只覆盖当前行的表情，`>` 旁白继续交给 `nar`。宿主可以沿用单句台词的接收逻辑。

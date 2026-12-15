@@ -33,6 +33,7 @@ public sealed partial class EraLspFeatures
     public LspHover? GetHover(AnalyzedDocument doc, LspPosition pos)
     {
         string line = GetLine(doc.Lines, pos.Line);
+        if (KojoTextSymbols.At(doc, pos) is { } text) return KojoTextSymbols.Hover(doc, text);
         var entities = _workspace.Entities;
         if (entities.At(doc.FilePath, pos) is { } key)
             return entities.OfKind(key.Kind).TryGetValue(key.Name, out var info) ? EntityHover(info) : null;

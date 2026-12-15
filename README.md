@@ -164,10 +164,13 @@ chara("aria")
 
 问候、题词、回信正文等可与演出写在同一个 `.erk`。宿主编译成功后通过 `result.KojoTexts` 读取，显示界面时无需调用钩子。键在文件内唯一，允许 `letter.note` 这样的点分名称。详见[静态台词与演出](docs/ERASCRIPT_SPEC.md)和 [C# 取值](docs/CSHARP_INTEROP.md)。
 
+单行写 `@TEXT reply: 在店里等你`，台词中写 `你选了「{#reply}」。`。多条短文案可共用一个 `@TEXT`，如下例的菜单和问候。输入 `{#` 可补全当前文件的键。
+
 ```erk
 // kojo/aria/opening.erk
-@TEXT greeting
-    早安！靠窗的位置给你留着呢。
+@TEXT
+    greeting: 早安！靠窗的位置给你留着呢。
+    menu.latte: 点一杯焦糖拿铁
 
 @TALK(PRIORITY: 250, ONCE: true)
 @KOJO morning_opening
@@ -180,7 +183,7 @@ chara("aria")
         欢迎光临，{player}！[>] [ID: cafe.welcome]
         还是老样子吗？[-]靠窗的位置还空着。
 
-    @CHOICE "latte" 点一杯焦糖拿铁
+    @CHOICE "latte" {#menu.latte}
         .happy: 好的，立刻为你拉花！
         @DO aria.favor += 8
     @CHOICE "special" 尝试隐藏手冲 [LOCK: aria.favor < 30, REASON: "需要好感 >= 30"]

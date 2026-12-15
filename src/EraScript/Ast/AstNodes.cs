@@ -8,7 +8,10 @@ namespace EraScript.Ast;
 public sealed record EraScriptFile(
     string FilePath,
     IReadOnlyList<EraDecl> Declarations,
-    EraFileKind FileKind = EraFileKind.Script);
+    EraFileKind FileKind = EraFileKind.Script)
+{
+    public IReadOnlyList<KojoTextReference> KojoTextReferences { get; init; } = [];
+}
 
 /// <summary>
 /// 声明式特性节点（<c>.ers</c> 中采用 <c>@Talk(priority: 250, once: true)</c> / <c>@Duel("summon")</c>，
@@ -54,8 +57,11 @@ public sealed record EraParam(
 
 public abstract record EraDecl(SourceSpan Span);
 
-/// <summary>文件内按键读取的静态正文。只参与宿主取值与翻译提取，不生成 Lua。</summary>
+/// <summary>文件内按键读取的静态正文。声明本身不生成 Lua，引用处使用字符串字面量。</summary>
 public sealed record KojoTextDecl(string Key, string Text, SourceSpan Span) : EraDecl(Span);
+
+/// <summary>文件内静态文案引用，位置只覆盖键，便于编辑器精确重命名。</summary>
+public sealed record KojoTextReference(string Key, SourceSpan Span);
 
 public sealed record ImportDecl(
     IReadOnlyList<string> Names,
@@ -329,7 +335,10 @@ public sealed record NullLiteralExpr(SourceSpan Span) : EraExpr(Span);
 public sealed record ThisExpr(SourceSpan Span) : EraExpr(Span);
 public sealed record IdentExpr(string Name, SourceSpan Span) : EraExpr(Span);
 
-public sealed record TemplatePart(bool IsExpression, string RawText, EraExpr? Expression);
+public sealed record TemplatePart(bool IsExpression, string RawText, EraExpr? Expression)
+{
+    public KojoTextReference? TextReference { get; init; }
+}
 public sealed record TemplateStringExpr(IReadOnlyList<TemplatePart> Parts, SourceSpan Span) : EraExpr(Span);
 
 public sealed record ArrayElement(bool IsSpread, EraExpr Expression);

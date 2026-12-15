@@ -506,9 +506,10 @@ public static partial class ErkKojoParser
                             }
                             else if (interpolate &&
                                      e.Value is StringLiteralExpr strLit &&
-                                     strLit.Value.Contains("${", StringComparison.Ordinal))
+                                     (strLit.Value.Contains("${", StringComparison.Ordinal) ||
+                                     strLit.Value.Contains("{#", StringComparison.Ordinal)))
                             {
-                                metaEntries.Add(e with { Key = normKey, Value = BuildErkTextExpr(strLit.Value, strLit.Span, state) });
+                                metaEntries.Add(e with { Key = normKey, Value = BuildErkTextExpr(strLit.Value, span, state, metadata: true) });
                             }
                             else
                             {

@@ -23,6 +23,8 @@ internal sealed class KojoCompletions(EraLspWorkspace workspace, ScriptCompletio
         if (IsInsideMultilineDoBlock(kojo, doc.Lines, pos.Line))
             return script.Complete(doc, pos, prefix);
 
+        if (KojoTextSymbols.Complete(doc, pos, prefix) is { } texts) return texts;
+
         if (Regex.IsMatch(trimmedPrefix, @"^(?:[\p{L}_][\p{L}\p{Nd}_]*)?\.[\p{L}\p{Nd}_]*$"))
         {
             string speaker = trimmedPrefix[..trimmedPrefix.IndexOf('.')];

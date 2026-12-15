@@ -10,6 +10,17 @@
     ],
     "description": "创建带 @TALK 特性的口上段落"
   },
+  "Kojo Text Group": {
+    "prefix": "texts",
+    "body": [
+      "@TEXT",
+      "    ${1:letter.title}: ${2:回信}",
+      "    ${3:letter.reply}: ${4:在店里等你}",
+      "",
+      "${5:mei}: 你写了「{#$3}」。$0"
+    ],
+    "description": "声明界面文案并在台词中引用同一个键"
+  },
   "Kojo Speaker": {
     "prefix": "speaker",
     "body": [

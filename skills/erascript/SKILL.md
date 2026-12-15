@@ -81,6 +81,8 @@ rt.Compiler.Catalog.RegisterGlobal("profile", rt.Compiler.Catalog.NamedTypes["Pl
 
 Write greetings, letters and UI dialogue in `.erk`. Use a file-local `@TEXT` key for text the host reads without playing a scene. After a successful compile, index `result.KojoTexts` by `Key` and read `Text`. A mixed file can also contain event handlers.
 
+Use `@TEXT reply: Meet at the pier` for one short value or group indented `key: value` rows below one `@TEXT`. Reuse a value in the same file with `{#reply}` in dialogue, narration, a choice label or its `REASON`. Keep `{name}` for host placeholders. Translations preserve `{#reply}` and the compiler inserts the literal once.
+
 For several lines by the same character, write `aria.smile:` once, then indent one utterance per line. `aria:` defaults to `normal`. Inside the block, `.happy: Welcome!` changes one line, `>` introduces narration and dedenting ends the speaker's turn. A dot outside the block still refers to `self`.
 
 A trailing ` [ID: cafe.welcome, SPEED: 1.2]` gives a spoken line a file-local translation ID and display speed. If the host uses `EraDialoguePlayer`, `VOICE` overrides the default voice key taken from `ID`. Use `[-]` or `[PAUSE]` for confirmation, `[WAIT 0.3]` for seconds and a final `[>]` to skip only the default prompt. Keep the marker before the option group. Each line produces one history record. See the [runtime setup](references/csharp-interop-and-backends.md).

@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using EraScript.Ast;
 using EraScript.Diagnostics;
 using EraScript.Lexing;
+using EraScript.Lsp.Services.Kojo;
 using EraScript.Lsp.Protocol;
 using EraScript.Semantics;
 using static EraScript.Lsp.Services.Scripting.ScriptSyntax;
@@ -15,6 +16,7 @@ public sealed partial class EraLspFeatures
         string line = GetLine(doc.Lines, pos.Line);
         if (string.IsNullOrEmpty(line)) return null;
 
+        if (KojoTextSymbols.At(doc, pos) is { } textKey) return KojoTextSymbols.Definition(doc, textKey.Key);
         var entities = _workspace.Entities;
         if (entities.At(doc.FilePath, pos) is { } key) return entities.Definition(key);
 
@@ -114,9 +116,8 @@ public sealed partial class EraLspFeatures
             {
                 case KojoTextDecl text:
                     var header = SpanToRange(text.Span, doc.Lines);
-                    var keyStart = new LspPosition(header.Start.Line, header.End.Character - text.Key.Length);
                     symbols.Add(new LspDocumentSymbol(text.Key, "@TEXT", LspSymbolKind.Constant,
-                        header, new LspRange(keyStart, header.End)));
+                        header, KojoTextSymbols.KeyRange(text, doc.Lines)));
                     break;
 
                 case FunctionDecl fn:
