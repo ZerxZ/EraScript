@@ -121,7 +121,7 @@ public sealed class ErkKojoTests
 
         Assert.Contains("trans:fade:night_street", eventsLog);
         Assert.Contains("bgm:night_theme", eventsLog);
-        Assert.Contains("ask_count:3", eventsLog);
+        Assert.Contains("ask_count:2", eventsLog);
         Assert.Single(narrations);
         Assert.Equal("夜色降临，街道外下起了细雨。", narrations[0]);
 

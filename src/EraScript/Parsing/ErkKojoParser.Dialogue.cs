@@ -1,5 +1,6 @@
 using EraScript.Ast;
 using EraScript.Diagnostics;
+using EraScript.Kojo;
 
 namespace EraScript.Parsing;
 
@@ -26,6 +27,21 @@ public static partial class ErkKojoParser
         while (pos < line.Length && IsIdentChar(line[pos])) pos++;
         string speaker = line[..pos];
         if (pos > 0 && !IsIdentStart(speaker[0])) return false;
+        int separator = SkipSpaces(line, pos);
+        if (pos > 0 && separator < line.Length && line[separator] is ',' or '，')
+        {
+            var names = new List<string> { speaker };
+            while (separator < line.Length && line[separator] is ',' or '，')
+            {
+                int start = SkipSpaces(line, separator + 1);
+                if (start >= line.Length || !IsIdentStart(line[start])) return false;
+                pos = start + 1;
+                while (pos < line.Length && IsIdentChar(line[pos])) pos++;
+                names.Add(line[start..pos]);
+                separator = SkipSpaces(line, pos);
+            }
+            speaker = string.Join(',', names);
+        }
         string expression = "";
         if (pos < line.Length && line[pos] == '.')
         {
@@ -57,9 +73,17 @@ public static partial class ErkKojoParser
         var parent = state.SpeakerBlock;
         bool dialogue = TryReadDialogue(line.Trimmed, parent.HasValue, out var cue, out var text);
         EraExpr callee;
+        string? group = null;
         if (dialogue)
         {
             var voice = cue.Resolve(parent, "self");
+            if (cue.Speaker.Contains(','))
+            {
+                var ids = cue.Speaker.Split(',');
+                if (ids.Distinct(StringComparer.Ordinal).Count() != ids.Length)
+                    state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
+                        "同一句合说不能重复指定同一角色。", span));
+            }
             if (text.Length == 0)
             {
                 // 使用原始行逐句编译。缩进只限定说话人，不创建函数，也不在块结束时返回。
@@ -73,7 +97,10 @@ public static partial class ErkKojoParser
                 return;
             }
 
-            callee = new MemberExpr(new IdentExpr(voice.Speaker, span), voice.Expression, false, span);
+            int comma = voice.Speaker.IndexOf(',');
+            if (comma >= 0) group = voice.Speaker;
+            string primary = comma < 0 ? voice.Speaker : voice.Speaker[..comma];
+            callee = new MemberExpr(new IdentExpr(primary, span), voice.Expression, false, span);
         }
         else
         {
@@ -82,6 +109,7 @@ public static partial class ErkKojoParser
         }
 
         var metadata = dialogue ? ReadDialogueOptions(state, ref text, span) : null;
+        if (group is not null) metadata = KojoSpeakerGroup.Attach(metadata, group, span);
         var argument = new EraCallArg(null, BuildErkTextExpr(text, span, state), span);
         EraCallArg[] arguments = metadata is null ? [argument] : [argument, new(null, metadata, span)];
         statements.Add(new ExprStmt(new CallExpr(callee, arguments, false, span), span));

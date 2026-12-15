@@ -155,6 +155,8 @@ An empty header needs an indented body. `mei:` defaults to `normal`. `.happy:` c
 
 Separate one trailing option group from spoken text with whitespace. Use literal `ID`, `VOICE`, positive numeric `SPEED` or boolean `AUTO`. An ID is unique within the file. The optional player uses `VOICE` first, then `ID`. `AUTO: true` skips the default end confirmation. `[PAUSE]` still requests confirmation and `[WAIT 0.3]` delays the next fragment. Check the host before using timing tags. Unprocessed tags remain in the text.
 
+For a chorus, use `mei,lin.smile: 欢迎！ [AS: 两人, ID: welcome]` or start an indented block with `mei,lin.smile:`. Commas may be Chinese or ASCII. List each actor once and use an expression shared by all. One spoken line produces one translation. `AS` overrides the display name for that line only. `LOG: false` omits it from the optional player backlog while retaining `SayHistory`.
+
 With the optional player, write `\[PAUSE\]` to display the tag literally. Use `[-]` for an explicit confirmation. A final `[>]` before the option group suppresses the default prompt. In `等我[-]一下。[>]` the player clicks once after the first fragment. A mid-line `[>]` has no effect and is hidden. To migrate old scripts and translations, first replace the old `[-]` with `[WAIT 0.25]`, then replace the old `[>]` with `[-]` or `[PAUSE]`.
 
 
@@ -195,6 +197,8 @@ For a single value write `@TEXT reply: Meet at the pier`. To group short values,
 
 - Built-in `.erk` directives use **`@` and uppercase names** (`@KOJO`, `@TALK`/`@EVENT`/`@COMMAND`/`@DAILY`, `@IMPORT`, `@IF`/`@ELSEIF`/`@ELSE`, `@MATCH`/`@CASE`, `@RANDOM`, `@WHILE`/`@BREAK`/`@CONTINUE`, `@CALL`/`@JUMP`, `@CHOICE`, `@DO`, `@RETURN`), while dialogue text supports any language.
 - Finish a section after the last line. Both natural completion and `@RETURN` return `true`. Use `@RETURN false` for an unhandled result. An `@IF` or `@CHOICE` branch rejoins the enclosing section unless it exits explicitly.
+- Call later sections by name with `@CALL greet` or `@CALL greet("星")`. The caller resumes even if the callee returns false. Use `@JUMP greet` to return its result directly.
+- `@CHOICE` evaluates conditions once. `WHEN: false` hides the entry before `ask`. `LOCK: true` leaves it visible with an optional `REASON`. Return the string ID. Invalid or locked answers fall through without entering a branch. With no selectable entry the host prompt is skipped. Use explicit stable IDs when tracking choices.
 - Use only the components installed by the host. Cast accepts `@SHOW aria smile left` (expression and position optional), `@HIDE aria` and `@HIDE_ALL`. Captions accept `@TITLE First day`, `@CAPTION The café opens.` and `@CLEAR`. Pacing accepts `@WAIT 0.5` in seconds and `@PAUSE` for confirmation. Audio accepts `@VOICE aria_01`, `@STOP_VOICE` and `@STOP_BGM`.
 - `@SHOW`, `@HIDE` and `@VOICE` take whitespace-separated literal names. `@TITLE` and `@CAPTION` take one translatable literal line, including internal spaces. Attach parentheses directly for expressions, as in `@SHOW("aria", mood, "left")`. The space in `@CAPTION (closing)` keeps the parentheses as text. Older script-style commands such as `@BGM "night"` still take expressions.
 - Files under `kojo/<chara_key>/*.erk` automatically bind `self` and `<chara_key>` to `Chara` (including per-character `expressions` whitelists) and extract `kojo.<chara_key>.*` localization keys.

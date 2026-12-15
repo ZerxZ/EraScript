@@ -1,6 +1,7 @@
 using EraScript.Ast;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
+using EraScript.Kojo;
 using EraScript.Parsing;
 
 namespace EraScript.Semantics;
@@ -216,6 +217,19 @@ public sealed partial class EraTypeChecker
             return resCtor.Name == "Ok"
                 ? new ResultType(argType, EraType.Any)
                 : new ResultType(EraType.Any, argType);
+        }
+
+        if (call.Callee is MemberExpr voice && call.Arguments.Count == 2 &&
+            call.Arguments[1].Value is ObjectLiteralExpr options && KojoSpeakerGroup.Read(options) is { } group)
+        {
+            // 首位角色走普通成员调用检查，其他已登记角色也必须支持同一个表情。
+            foreach (string name in group.Split(',').Skip(1))
+            {
+                if (!_catalog.Globals.TryGetValue(name, out var type)) continue;
+                if (type is HostObjectType { IsCharacter: true })
+                    ResolveMemberType(type, voice.MemberName, false, call.Span, emitErrors: true);
+                else Report("ERA206", DiagnosticSeverity.Error, $"'{name}' 不是可发言的角色。", call.Span);
+            }
         }
 
         // 0.2. ask([...]) 选项数组元数据字段静态类型校验（when/lock 须为 bool，reason/label/id 须为 string）

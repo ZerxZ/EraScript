@@ -25,7 +25,7 @@ internal sealed class KojoCompletions(EraLspWorkspace workspace, ScriptCompletio
 
         if (KojoTextSymbols.Complete(doc, pos, prefix) is { } texts) return texts;
 
-        if (Regex.IsMatch(trimmedPrefix, @"^(?:[\p{L}_][\p{L}\p{Nd}_]*)?\.[\p{L}\p{Nd}_]*$"))
+        if (Regex.IsMatch(trimmedPrefix, @"^(?:[\p{L}_][\p{L}\p{Nd}_]*(?:\s*[,，]\s*[\p{L}_][\p{L}\p{Nd}_]*)*)?\.[\p{L}\p{Nd}_]*$"))
         {
             string speaker = trimmedPrefix[..trimmedPrefix.IndexOf('.')];
             if (speaker.Length == 0) speaker = KojoSymbols.EnclosingSpeaker(doc, pos.Line) ?? "";

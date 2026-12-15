@@ -68,6 +68,7 @@ public sealed partial class LuaEmitter
         {
             _tempCounter = _tempCounter,
             _kojoTexts = _kojoTexts,
+            _kojoChoiceHandler = _kojoChoiceHandler,
         };
         // 继承外层词法重定向（static let / spill 局部变量）
         foreach (var scope in _identRedirectScopes.Reverse())
@@ -119,7 +120,11 @@ public sealed partial class LuaEmitter
 
         try
         {
-            foreach (var decl in file.Declarations)
+            if (file.HasKojoChoices) EmitKojoChoiceHandler();
+            var declarations = _fileKind == EraFileKind.Kojo
+                ? BindKojoSections(file.Declarations)
+                : file.Declarations;
+            foreach (var decl in declarations)
             {
                 EmitDecl(decl);
                 endedWithReturn = decl is TopLevelStmtDecl { Statement: ReturnStmt };

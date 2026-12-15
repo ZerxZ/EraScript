@@ -87,6 +87,8 @@ For several lines by the same character, write `aria.smile:` once, then indent o
 
 A trailing ` [ID: cafe.welcome, SPEED: 1.2]` gives a spoken line a file-local translation ID and display speed. If the host uses `EraDialoguePlayer`, `VOICE` overrides the default voice key taken from `ID`. Use `[-]` or `[PAUSE]` for confirmation, `[WAIT 0.3]` for seconds and a final `[>]` to skip only the default prompt. Keep the marker before the option group. Each line produces one history record. See the [runtime setup](references/csharp-interop-and-backends.md).
 
+Use `mei,lin.smile: 欢迎回来！ [AS: 两人]` for a shared line. `LOG: false` skips the optional player backlog. `@CALL welcome` can invoke a later section and resumes here. `@JUMP welcome` finishes the current section with the target result. Return a visible, unlocked ID from `ask`. A menu with no selectable entries falls through.
+
 Use uppercase directives. End a `@KOJO` section at its last line. An early `@RETURN` also returns `true`. With `stopOnHandled: true`, use `@RETURN false` to let another handler run. The default dispatch visits all eligible handlers.
 
 Check which components the host installs before writing cues such as `@SHOW aria smile left` and `@CAPTION Three days later`. They take literal names and text. Write `@CAPTION(message)` to evaluate a script variable. See the [command forms](references/syntax-and-generics.md).

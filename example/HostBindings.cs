@@ -1,4 +1,5 @@
 using EraScript.Attributes;
+using EraScript.Kojo;
 using EraScript.Runtime;
 
 namespace EraScript.Example;
@@ -38,6 +39,7 @@ public sealed partial class CafeApiModule
 public sealed partial class CafeStageGlobals
 {
     public List<string> Timeline { get; } = [];
+    internal EraDialogueBacklog Backlog { get; } = new();
 
     public void Bgm(string track) => Timeline.Add($"BGM => {track}");
 
@@ -90,7 +92,7 @@ public static partial class CafeRegistry
         new CafeCast(stage.Timeline).InstallToBackend(rt.Backend);
 
         var guest = new GuestProfile { Name = "星野", Coins = 300, Reputation = 10 };
-        CafeDialogue.Install(rt, guest, stage.Timeline);
+        CafeDialogue.Install(rt, guest, stage);
         rt.SetGlobal("guest", guest.ToLuaTable());
         rt.Compiler.Catalog.RegisterGlobal("guest", rt.Compiler.Catalog.NamedTypes["GuestProfile"]);
         return (stage, guest);

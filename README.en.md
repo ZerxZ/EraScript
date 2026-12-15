@@ -24,6 +24,8 @@ Write `aria.smile:` on its own line and indent one spoken line per turn. Use `ar
 
 A trailing ` [ID: cafe.welcome]` keeps the translation key stable across text edits. The [optional player](src/EraScript/Kojo/Playback/EraDialoguePlayer.cs) uses the ID as a voice key unless `VOICE` overrides it. Use `[-]` or `[PAUSE]` for an explicit click and `[WAIT 0.3]` for a timed delay. A final `[>]` skips the default end prompt while preserving explicit waits. In older scripts and translations, replace the old `[-]` with `[WAIT 0.25]` before replacing the old `[>]` with `[-]`. See the [host example](example/CafeDialogue.cs).
 
+Write `aria,leo.normal: Enjoy! [AS: Team]` for one shared line. `@CALL serve` can refer to a later section. `@CHOICE` filters hidden options and rejects locked answers. The [café host](example/CafeDialogue.cs) records displayed text and selected labels in a session backlog. Use `LOG: false` to omit one line from it.
+
 
 A `@KOJO` section ends at its last line. Use `@RETURN` for an early exit. Both return `true`, so hosts using `stopOnHandled: true` stop there. Use `@RETURN false` to pass control to the next handler. The [stage components](src/EraScript/Kojo/Stage/) register cast, captions, timing and audio separately. See the [café host](example/CafeDirections.cs) for a working integration.
 

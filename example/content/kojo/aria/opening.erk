@@ -40,3 +40,8 @@
         const bonus = Math.floor(aria.favor / 5)
         world.dp += bonus
     }
+
+    @CALL serve
+
+@KOJO serve
+    aria,leo.normal: 久等了，{player}，请慢用！ [AS: 咖啡馆全员, ID: cafe.serve]

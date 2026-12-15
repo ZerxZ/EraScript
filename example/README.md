@@ -20,6 +20,9 @@ dotnet run --project example/EraScript.Example.csproj -- --interactive
 
 只检查静态配置时，可从仓库根执行 `dotnet run --project src/EraScript.Cli -- check example/content/data --strict`。要检查剧本与脚本联动，请运行上面的完整示例。只检查 `kojo/` 会漏掉在配置中声明的 `barista_ace`，直接扫描 `content/` 也不会执行 [构建清单](content/build.ers) 中生成 `OrderTracker.describe()` 的 `era.auto_summary`。
 
+[早间开店](content/kojo/aria/opening.erk)会在点单后用 `@CALL serve` 调用后文段落，艾莉娅与里奥合说一句。控制台的「剧情回看」显示替换姓名后的正文、旁白和实际选中的选项。给角色台词加 ` [LOG: false]` 可以让它只播放一次并从回看中略过。播放与记录见 [CafeDialogue.cs](CafeDialogue.cs)。
+
+
 ## 目录结构
 
 ```text

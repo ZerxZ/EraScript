@@ -212,6 +212,26 @@ await rt.LoadKojoAsync("mei: 等等[WAIT 0.4]，给你。 [ID: ticket]", "statio
 使用 `EraEngine` 时传入 `engine.Backend` 和 `engine.Compiler.Catalog.KojoCatalog`。同步 VM 可以在回调里仅构建并排队计划，立即返回 `ValueTask.CompletedTask`，在游戏主循环中播放。没有接入播放器的宿主仍会收到含节奏标签的整句 `Text`。参见[控制台接入](../example/CafeDialogue.cs)和[跨后端测试](../tests/EraScript.Tests/KojoDialoguePlaybackTests.cs)。
 
 
+### 合说、选项和玩家回看
+
+`mei,lin.smile: 一起出发！ [AS: 两人]` 仍只触发一次回调。`request.Speaker` 是第一位角色的对象。合说时 `plan.SpeakerIds` 按原文顺序包含全部 ID，单人时为空。先校验名单，再调用 `plan.SpeakerName(primaryName, resolveName)`。`AS` 优先于组合名，不能用显示名判断身份。
+
+每次阅读会话创建一个 [EraDialogueBacklog](../src/EraScript/Kojo/Playback/EraDialogueBacklog.cs)，默认保留最近 200 条。以下操作分别放在台词播放完成、旁白显示完成和选项确认的位置。
+
+```csharp
+var log = new EraDialogueBacklog(capacity: 100);
+log.RecordLine(plan, speaker, request.Expression, displayedText);
+log.RecordNarration(narration);
+var menu = EraChoiceMenu.Read(rt.Backend, options);
+log.RecordChoice(menu, selectedId);
+var entries = log.Snapshot();
+```
+
+`displayedText` 传占位符替换后的可见文本，省略时使用 `plan.VisibleText`。`LOG: false` 只影响 `RecordLine`。`Snapshot()` 返回独立快照，`Clear()` 清空会话。回看不会重放 VM、回滚变量或再次触发选择。
+
+在 `ask` 回调中用 [EraChoiceMenu.Read](../src/EraScript/Kojo/Playback/EraChoiceMenu.cs) 复制标准字段。`menu.Choices` 保留可见项顺序和锁定原因，`menu.Selected(id)` 只返回允许选择的项。宿主返回字符串 ID，`RecordChoice` 只记录有效答案的文案与 ID。完整接入见[咖啡馆](../example/CafeDialogue.cs)。
+
+
 ### 按组件安装演出能力
 
 `EraRuntime.Backend` 与 `rt.State` 共享同一裸机。`EraEngine` 也公开 `Backend`。对每个需要的组件调用一次生成的 `InstallToBackend`，由运行时统一释放后端。以下代码使用 `EraScript.Kojo` 和 `EraScript.Runtime`。

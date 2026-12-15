@@ -14,7 +14,7 @@ const CONTROL_DIRECTIVES = new Set(["BREAK", "CALL", "CASE", "CHOICE", "CONTINUE
 const TEXT_DIRECTIVES = new Set(["TEXT"]);
 const ACTION_DIRECTIVES = new Set(["BG", "BGM", "CAMERA_ZOOM", "CAPTION", "CLEAR", "HIDE", "HIDE_ALL", "PAUSE", "SE", "SFX", "SHOW", "STOP_BGM", "STOP_VOICE", "TITLE", "TOAST", "TRANS", "VOICE", "WAIT"]);
 const LITERAL_ACTIONS = new Set(["CAPTION", "HIDE", "SHOW", "TITLE", "VOICE"]);
-const CHOICE_META_KEYS = new Set(["AUTO", "ID", "IF", "LOCK", "REASON", "SPEED", "VOICE", "WEIGHT", "WHEN"]);
+const CHOICE_META_KEYS = new Set(["AS", "AUTO", "ID", "IF", "LOCK", "LOG", "REASON", "SPEED", "VOICE", "WEIGHT", "WHEN"]);
 const PACING_TAG_RE = /^\[(?:-|>|wait|clear|br|shake|flash|color=[^\]]+|WAIT\s+[0-9]+(?:\.[0-9]+)?|PAUSE)\]/;
 
 export const eraKojoStreamParser: EraStreamParser<EraKojoState> = {
@@ -106,7 +106,7 @@ export const eraKojoStreamParser: EraStreamParser<EraKojoState> = {
         return "meta";
       }
 
-      if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*(?=(?:\.[A-Za-z_][A-Za-z0-9_]*)?\s*[:：](?!\/\/))/)) {
+      if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*(?:\s*[,，]\s*[A-Za-z_][A-Za-z0-9_]*)*(?=(?:\.[A-Za-z_][A-Za-z0-9_]*)?\s*[:：](?!\/\/))/)) {
         return "className";
       }
 

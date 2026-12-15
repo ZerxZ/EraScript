@@ -185,6 +185,7 @@ VS Code 和其他 LSP 客户端可直接使用源码补全、悬停、引用和�
 | 口上扩展 | [EraKojoGenerator](../src/EraScript.Generators/Kojo/EraKojoGenerator.cs) 与 [内置口上](../src/EraScript/Kojo/EraBuiltInKojo.cs) | [ErkKojoTests](../tests/EraScript.Tests/ErkKojoTests.cs) 覆盖钩子参数、命令安装、本地化、舞台快照、格式化与 LSP |
 | 剧本演出 | [人物、字幕、节奏与声音](../src/EraScript/Kojo/Stage/)由宿主按需安装，支持整行正文与空白分隔的名称 | [段落收尾](../tests/EraScript.Tests/KojoSectionTests.cs)和[组件测试](../tests/EraScript.Tests/KojoStageTests.cs)覆盖提前退出、分发、跨后端执行与预览 |
 | 连续对白 | [角色发言块](ERASCRIPT_SPEC.md)与[可选的逐段播放](CSHARP_INTEROP.md) | [控制台示例](../example/CafeDialogue.cs)演示配音键和停顿，四种后端共同验证翻译、顺序与取消 |
+| 合说、复用与回看 | [合说与条件分支](ERASCRIPT_SPEC.md)、[宿主回看](CSHARP_INTEROP.md) | [场景测试](../tests/EraScript.Tests/KojoScenarioTests.cs)覆盖前向调用、无可选分支、锁定项拦截和回看容量 |
 | 工具链 | [LSP、DAP 和打包](LSP_AND_DEBUGGER.md) | 静态语法使用内置描述符，嵌入式 LSP 可配置宿主目录。调试会话需要宿主上报执行位置 |
 | 内容创作 | [Skills](../skills/README.md) | 五份 Skill 与参考资料在两套目录中同步 |
 

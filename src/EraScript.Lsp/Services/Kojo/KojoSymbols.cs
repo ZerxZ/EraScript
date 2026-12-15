@@ -36,9 +36,16 @@ internal static class KojoSymbols
 
     internal static IReadOnlySet<string> Expressions(HostTypeCatalog catalog, string speaker)
     {
-        string name = speaker.Length == 0 ? "self" : speaker;
-        return catalog.Globals.GetValueOrDefault(name) is HostObjectType { IsCharacter: true, AllowedExpressions: { } expressions }
-            ? expressions : catalog.DefaultExpressions;
+        IReadOnlySet<string> Allowed(string name) =>
+            catalog.Globals.GetValueOrDefault(name) is HostObjectType { IsCharacter: true, AllowedExpressions: { } expressions }
+                ? expressions : catalog.DefaultExpressions;
+
+        if (speaker.Length == 0) return Allowed("self");
+        string[] actors = speaker.Split([',', '，'], StringSplitOptions.TrimEntries);
+        if (actors.Length == 1) return Allowed(actors[0]);
+        var shared = new HashSet<string>(Allowed(actors[0]), StringComparer.Ordinal);
+        foreach (string actor in actors.Skip(1)) shared.IntersectWith(Allowed(actor));
+        return shared;
     }
 
     internal static EraKojoHookDescriptor? Hook(EraKojoCatalog catalog, string name) =>

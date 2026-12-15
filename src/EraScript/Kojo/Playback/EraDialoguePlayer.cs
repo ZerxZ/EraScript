@@ -35,7 +35,12 @@ public sealed class EraDialoguePlayer
         bool autoAdvance = AppendText(text, steps) || Field("auto") is true;
         if (!autoAdvance && steps.LastOrDefault()?.Kind != EraDialogueStepKind.Confirm)
             steps.Add(new(EraDialogueStepKind.Confirm));
-        return new(id, double.IsFinite(speed) && speed > 0 ? speed : 1, steps.ToArray());
+        return new(id, double.IsFinite(speed) && speed > 0 ? speed : 1, steps.ToArray())
+        {
+            SpeakerIds = Field(KojoSpeakerGroup.Field) is string names ? Array.AsReadOnly(names.Split(',')) : [],
+            DisplayName = Field("display_name") as string,
+            IncludeInBacklog = Field("log") is not false
+        };
     }
 
     private bool AppendText(string text, List<EraDialogueStep> steps)

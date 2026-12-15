@@ -191,7 +191,7 @@ public static class EraHighlightJsGenerator
         sb.AppendLine($"      {{ className: \"built_in\", begin: /^[ \\t]*@(?:{actionsAlt})\\b/ }},");
         sb.AppendLine($"      {{ className: \"keyword\", begin: /^[ \\t]*@(?:{directivesAlt})\\b/ }},");
         sb.AppendLine($"      {{ className: \"attr\", begin: /\\b(?:{metaAlt})(?=\\s*:)/ }},");
-        sb.AppendLine("      { className: \"title.class\", begin: /^[ \\t]*[A-Za-z_][A-Za-z0-9_]*(?=(?:\\.[A-Za-z_][A-Za-z0-9_]*)?\\s*[:：](?!\\/\\/))/ },");
+        sb.AppendLine("      { className: \"title.class\", begin: /^[ \\t]*[A-Za-z_][A-Za-z0-9_]*(?:\\s*[,，]\\s*[A-Za-z_][A-Za-z0-9_]*)*(?=(?:\\.[A-Za-z_][A-Za-z0-9_]*)?\\s*[:：](?!\\/\\/))/ },");
         sb.AppendLine("      { className: \"symbol\", begin: /\\.[A-Za-z_][A-Za-z0-9_]*(?=\\s*[:：])/ },");
         sb.AppendLine("      { className: \"variable\", begin: /\\{#[\\w.\\u0080-\\uFFFF]+\\}/ },");
         sb.AppendLine("      { className: \"variable\", begin: /\\{[A-Za-z_][A-Za-z0-9_.]*\\}/ },");

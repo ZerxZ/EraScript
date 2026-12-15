@@ -428,6 +428,8 @@ target_end()
 
 `@KOJO` 中的连续发言按实际台词行提取。`mei.smile:` 这样的发言块标题不产生词条，正文的说话人和表情会写入各自的上下文。见[连续发言测试](../tests/EraScript.Tests/KojoSpeakerTests.cs)。
 
+合说 `mei,lin.smile: 出发！ [AS: 两人, LOG: false]` 只提取一次正文，上下文保留按顺序排列的角色 ID。`AS` 是直接显示的字面量，不单独提取。需要按语言解析角色名时省略它，由宿主按 ID 组合。`LOG` 不影响翻译。隐藏选项也会静态提取。
+
 给台词附加 ` [ID: station.ticket]` 后，`kojo/mei/port.erk` 中的翻译键为 `kojo.mei.port.line.station.ticket`。普通文件使用 `<文件主名>.line.<ID>`。移动文件、改变文件主名或变更角色目录时仍要迁移前缀。无 ID 的旧台词继续使用原有哈希。行末参数不进入译文，句内标签保留。`@TEXT` 的键命名规则独立。
 
 用 `[EraKojoMetaKey("WINDOW", "window", Targets = EraKojoMetaTarget.Dialogue, ValueIsExpression = false)]` 扩展台词选项。`DialogueValue` 可设为 `Text`、`Identifier`、`PositiveNumber`、`Boolean`。宿主从发言选项的 `window` 读取值。用 `[EraKojoPacingTag("[beat]", "beat", Effect = EraKojoPacingEffect.Beat)]` 注册自定义短停顿。未指定 `Effect` 时，播放器将标签内容作为 `Tag` 返回。两者都在 `[EraKojoLibrary]` 上声明，注册目录后再创建播放器。示例见[元数据与播放契约测试](../tests/EraScript.Tests/KojoDialoguePlaybackTests.cs)。

@@ -116,6 +116,8 @@
 
 参考 [Naninovel 的剧本编写指南](https://naninovel.com/guide/scenario-scripting)和[语音关联方式](https://naninovel.com/guide/voicing)。本地包 1.21 的 `GenericLineCompiler` 处理发言人和行内指令，`CommandCompiler` 解析参数，`ScriptTextIdentifier` 负责文本标识，`PrintText` 处理呈现和语音。EraScript 将这些职责分给现有前端、生成的描述符、翻译提取器和独立的播放组件。
 
+[多人发言](https://naninovel.com/guide/scenario-scripting)、[选项](https://naninovel.com/guide/choices)和[回看](https://naninovel.com/guide/text-printers)分别落在三个模块。解析器把合说保留为一次发言，`AS` 和 `LOG` 由[生成目录](../src/EraScript/Kojo/Stage/EraDialogueCues.cs)声明。[Lua 发射器](../src/EraScript/CodeGen/LuaEmitter.Kojo.cs)绑定后置段落，在调用宿主之前确定可选 ID。[回看列表](../src/EraScript/Kojo/Playback/EraDialogueBacklog.cs)由会话持有，接收宿主已展示的文字。改动时跑[四后端场景测试](../tests/EraScript.Tests/KojoScenarioTests.cs)。
+
 参考 [Naninovel 的 Managed Text](https://naninovel.com/guide/managed-text)。本地包的 `ManagedTextUtils` 区分单行和多行记录，`TextManager` 与 `TextManagerExtensions` 负责按文档和键查值。ERK 的作用域是单个文件。`{#key}` 在编译时绑定，运行时不需要全局文案服务，引用也不会引入新的 Lua 能力。
 
 - 以一行作为一次发言。编译后仍然是一条调用。播放时根据译文分段，可以调整停顿位置而不改变历史条数。

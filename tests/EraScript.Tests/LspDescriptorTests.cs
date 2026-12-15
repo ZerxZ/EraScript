@@ -33,10 +33,24 @@ public sealed class LspDescriptorTests : IDisposable
     public void Dispose() => _root.Delete(recursive: true);
 
     [Fact]
+    public void Kojo_ChorusSuggestsSharedExpressionsAndLaterSections()
+    {
+        Open("cast.erc", "chara(\"mei\")\n    set_expressions(wave, nod)\nchara(\"lin\")\n    set_expressions(nod, grin)");
+        var kojo = Open("train.erk", "@KOJO start\n    mei， lin.nod: 好。\n    @CALL later\n@KOJO later\n    mei: 再见。");
+        var items = _features.GetCompletions(kojo, new(1, 13)).Items;
+        Assert.Equal(["nod"], items.Select(i => i.Label));
+        Assert.Equal("later", Completion(kojo, 2, 10, "later").Label);
+        var invalid = Open("invalid.erk", "mei,lin.wave: 好。");
+        Assert.Contains(invalid.CompileResult.Diagnostics, d => d.Code == "ERA206");
+    }
+
+    [Fact]
     public void DialogueOptionsAreOfferedOnlyInTheRightContext()
     {
         var doc = Open("page.erk", "mei: 来了。 [\nmei:\n    来了。 [ID: visit, \n@CHOICE 去看看 [");
         Assert.Contains("ID:", Completion(doc, 0, doc.Lines[0].Length, "ID").InsertText);
+        Assert.Contains("AS:", Completion(doc, 0, doc.Lines[0].Length, "AS").InsertText);
+        Assert.Contains("LOG:", Completion(doc, 0, doc.Lines[0].Length, "LOG").InsertText);
         Assert.Contains("VOICE:", Completion(doc, 2, doc.Lines[2].Length, "VOICE").InsertText);
         Assert.DoesNotContain(_features.GetCompletions(doc, new(2, doc.Lines[2].Length)).Items, item => item.Label == "ID");
         Assert.DoesNotContain(_features.GetCompletions(doc, new(3, doc.Lines[3].Length)).Items, item => item.Label == "SPEED");

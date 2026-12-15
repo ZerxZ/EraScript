@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EraScript.Kojo;
 using EraScript.Ast;
 using EraScript.Diagnostics;
 using EraScript.Semantics;
@@ -243,9 +244,12 @@ public static class ParaTranzExtractor
                 string resolvedSpeaker = speaker.Name == "self" && ctx.KojoChara is not null ? ctx.KojoChara : speaker.Name;
                 string? id = null;
                 if (ctx.FileKind == EraFileKind.Kojo && call.Arguments.Count == 2 &&
-                    call.Arguments[1].Value is ObjectLiteralExpr opts &&
-                    opts.Entries.FirstOrDefault(e => e.Key == "id")?.Value is StringLiteralExpr key)
-                    id = key.Value;
+                    call.Arguments[1].Value is ObjectLiteralExpr opts)
+                {
+                    resolvedSpeaker = KojoSpeakerGroup.Read(opts) ?? resolvedSpeaker;
+                    if (opts.Entries.FirstOrDefault(e => e.Key == "id")?.Value is StringLiteralExpr key)
+                        id = key.Value;
+                }
                 AddDialogueEntry(keyPrefix, funcName, resolvedSpeaker, mem.MemberName, lineText, lineSpan, ctx, id);
                 return;
             }

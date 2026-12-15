@@ -11,6 +11,7 @@ public sealed record EraScriptFile(
     EraFileKind FileKind = EraFileKind.Script)
 {
     public IReadOnlyList<KojoTextReference> KojoTextReferences { get; init; } = [];
+    internal bool HasKojoChoices { get; init; }
 }
 
 /// <summary>
@@ -379,7 +380,10 @@ public sealed record CallExpr(
     bool IsOptional,
     SourceSpan Span,
     IReadOnlyList<EraTypeRef>? TypeArguments = null,
-    bool IsColonCall = false) : EraExpr(Span);
+    bool IsColonCall = false) : EraExpr(Span)
+{
+    internal bool IsKojoChoice { get; init; }
+}
 
 public sealed record NewExpr(
     string TypeName,

@@ -221,7 +221,7 @@ public sealed partial class EraKojoAttrHook
     EraKojoDirectiveKind.SectionCall,
     HasScriptTail = true,
     Detail = "调用同文件或导入的口上段落",
-    Documentation = "【.erk】调用同文件或通过 `@IMPORT` 导入的口上段落/函数，执行完毕后返回当前位置。",
+    Documentation = "【.erk】可调用写在后面的同文件段落或 `@IMPORT` 导入的函数。调用结束后从下一行继续。",
     SnippetWithoutAt = "CALL ${1:section_name}")]
 [EraKojoControlDirective(
     "JUMP",
@@ -234,7 +234,7 @@ public sealed partial class EraKojoAttrHook
     "CHOICE",
     EraKojoDirectiveKind.ChoiceItem,
     Detail = "玩家交互选项（支持 [WHEN/LOCK/REASON] 与 ${expr}）",
-    Documentation = "【.erk】交互选项分支：`@CHOICE \"id\" 选项文案 [WHEN: ..., LOCK: ..., REASON: \"...\"]`。",
+    Documentation = "【.erk】`WHEN` 为假时隐藏，`LOCK` 为真时锁定。宿主 `ask` 返回可选 ID 时进入对应分支，无可选项时直接继续。",
     SnippetWithoutAt = "CHOICE \"${1:id}\" ${2:选项文本}\n    $0")]
 [EraKojoControlDirective(
     "DO",

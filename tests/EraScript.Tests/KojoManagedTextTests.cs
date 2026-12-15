@@ -89,13 +89,15 @@ public sealed class KojoManagedTextTests
             var choice = ctx.GetArgument<LuaTable>(0)[1].Read<LuaTable>();
             Assert.Equal("坐船", choice["label"].Read<string>());
             Assert.Equal("还缺一张票", choice["reason"].Read<string>());
-            ctx.Return("ship");
+            ctx.Return("walk");
             return ValueTask.FromResult(1);
         });
         var (script, _) = await vm.LoadKojoAsync("""
             @TEXT short: 坐船
             @TEXT reason: 缺一张票
             @CHOICE "ship" {#short} [LOCK: true, REASON: "还{#reason}"]
+                @RETURN
+            @CHOICE "walk" 步行
                 @RETURN
             """, "choice.erk");
         Assert.Equal(2, script.Ast!.KojoTextReferences.Count);

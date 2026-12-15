@@ -582,7 +582,7 @@ public static class EraTextMateGenerator
                 ["dialogue-line"] = Patterns(
                     new Dictionary<string, object>
                     {
-                        ["begin"] = "^\\s*([A-Za-z_][A-Za-z0-9_]*)(\\.)([A-Za-z_][A-Za-z0-9_]*)\\s*([:：])(?!//)",
+                        ["begin"] = "^\\s*([A-Za-z_][A-Za-z0-9_]*(?:\\s*[,，]\\s*[A-Za-z_][A-Za-z0-9_]*)*)(\\.)([A-Za-z_][A-Za-z0-9_]*)\\s*([:：])(?!//)",
                         ["end"] = "$",
                         ["beginCaptures"] = Captures(
                             ("1", "entity.name.type.class.speaker.erakojo"),
@@ -605,7 +605,7 @@ public static class EraTextMateGenerator
                     },
                     new Dictionary<string, object>
                     {
-                        ["begin"] = "^\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*([:：])(?!//)",
+                        ["begin"] = "^\\s*([A-Za-z_][A-Za-z0-9_]*(?:\\s*[,，]\\s*[A-Za-z_][A-Za-z0-9_]*)*)\\s*([:：])(?!//)",
                         ["end"] = "$",
                         ["beginCaptures"] = Captures(
                             ("1", "entity.name.type.class.speaker.erakojo"),

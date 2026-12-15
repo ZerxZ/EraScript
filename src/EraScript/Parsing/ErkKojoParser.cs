@@ -213,6 +213,7 @@ public static partial class ErkKojoParser
 
         var file = new EraScriptFile(filePath, decls, EraFileKind.Kojo)
         {
+            HasKojoChoices = state.ChoiceGroupCounter > 0,
             KojoTextReferences = state.TextReferences.ToArray()
         };
         return (file, state.Diagnostics);

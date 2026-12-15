@@ -175,11 +175,7 @@ internal static class Program
         });
 
         // C. 配置演出回调（角色台词 / 旁白 / 过场 / 交互选项）
-        rt.RegisterFunction("nar", (ctx, _) =>
-        {
-            Console.WriteLine($"  [旁白] {ctx.GetArgument<string>(0)}");
-            return ValueTask.FromResult(0);
-        });
+        CafeDialogue.InstallMenu(rt, stage.Backlog, interactive);
 
         rt.RegisterFunction("trans", (ctx, _) =>
         {
@@ -196,13 +192,6 @@ internal static class Program
             return ValueTask.FromResult(0);
         });
 
-        rt.RegisterFunction("ask", (ctx, _) =>
-        {
-            var opts = ctx.GetArgument<LuaTable>(0);
-            string picked = PickChoice(opts, interactive);
-            ctx.Return(picked);
-            return ValueTask.FromResult(1);
-        });
 
         // D. 使用 EraWorkspace（共享当前已注册 Roslyn 宿主绑定的 Catalog）按 .erc -> .ers -> .erk 拓扑编译与跨文件类型链接
         var liveWs = EraWorkspace.Create("starlight_cafe_live", new EraWorkspaceOptions
@@ -285,6 +274,9 @@ internal static class Program
         }
 
         int fired = await rt.Hooks.InvokeAsync(rt.State, "Talk", [], stopOnHandled: false);
+        Console.WriteLine($"  [剧情回看] 共 {stage.Backlog.Count} 条");
+        foreach (var item in stage.Backlog.Snapshot())
+            Console.WriteLine($"    {item.Speaker ?? (item.Kind == EraScript.Kojo.EraBacklogKind.Choice ? "选择" : "旁白")} · {item.Text}");
         Console.WriteLine($"  口上钩子触发次数: {fired} | 艾莉娅最终好感: {aria["favor"]} | 世界 DP: {world["dp"]}");
         Console.WriteLine($"  舞台事件轨: {string.Join(" -> ", stage.Timeline)}\n");
     }
@@ -502,11 +494,7 @@ internal static class Program
 
         // 3. 将分层沙箱 VFS 绑定到运行期，执行 .erc / .ers / .erk 全链路
         rt.UseFileSystem(layeredFs);
-        rt.RegisterFunction("nar", (ctx, _) =>
-        {
-            Console.WriteLine($"  [旁白] {ctx.GetArgument<string>(0)}");
-            return ValueTask.FromResult(0);
-        });
+        CafeDialogue.InstallMenu(rt, stage.Backlog, interactive);
         rt.RegisterFunction("trans", (ctx, _) =>
         {
             string kind = ctx.GetArgument<string>(0);
@@ -519,13 +507,6 @@ internal static class Program
         {
             Console.WriteLine($"  [Mod日志] {ctx.GetArgument<string>(0)}");
             return ValueTask.FromResult(0);
-        });
-        rt.RegisterFunction("ask", (ctx, _) =>
-        {
-            var opts = ctx.GetArgument<LuaTable>(0);
-            string picked = PickChoice(opts, interactive);
-            ctx.Return(picked);
-            return ValueTask.FromResult(1);
         });
 
         foreach (var cfgUnit in modBuild.Units.Where(u => u.FileKind == EraFileKind.Config))
@@ -595,54 +576,6 @@ internal static class Program
 
         int modFired = await rt.Hooks.InvokeAsync(rt.State, "Talk", [], stopOnHandled: false);
         Console.WriteLine($"  口上钩子触发总数: {modFired} | 美嘉最终好感: {mika["favor"]} | 艾莉娅最终好感: {aria["favor"]} | 世界 DP: {world["dp"]}");
-    }
-
-    private static string PickChoice(LuaTable options, bool interactive)
-    {
-        var available = new List<(string Id, string Label, bool Locked, string? Reason)>();
-        for (int i = 1; i <= options.ArrayLength; i++)
-        {
-            if (!options[i].TryRead<LuaTable>(out var opt)) continue;
-            if (opt["when"].TryRead<bool>(out var visible) && !visible) continue;
-
-            string id = opt["id"].Read<string>();
-            string label = opt["label"].Read<string>();
-            bool locked = opt["lock"].TryRead<bool>(out var l) && l;
-            string? reason = opt["reason"].TryRead<string>(out var r) ? r : null;
-            available.Add((id, label, locked, reason));
-        }
-
-        Console.WriteLine("  [选项列表]");
-        for (int i = 0; i < available.Count; i++)
-        {
-            var item = available[i];
-            string suffix = item.Locked ? $" [已锁定: {item.Reason}]" : "";
-            Console.WriteLine($"    {i + 1}. {item.Label}{suffix}");
-        }
-
-        if (interactive)
-        {
-            while (true)
-            {
-                Console.Write("  请输入选项编号: ");
-                string? raw = Console.ReadLine();
-                if (int.TryParse(raw, out int idx) && idx >= 1 && idx <= available.Count && !available[idx - 1].Locked)
-                {
-                    return available[idx - 1].Id;
-                }
-
-                Console.WriteLine("  无效或已锁定的选项，请重新选择。");
-            }
-        }
-
-        var autoPick = available.FirstOrDefault(x => !x.Locked && x.Id == "special");
-        if (string.IsNullOrEmpty(autoPick.Id))
-        {
-            autoPick = available.First(x => !x.Locked);
-        }
-
-        Console.WriteLine($"  [自动选择] -> {autoPick.Label} ({autoPick.Id})");
-        return autoPick.Id;
     }
 
     private static LuaTable BuildCharacterTable(LuaTable cfg)

@@ -194,6 +194,8 @@ chara("aria")
 
 同一角色连续发言时，只写一次 `aria.smile:`，缩进后每行一句。默认表情可以简写为 `aria:`，临时换表情用 `.happy: 台词`。退回原缩进就结束这段发言。见[打烊剧本](example/content/kojo/aria/evening.erk)。
 
+两人一起说一句可以写 `aria,leo.normal: 请慢用！ [AS: 咖啡馆全员]`。`@CALL serve` 可以调用写在文件后面的段落。`@CHOICE` 会过滤隐藏项并拒绝锁定项。见[早间开店](example/content/kojo/aria/opening.erk)和[玩家回看接入](docs/CSHARP_INTEROP.md)。
+
 台词末尾的 `ID` 可以在改稿时保留翻译键，并作为默认配音键。正文末尾的 `[>]` 自动继续，`[-]` 或 `[PAUSE]` 等玩家确认。原来用 `[-]` 表示短暂停顿的地方改写为 `[WAIT 0.25]`。宿主按需使用[逐段播放器](src/EraScript/Kojo/Playback/EraDialoguePlayer.cs)，每句只产生一条历史记录。见[咖啡馆接入示例](example/CafeDialogue.cs)和[语法说明](docs/ERASCRIPT_SPEC.md)。
 
 

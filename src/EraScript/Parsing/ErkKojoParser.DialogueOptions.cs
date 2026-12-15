@@ -29,31 +29,44 @@ public static partial class ErkKojoParser
         void Error(string message) => state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, message, span));
         if (text.Length == 0) Error("台词参数前缺少正文。");
 
+        return ParseDialogueFields(state.KojoRules, body, span, Error, state.DialogueIds);
+    }
+
+    internal static string? PreviewDisplayName(string? body)
+    {
+        if (body is null) return null;
+        var options = ParseDialogueFields(EraBuiltInKojo.DefaultCatalog, body, SourceSpan.Empty, _ => { });
+        return (options.Entries.FirstOrDefault(e => e.Key == "display_name")?.Value as StringLiteralExpr)?.Value;
+    }
+
+    private static ObjectLiteralExpr ParseDialogueFields(EraKojoCatalog catalog, string body, SourceSpan span,
+        Action<string> error, ISet<string>? ids = null)
+    {
         var fields = new List<ObjectEntry>();
         foreach (string part in SplitDialogueFields(body))
         {
             int colon = part.IndexOf(':');
-            if (colon < 1 || !state.KojoRules.TryGetMetaKey(part[..colon].Trim(), EraKojoMetaTarget.Dialogue, out var key))
+            if (colon < 1 || !catalog.TryGetMetaKey(part[..colon].Trim(), EraKojoMetaTarget.Dialogue, out var key))
             {
-                Error($"无法识别台词参数 '{part.Trim()}'。");
+                error($"无法识别台词参数 '{part.Trim()}'。");
                 continue;
             }
 
             if (fields.Any(f => f.Key == key.CanonicalKey))
             {
-                Error($"重复的台词参数 '{key.Name}'。");
+                error($"重复的台词参数 '{key.Name}'。");
                 continue;
             }
 
             var value = ReadLiteral(key.DialogueValue, part[(colon + 1)..].Trim(), span);
             if (value is null)
             {
-                Error($"台词参数 '{key.Name}' 的值无效，需要 {key.DialogueValue} 字面量。");
+                error($"台词参数 '{key.Name}' 的值无效，需要 {key.DialogueValue} 字面量。");
                 continue;
             }
 
-            if (key.CanonicalKey == "id" && value is StringLiteralExpr id && !state.DialogueIds.Add(id.Value))
-                Error($"本文件中已存在台词 ID '{id.Value}'。");
+            if (key.CanonicalKey == "id" && value is StringLiteralExpr id && ids?.Add(id.Value) is false)
+                error($"本文件中已存在台词 ID '{id.Value}'。");
             fields.Add(new ObjectEntry(false, key.CanonicalKey, value, span));
         }
         return new ObjectLiteralExpr(fields, span);

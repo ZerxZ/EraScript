@@ -324,9 +324,10 @@ public sealed partial class LuaEmitter
             EmitLuaFunctionHeaderAnnotations(fn.Parameters, fn.TypeParameters, fn.ReturnType, fnType);
         }
 
-        string safeFnName = SafeLuaIdent(fn.Name);
+        bool predeclared = _fileKind == EraFileKind.Kojo;
+        string safeFnName = predeclared ? ResolveIdent(fn.Name) : SafeLuaIdent(fn.Name);
         string ps = EmitParamList(fn.Parameters);
-        WriteLine($"local function {safeFnName}({ps})", fn.Span);
+        WriteLine(predeclared ? $"{safeFnName} = function({ps})" : $"local function {safeFnName}({ps})", fn.Span);
         _indent++;
         // .erk 口上文件按 kojo/<chara_key>/*.erk 自动兜底绑定 self（若宿主已设置全局 self 则优先使用宿主 self）
         if (_fileKind == EraFileKind.Kojo &&

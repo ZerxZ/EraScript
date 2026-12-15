@@ -433,6 +433,7 @@ public sealed partial class LuaEmitter
 
     private string EmitCall(CallExpr call)
     {
+        if (call.IsKojoChoice) return EmitKojoChoice(call);
         // 原生 Lua 冒号调用 obj:method(args) 直接保持冒号调用语义
         if (call.IsColonCall && call.Callee is MemberExpr { IsOptional: false } colonMem)
         {

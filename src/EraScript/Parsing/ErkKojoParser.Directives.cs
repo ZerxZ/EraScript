@@ -413,6 +413,9 @@ public static partial class ErkKojoParser
                 new(false, "id", new StringLiteralExpr(choiceId, span), span),
                 new(false, "label", BuildErkTextExpr(labelText, span, state), span),
             };
+            // Lua 的 nil 会移除表字段。未写条件时显式启用，写了条件但得到 nil 时隐藏。
+            if (!metaEntries.Any(e => e.Key == "when"))
+                entries.Add(new ObjectEntry(false, "when", new BoolLiteralExpr(true, span), span));
             entries.AddRange(metaEntries);
 
             optionObjects.Add(new ArrayElement(false, new ObjectLiteralExpr(entries, span)));
@@ -426,7 +429,7 @@ public static partial class ErkKojoParser
             new IdentExpr("ask", groupStartSpan),
             [new EraCallArg(null, new ArrayLiteralExpr(optionObjects, groupStartSpan), groupStartSpan)],
             false,
-            groupStartSpan);
+            groupStartSpan) { IsKojoChoice = true };
 
         result.Add(new VarDeclStmt(true, pickVarName, null, askCall, groupStartSpan));
 

@@ -4,6 +4,10 @@ namespace EraScript.Kojo;
 
 /// <summary>台词参数和节奏标记。宿主可以只读台词，也可以按播放计划逐段呈现。</summary>
 [EraKojoLibrary(BuiltIn = true, SchemaOnly = true)]
+[EraKojoMetaKey("AS", "display_name", Targets = EraKojoMetaTarget.Dialogue, ValueIsExpression = false,
+    Detail = "仅本句覆盖显示称呼，保留发言人身份", Snippet = "AS: ${1:大家}")]
+[EraKojoMetaKey("LOG", "log", Targets = EraKojoMetaTarget.Dialogue, ValueIsExpression = false,
+    DialogueValue = EraKojoLiteralKind.Boolean, Detail = "是否将本句收进玩家回看记录", Snippet = "LOG: ${1:false}")]
 [EraKojoMetaKey("VOICE", "voice", Targets = EraKojoMetaTarget.Dialogue, ValueIsExpression = false,
     Detail = "指定本句语音资源，优先于台词 ID", Snippet = "VOICE: ${1:mei_01}")]
 [EraKojoMetaKey("SPEED", "speed", Targets = EraKojoMetaTarget.Dialogue, ValueIsExpression = false,

@@ -204,20 +204,25 @@ public static partial class ErkVisualCodec
                 {
                     var (spKey, expr) = Voice(blk, speaker, doc);
                     foreach (var c in stageChars.Values) c.IsSpeaking = false;
-                    stageChars[spKey] = new StageCharacterState
+                    string[] speakers = spKey.Split(',');
+                    foreach (string actor in speakers)
                     {
-                        Key = spKey,
-                        Position = stageChars.GetValueOrDefault(spKey)?.Position,
-                        DisplayName = ResolveDisplayName(spKey),
-                        Expression = expr,
-                        IsSpeaking = true,
-                    };
+                        stageChars[actor] = new StageCharacterState
+                        {
+                            Key = actor,
+                            Position = stageChars.GetValueOrDefault(actor)?.Position,
+                            DisplayName = ResolveDisplayName(actor),
+                            Expression = expr,
+                            IsSpeaking = true,
+                        };
+                    }
 
                     snap.SectionName = sectionName;
                     snap.ActiveBlockId = blk.Id;
                     snap.Line = blk.Line;
                     snap.SpeakerKey = spKey;
-                    snap.SpeakerName = ResolveDisplayName(spKey);
+                    snap.SpeakerName = ErkKojoParser.PreviewDisplayName(blk.DialogueOptions)
+                        ?? string.Join("、", speakers.Select(ResolveDisplayName));
                     snap.Expression = expr;
                     snap.Text = KojoTextTemplate.Preview(blk.Text ?? "", doc.Texts);
                     snap.IsNarration = false;
