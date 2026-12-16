@@ -1,3 +1,4 @@
+using EraScript.CodeGen;
 using EraScript.Semantics;
 using EraScript.Workspace;
 using Xunit;
@@ -37,6 +38,171 @@ public sealed class ReloadConsistencyTests
             Assert.Equal(expected.TypeInfo?.Exports.Values.OrderBy(kv => kv.Key),
                 current.TypeInfo?.Exports.Values.OrderBy(kv => kv.Key));
         }
+    }
+
+    [Fact]
+    public async Task ScalarEditsReuseSchemasAndStillValidateValuesAndNotifyReaders()
+    {
+        const string start = Coffee + "\n    set_max_stack(2)";
+        var reload = Project(start);
+        Assert.True((await reload.BuildInitialAsync()).Success);
+        var catalog = reload.Compiler.Catalog;
+        var initial = catalog.Globals["Items"];
+        long version = catalog.Version;
+
+        const string updated = "item(\"coffee\")\n    set_price(135)\n    set_max_stack(3)";
+        var result = await reload.ApplyChangeAsync(Items, updated);
+        Assert.True(result.Success);
+        Assert.Equal([Items, Script, Consumer], result.RecompiledFiles);
+        Assert.Same(initial, catalog.Globals["Items"]);
+        Assert.Equal(version, catalog.Version);
+        await AssertMatchesClean(reload, Project(updated));
+
+        const string invalid = Coffee + "\n    set_max_stack(0)";
+        Assert.False((await reload.ApplyChangeAsync(Items, invalid)).Success);
+        await AssertMatchesClean(reload, Project(invalid));
+        Assert.True((await reload.ApplyChangeAsync(Items, updated)).Success);
+        Assert.Same(initial, catalog.Globals["Items"]);
+
+        const string wrongType = "item(\"coffee\")\n    set_price(\"abc\")\n    set_max_stack(3)";
+        await reload.ApplyChangeAsync(Items, wrongType);
+        Assert.NotSame(initial, catalog.Globals["Items"]);
+        await AssertMatchesClean(reload, Project(wrongType));
+    }
+
+    [Fact]
+    public async Task EditingABaseValueRefreshesDescendantsAndKeepsEarlierRegistrySnapshots()
+    {
+        const string parent = "base.erc";
+        const string child = "item(\"coffee\")\n    extends(\"base\")";
+        const string first = "item(\"base\")\n    set_price(17)";
+        const string next = "item(\"base\")\n    set_price(26)";
+        var reload = Project(child).SetFile(parent, first);
+        Assert.True((await reload.BuildInitialAsync()).Success);
+        var catalog = reload.Compiler.Catalog;
+        var previous = Assert.IsType<HostObjectType>(catalog.Globals["Items"]);
+        var update = await reload.ApplyChangeAsync(parent, next);
+        Assert.Contains(Items, update.RecompiledFiles);
+        Assert.Contains("26", reload.GetUnit(Items)!.LuaCode);
+        await AssertMatchesClean(reload, Project(child).SetFile(parent, next));
+
+        var (host, _) = Parsing.EraParser.Parse(Tea, "extra.erc", catalog);
+        var beforeHostChange = Assert.IsType<HostObjectType>(catalog.Globals["Items"]);
+        catalog.RegisterConfigSchema(Assert.Single(host!.Declarations.OfType<Ast.ConfigDecl>()));
+        Assert.Contains("tea", Assert.IsType<HostObjectType>(catalog.Globals["Items"]).Members.Keys);
+        Assert.DoesNotContain("tea", beforeHostChange.Members.Keys);
+        Assert.DoesNotContain("tea", previous.Members.Keys);
+    }
+
+    [Fact]
+    public async Task ChangingAnIdRechecksOtherFilesAndRecoveryClearsTheDuplicate()
+    {
+        var compiler = new EraCompiler();
+        compiler.Catalog.RegisterConfigKind("badge");
+        const string second = "badge(\"silver\")\n    set_id(2)";
+        var reload = new EraHotReloadManager(compiler)
+            .SetFile("a.erc", "badge(\"gold\")\n    set_id(1)")
+            .SetFile("b.erc", second);
+        var initial = await reload.BuildInitialAsync();
+        Assert.True(initial.Success, string.Join("\n", initial.Diagnostics));
+        var duplicate = await reload.ApplyChangeAsync("b.erc", "badge(\"silver\")\n    set_id(1)");
+        Assert.Contains(duplicate.Diagnostics, d => d.Code == "ERA228" && d.Span.FilePath == "b.erc");
+        Assert.True((await reload.ApplyChangeAsync("b.erc", second)).Success);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BatchPublicationHonorsTheLastDeclarationOfASharedGlobal(bool characterLast)
+    {
+        const string character = "chara(\"Items\")";
+        var reload = new EraHotReloadManager()
+            .SetFile("a.erc", characterLast ? Coffee : character)
+            .SetFile("b.erc", characterLast ? character : Coffee);
+        var result = await reload.BuildInitialAsync();
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+        var global = Assert.IsType<HostObjectType>(reload.Compiler.Catalog.Globals["Items"]);
+        Assert.Equal(characterLast, global.IsCharacter);
+        Assert.Equal(!characterLast, global.Members.ContainsKey("coffee"));
+    }
+
+    [Fact]
+    public async Task ChangingAReferencedKeyRechecksTheCrossFileConstraint()
+    {
+        var compiler = new EraCompiler();
+        DepotConfig.RegisterToCatalog(compiler.Catalog);
+        ShipmentConfig.RegisterToCatalog(compiler.Catalog);
+        var reload = new EraHotReloadManager(compiler)
+            .SetFile("depot.erc", "depot(north)")
+            .SetFile("orders.erc", "shipment(box)\n    set_origin(north)");
+        Assert.True((await reload.BuildInitialAsync()).Success);
+        var invalid = await reload.ApplyChangeAsync("orders.erc", "shipment(box)\n    set_origin(south)");
+        Assert.Contains(invalid.Diagnostics, d => d.Code == "ERA229");
+        Assert.True((await reload.ApplyChangeAsync("orders.erc", "shipment(box)\n    set_origin(north)")).Success);
+    }
+
+    [Fact]
+    public async Task EditingWithDifferentCasingKeepsThePublishedPathUntilAnExplicitRename()
+    {
+        const string edited = "export const price = 3";
+        var reload = Project(Coffee);
+        await reload.BuildInitialAsync();
+        string alias = Script.ToUpperInvariant();
+        var update = await reload.ApplyChangeAsync(alias, edited);
+        Assert.Equal([Script, Consumer], update.RecompiledFiles);
+        await AssertMatchesClean(reload, Project(Coffee).SetFile(Script, edited));
+
+        var moved = await reload.RenameFile(Script, alias).ApplyChangesAsync();
+        Assert.Equal([Script], moved.RemovedFiles);
+        Assert.Equal(alias, reload.GetUnit(alias)!.SourceMap.FilePath);
+        await AssertMatchesClean(reload, Project(Coffee).SetFile(Script, edited).RenameFile(Script, alias));
+    }
+
+    [Theory]
+    [InlineData(LuaTarget.Lua51)]
+    [InlineData(LuaTarget.LuaJIT)]
+    [InlineData(LuaTarget.Lua52)]
+    [InlineData(LuaTarget.Lua53)]
+    [InlineData(LuaTarget.Lua54)]
+    [InlineData(LuaTarget.Luau)]
+    public async Task ReparsedImportsUseCurrentNamesAndStopFollowingPreviousModules(LuaTarget target)
+    {
+        const string original = "export const first = 1\nexport const second = 2";
+        const string shifted = "\nimport { second } from \"./a\"\nexport const value = second + 3";
+        const string redirected = "import { second } from \"./b\"\nexport const value = second + 3";
+        EraHotReloadManager Create(string middle, string a = original) =>
+            new EraHotReloadManager(target: target)
+                .SetFile("a.ers", a)
+                .SetFile("b.ers", "export const second = 5")
+                .SetFile("middle.ers", middle)
+                .SetFile("entry.ers", "import { value } from \"./middle\"\nexport const result = value");
+
+        var reload = Create("import { first } from \"./a\"\nexport const value = first");
+        Assert.True((await reload.BuildInitialAsync()).Success);
+        var update = await reload.ApplyChangeAsync("middle.ers", shifted);
+        Assert.True(update.Success, string.Join("\n", update.Diagnostics));
+        Assert.Equal(["middle.ers", "entry.ers"], update.RecompiledFiles);
+        await AssertMatchesClean(reload, Create(shifted));
+
+        Assert.True((await reload.ApplyChangeAsync("middle.ers", redirected)).Success);
+        const string changed = "export const first = 7";
+        var unrelated = await reload.ApplyChangeAsync("a.ers", changed);
+        Assert.Equal(["a.ers"], unrelated.RecompiledFiles);
+        await AssertMatchesClean(reload, Create(redirected, changed));
+    }
+
+    [Fact]
+    public async Task ChangingStoryStateRechecksUneditedChaptersAndClearsObsoleteErrors()
+    {
+        var reload = new EraHotReloadManager()
+            .SetFile("first.erk", KojoStoryStateTests.First)
+            .SetFile("later.erk", KojoStoryStateTests.Later);
+        Assert.True((await reload.BuildInitialAsync()).Success);
+        var conflict = await reload.ApplyChangeAsync("first.erk", KojoStoryStateTests.First.Replace("visits = 0", "visits = 5"));
+        Assert.Contains(conflict.Diagnostics, d => d.Code == "ERA243" && d.Span.FilePath == "later.erk");
+        var fixedState = await reload.ApplyChangeAsync("first.erk", KojoStoryStateTests.First);
+        Assert.True(fixedState.Success, string.Join("\n", fixedState.Diagnostics));
+        Assert.Contains("later.erk", fixedState.RecompiledFiles);
     }
 
     [Fact]

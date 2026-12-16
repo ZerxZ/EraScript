@@ -26,8 +26,13 @@ public static partial class ErkKojoParser
     private static ObjectLiteralExpr? ReadDialogueOptions(ParserState state, ref string text, SourceSpan span)
     {
         if (SplitDialogueOptions(state.KojoRules, ref text) is not { } body) return null;
+        return ParseDialogueOptions(state, body, text.Length == 0, span);
+    }
+
+    private static ObjectLiteralExpr ParseDialogueOptions(ParserState state, string body, bool missingText, SourceSpan span)
+    {
         void Error(string message) => state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, message, span));
-        if (text.Length == 0) Error("台词参数前缺少正文。");
+        if (missingText) Error("台词参数前缺少正文。");
 
         return ParseDialogueFields(state.KojoRules, body, span, Error, state.DialogueIds);
     }

@@ -15,7 +15,8 @@ public sealed record EraBundleEntry(
     EraSourceMap SourceMap)
 {
     public IReadOnlyList<KojoTextDecl> KojoTexts { get; init; } = [];
-    public IReadOnlyList<string> KojoFileTags { get; init; } = [];
+    public IReadOnlyList<string> FileTags { get; init; } = [];
+    public IReadOnlyList<string> KojoFileTags { get => FileTags; init => FileTags = value; }
     public bool IsFragmentLibrary { get; init; }
 
     public IReadOnlyList<KojoTextDecl> GetVisibleKojoTexts(EraEventFilter filter) =>
@@ -34,6 +35,7 @@ public sealed class EraBundle
     private const byte FragmentVersion = 3;
     private const byte FileTagVersion = 4;
     private readonly HashSet<string> _fragments;
+    private readonly HashSet<string> _scripts;
 
     public EraBundle(string workspaceName, LuaTarget targetLua, IReadOnlyList<EraBundleEntry> entries)
     {
@@ -41,6 +43,7 @@ public sealed class EraBundle
         TargetLua = targetLua;
         Entries = entries;
         _fragments = entries.Where(e => e.IsFragmentLibrary).Select(e => e.VirtualPath).ToHashSet(StringComparer.Ordinal);
+        _scripts = entries.Where(e => e.FileKind == EraFileKind.Script).Select(e => e.VirtualPath).ToHashSet(StringComparer.Ordinal);
     }
 
     public string WorkspaceName { get; }
@@ -51,6 +54,9 @@ public sealed class EraBundle
     public string? ResolveFragment(string specifier, string from) =>
         _fragments.Count > 0 && specifier.EndsWith(".erk", StringComparison.OrdinalIgnoreCase)
             ? ImportCandidates.FindInProject(specifier, from, _fragments) : null;
+
+    internal string? ResolveScript(string specifier, string from) =>
+        _scripts.Count > 0 ? ImportCandidates.FindInProject(specifier, from, _scripts) : null;
 
     public static EraBundle FromBuildResult(EraWorkspaceBuildResult buildResult, LuaTarget targetLua = LuaTarget.Lua54)
     {
@@ -70,7 +76,7 @@ public sealed class EraBundle
                 u.CompileResult.SourceMap)
             {
                 IsFragmentLibrary = u.CompileResult.Ast is { IsFragmentLibrary: true },
-                KojoFileTags = u.CompileResult.KojoFileTags,
+                FileTags = u.CompileResult.FileTags,
                 KojoTexts = u.CompileResult.KojoTexts.ToArray()
             });
         }
@@ -85,7 +91,7 @@ public sealed class EraBundle
 
         bw.Write(Magic);
         // 仅声明了文件级标签的项目需要 v4，其余保持原有布局。
-        byte version = Entries.Any(e => e.KojoFileTags.Count > 0) ? FileTagVersion
+        byte version = Entries.Any(e => e.FileTags.Count > 0) ? FileTagVersion
             : _fragments.Count > 0 ? FragmentVersion
             : Entries.Any(e => e.KojoTexts.Count != 0) ? TextVersion
             : OriginalVersion;
@@ -121,8 +127,8 @@ public sealed class EraBundle
             if (version >= FragmentVersion) bw.Write(entry.IsFragmentLibrary);
             if (version >= FileTagVersion)
             {
-                bw.Write(entry.KojoFileTags.Count);
-                foreach (string tag in entry.KojoFileTags) bw.Write(tag);
+                bw.Write(entry.FileTags.Count);
+                foreach (string tag in entry.FileTags) bw.Write(tag);
             }
         }
 
@@ -181,7 +187,7 @@ public sealed class EraBundle
             {
                 KojoTexts = ver >= TextVersion ? ReadKojoTexts(br, vPath) : [],
                 IsFragmentLibrary = ver >= FragmentVersion && br.ReadBoolean(),
-                KojoFileTags = ver >= FileTagVersion ? ReadFileTags(br, vPath) : []
+                FileTags = ver >= FileTagVersion ? ReadFileTags(br, vPath) : []
             });
         }
 

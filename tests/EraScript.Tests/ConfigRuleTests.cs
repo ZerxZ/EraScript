@@ -212,6 +212,8 @@ public sealed class ConfigRuleTests
         Assert.Contains("set_cargoes(cargoes: Map<string, string>)", markdown);
         Assert.Contains("add_via(...stops: string)", markdown);
         Assert.Contains("set_trip(start: string, finish: string)", markdown);
+        Assert.Contains("set_file_tags(...tag: string)", markdown);
+        Assert.Contains("set_event_tags(...tag: string)", markdown);
         Assert.Contains("映射键引用 depot", markdown);
     }
 
@@ -222,7 +224,11 @@ public sealed class ConfigRuleTests
         using var errors = new StringWriter();
         Assert.Equal(0, await EraCliRunner.RunAsync(["schema", "mod", "--json"], output, errors));
         using var document = JsonDocument.Parse(output.ToString());
-        Assert.Equal("mod", Assert.Single(document.RootElement.EnumerateArray()).GetProperty("kind").GetString());
+        var mod = Assert.Single(document.RootElement.EnumerateArray());
+        Assert.Equal("mod", mod.GetProperty("kind").GetString());
+        Assert.Contains(mod.GetProperty("fileVerbs").EnumerateArray(), v => v.GetProperty("name").GetString() == "set_file_tags");
+        Assert.Contains(mod.GetProperty("verbs").EnumerateArray(), v => v.GetProperty("name").GetString() == "set_event_tags");
+        Assert.DoesNotContain(mod.GetProperty("fields").EnumerateArray(), f => f.GetProperty("name").GetString() == "event_tags");
         Assert.Equal(1, await EraCliRunner.RunAsync(["schema", "unknown"], output, errors));
         Assert.Equal(1, await EraCliRunner.RunAsync(["schema", "--out"], output, errors));
     }

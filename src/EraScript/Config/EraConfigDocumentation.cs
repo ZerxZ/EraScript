@@ -17,7 +17,8 @@ public static class EraConfigDocumentation
     public static string ToMarkdown(IEnumerable<EraConfigKindDescriptor> descriptors)
     {
         var output = new StringBuilder("# EraScript 配置参考\n\n")
-            .Append("由 `ers schema` 从配置描述符生成。`...` 表示可传多个值，`?` 标记可选参数。\n");
+            .Append("由 `ers schema` 从配置描述符生成。`...` 表示可传多个值，`?` 标记可选参数。\n")
+            .Append($"\n`{Signature(ConfigTagVerbs.File)}` {ConfigTagVerbs.File.Documentation}\n");
         foreach (var block in descriptors.OrderBy(d => d.Kind, StringComparer.Ordinal))
         {
             output.Append("\n## `").Append(block.Kind).Append("`\n\n").Append(block.Description).Append("\n\n");
@@ -33,7 +34,7 @@ public static class EraConfigDocumentation
                     .Append($"{Cell(field.Description)} | {Cell(EraConfigVerbs.Describe(field))} |\n");
             }
             output.Append("\n| 动词 | 说明 |\n|---|---|\n");
-            foreach (var verb in block.Verbs.OrderBy(v => v.Name, StringComparer.Ordinal))
+            foreach (var verb in Verbs(block))
                 output.Append($"| `{Cell(Signature(verb))}` | {Cell(verb.Documentation)} |\n");
         }
         return output.ToString();
@@ -57,21 +58,26 @@ public static class EraConfigDocumentation
                     ["keyReference"] = Reference(f.KeyReference), ["valueReference"] = Reference(f.ValueReference)
                 });
             var verbs = new JsonArray();
-            foreach (var verb in block.Verbs.OrderBy(v => v.Name, StringComparer.Ordinal))
-                verbs.Add(new JsonObject
-                {
-                    ["name"] = verb.Name, ["signature"] = Signature(verb),
-                    ["documentation"] = verb.Documentation, ["snippet"] = verb.Snippet
-                });
+            foreach (var verb in Verbs(block)) verbs.Add(VerbJson(verb));
             blocks.Add(new JsonObject
             {
                 ["kind"] = block.Kind, ["aliases"] = Strings(block.Aliases), ["registryName"] = block.RegistryName,
                 ["keyOptional"] = block.KeyOptional, ["allowExtends"] = block.AllowExtends,
-                ["description"] = block.Description, ["fields"] = fields, ["verbs"] = verbs
+                ["description"] = block.Description, ["fields"] = fields, ["verbs"] = verbs,
+                ["fileVerbs"] = new JsonArray(VerbJson(ConfigTagVerbs.File))
             });
         }
         return blocks.ToJsonString(Options);
     }
+
+    private static IEnumerable<EraConfigVerbDescriptor> Verbs(EraConfigKindDescriptor block) =>
+        block.Verbs.Prepend(ConfigTagVerbs.Entity).DistinctBy(v => v.Name).OrderBy(v => v.Name, StringComparer.Ordinal);
+
+    private static JsonObject VerbJson(EraConfigVerbDescriptor verb) => new()
+    {
+        ["name"] = verb.Name, ["signature"] = Signature(verb),
+        ["documentation"] = verb.Documentation, ["snippet"] = verb.Snippet
+    };
 
     private static IEnumerable<EraConfigFieldDescriptor> Fields(EraConfigKindDescriptor block) =>
         block.Fields.Where(pair => pair.Key == pair.Value.Name).OrderBy(pair => pair.Key, StringComparer.Ordinal)

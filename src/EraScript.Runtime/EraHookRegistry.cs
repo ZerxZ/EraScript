@@ -6,7 +6,7 @@ namespace EraScript.Runtime;
 /// <summary>
 /// 通过 C# 风格特性（如 <c>[Talk(priority: 250, once: true)]</c>、<c>[Duel("summon")]</c>）注册的钩子条目。
 /// </summary>
-public sealed class EraHookEntry
+public sealed class EraHookEntry : IRuntimeHook
 {
     public required string AttributeName { get; init; }
     public required string FunctionName { get; init; }
@@ -19,6 +19,7 @@ public sealed class EraHookEntry
     public IReadOnlyList<string> Tags { get; init; } = [];
     public string? SourceFile { get; init; }
     public bool HasFired { get; internal set; }
+    void IRuntimeHook.MarkFired() => HasFired = true;
 }
 
 /// <summary>
@@ -27,8 +28,8 @@ public sealed class EraHookEntry
 /// </summary>
 public sealed class EraHookRegistry
 {
-    private readonly Dictionary<string, List<EraHookEntry>> _hooks = new(StringComparer.Ordinal);
-    public EraEventFilter EventFilter { get; } = new();
+    private readonly HookDispatcher<EraHookEntry> _dispatcher = new();
+    public EraEventFilter EventFilter => _dispatcher.EventFilter;
 
     public void Register(string attributeName, string functionName, LuaTable? argsTable, LuaFunction handler, string? sourceFile = null)
     {
@@ -64,14 +65,8 @@ public sealed class EraHookRegistry
             }
         }
 
-        if (!_hooks.TryGetValue(attributeName, out var list))
-        {
-            list = [];
-            _hooks[attributeName] = list;
-        }
-
         var id = named.GetValueOrDefault("event_id", positional.FirstOrDefault());
-        list.Add(new EraHookEntry
+        _dispatcher.Register(new EraHookEntry
         {
             AttributeName = attributeName,
             FunctionName = functionName,
@@ -84,13 +79,9 @@ public sealed class EraHookRegistry
             Handler = handler,
             SourceFile = sourceFile,
         });
-
-        // 稳定按优先级降序排序（高优先级先执行）
-        list.Sort((a, b) => b.Priority.CompareTo(a.Priority));
     }
 
-    public IReadOnlyList<EraHookEntry> GetHooks(string attributeName) =>
-        _hooks.TryGetValue(attributeName, out var list) ? list : [];
+    public IReadOnlyList<EraHookEntry> GetHooks(string attributeName) => _dispatcher.GetHooks(attributeName);
 
     private static IReadOnlyList<string> ReadTags(Dictionary<string, LuaValue> named)
     {
@@ -101,18 +92,15 @@ public sealed class EraHookRegistry
         return tags.AsReadOnly();
     }
 
-    private bool Eligible(EraHookEntry entry) =>
-        !(entry.Once && entry.HasFired) && EventFilter.Allows(entry.Tags);
-
     /// <summary>供宿主在随机抽选前取候选，不会消耗一次性事件。</summary>
     public IReadOnlyList<EraHookEntry> GetEligibleHooks(string attributeName) =>
-        GetHooks(attributeName).Where(Eligible).ToArray();
+        _dispatcher.GetEligibleHooks(attributeName);
 
     /// <summary>
     /// 按优先级依次触发匹配的钩子（自动处理 <c>once: true</c>）。
     /// 当某个钩子返回 <c>true</c>（含 .erk 段落自然结束）且 <paramref name="stopOnHandled"/> 为真时停止后续调度。
     /// </summary>
-    public async ValueTask<int> InvokeAsync(
+    public ValueTask<int> InvokeAsync(
         LuaState state,
         string attributeName,
         LuaValue[]? args = null,
@@ -120,47 +108,18 @@ public sealed class EraHookRegistry
         bool stopOnHandled = false,
         CancellationToken ct = default)
     {
-        if (!_hooks.TryGetValue(attributeName, out var list) || list.Count == 0)
-        {
-            return 0;
-        }
-
-        int invoked = 0;
-        var snapshot = list.ToArray();
         var callArgs = args ?? [];
+        return _dispatcher.DispatchAsync(attributeName, predicate, InvokeHandler, stopOnHandled, ct);
 
-        foreach (var entry in snapshot)
+        async ValueTask<bool> InvokeHandler(EraHookEntry entry, CancellationToken token)
         {
-            if (!Eligible(entry)) continue;
-            if (predicate is not null && !predicate(entry)) continue;
-
-            entry.HasFired = true;
-            invoked++;
-
-            var results = await state.CallAsync(entry.Handler, callArgs, ct);
-            if (stopOnHandled && results.Length > 0 && results[0].TryRead<bool>(out var handled) && handled)
-            {
-                break;
-            }
+            var results = await state.CallAsync(entry.Handler, callArgs, token);
+            return results.Length > 0 && results[0].TryRead<bool>(out var handled) && handled;
         }
-
-        return invoked;
     }
 
-    public void Clear() => _hooks.Clear();
+    public void Clear() => _dispatcher.Clear();
 
-    /// <summary>
-    /// 移除由指定源文件注册的全部钩子（供热重载按文件无痕替换钩子使用），返回实际移除条数。
-    /// </summary>
-    public int UnregisterBySourceFile(string sourceFile)
-    {
-        if (string.IsNullOrWhiteSpace(sourceFile)) return 0;
-        int removed = 0;
-        foreach (var list in _hooks.Values)
-        {
-            removed += list.RemoveAll(e => string.Equals(e.SourceFile, sourceFile, StringComparison.OrdinalIgnoreCase));
-        }
-
-        return removed;
-    }
+    /// <summary>移除由指定源文件注册的全部钩子，返回实际移除条数。</summary>
+    public int UnregisterBySourceFile(string sourceFile) => _dispatcher.UnregisterBySourceFile(sourceFile);
 }

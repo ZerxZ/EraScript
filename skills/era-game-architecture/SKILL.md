@@ -43,6 +43,8 @@ In `.ers` and `.erk`, `chara.talents.<key>` is statically typed according to its
 
 ## Wire a scene
 
+Apply player preferences before loading the session. Use `@FILE_TAGS` and `@TAGS` for script or story content, `set_file_tags` and `set_event_tags` for configuration, and `set_event_tags` on `mod(...)` for a whole package. Give the entry point and any optional resources matching tags. Keep an untagged fallback when a route can disappear. Pass the same `vm.EventFilter` to the Mod loader and static configuration readers.
+
 Keep speaker IDs, scene references and ordering in `.erc`. Put every line of dialogue in `.erk`. Use `@TEXT greeting` for a line a menu reads directly and `@KOJO` for performed dialogue. Resolve static keys within the selected scene, validate required keys at load time and keep UI labels separate from character lines.
 
 Use a speaker block for consecutive lines and dedent to change actors. Preserve one stable `ID` per recorded line and resolve `VOICE` keys in the host. For synchronous VMs, enqueue a detached `EraDialoguePlan` for the UI to play.

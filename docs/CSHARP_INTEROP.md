@@ -163,6 +163,8 @@ string charaName = dmgCfg!.Data["name"].Read<string>(); // "黑魔导女孩"
 
 ### 事件开关
 
+两套运行时都按优先级从高到低调度，同优先级保持跨文件注册顺序。分发开始时固定本轮候选名单，调用前重新检查标签与一次性状态。调用前取消不会消耗 `ONCE`。一旦进入处理函数，抛错或中途取消仍视为已触发，避免重入时重复执行。按源文件替换处理函数时参考[热重载指南](MODDING_AND_SECURITY.md#卸载与安装)。
+
 [整份文件](../example/story/letters.erk)使用 `@FILE_TAGS("NTR")`。宿主可以先用 `vm.EventFilter.Allows(result.KojoFileTags)` 判断文件是否可见。读取界面文案时用 `result.GetVisibleKojoTexts(vm.EventFilter)`，预编译后用 `entry.GetVisibleKojoTexts(vm.EventFilter)`。仅有文件标签影响顶层 `@TEXT`。翻译导出继续读取完整的 `KojoTexts`，菜单切换后要刷新已缓存的文案。`Ast.KojoEventTags` 是文件涉及的标签全集，其中可能包含个别选项的标签，不适合判断整份文件是否可见。
 
 `EraRuntime` 和 `EraEngine` 各自持有 `EventFilter`。在首次执行前加载玩家偏好，设置界面改动时调用同一实例的 `SetEnabled`。下面对应[打烊事件示例](../example/story/events.erk)。
@@ -183,6 +185,14 @@ await vm.InvokeEventAsync("after_close");               // 之前跳过的一次
 - `IsEnabled(tag)` 读取开关。仅开放指定标签时，先 `Reset()`，设 `EnabledByDefault = false`，再逐个 `SetEnabled(tag, true)`。没有标签的兜底段落仍可用。`Reset()` 只清空偏好并恢复默认开启，保留已经消耗的 `ONCE` 记录。
 - 设置菜单可以从编译结果的 `Ast.KojoEventTags` 收集每个文件的标签，包含选项和随机分支。跨文件合并时使用 `StringComparer.OrdinalIgnoreCase`。由游戏保存玩家偏好，读档时重新应用，`@STATE` 快照只记录剧情进度。
 - 需要自行抽选时，在抽签前用 `vm.Hooks.GetEligibleHooks("Event")`（`EraEngine` 用 `vm.GetEligibleHooks("Event")`）取可用候选。`GetHooks` 保留完整注册表。直接调用 `Handler` 仍检查段落标签，但不代替分发器记录 `ONCE`。宿主提前把剧本执行成台词列表时，应在执行前设置偏好，切换后重新生成受影响的列表。
+
+### 将同一组偏好用于配置、脚本和 Mod
+
+在扫描清单后、创建工作台前设置开关。将 `new EraModLoadOptions { EventFilter = vm.EventFilter }` 传给 `EraModManager.CreateWorkspaceWithMods`，见[完整示例](../example/CafeContentFilters.cs)。未传过滤器时，加载器保留原有的启用策略。
+
+- 直接从编译结果生成菜单或数据库时，遍历 `result.GetVisibleConfigs(vm.EventFilter)`。`result.Ast.Declarations` 仍包含全部配置。正常执行 `.erc` 时，运行时只注册允许的配置。
+- 判断文件整体可用性用 `vm.EventFilter.Allows(result.FileTags)`。设置菜单可以合并各编译单元的 `result.EventTags` 和已发现的 `package.Manifest.EventTags`。其中包含局部标签，不能用于整份文件的可见性判断。
+- `.ers` 中的 `tags_enabled(...)` 和已加载函数的 `@TAGS` 读取即时偏好。整份模块在加载时关闭会跳过初始化。更改文件、配置或包的可用性后，重建工作台、挂载层和运行时，再载入需要的内容。已有的配置表和模块缓存不会随开关自动更新。
 
 ## 4. 跨 Lua 后端通用交互（`EraEngine` + 四大 VM 后端）
 

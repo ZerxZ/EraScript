@@ -14,15 +14,17 @@ internal static class LspWorkspaceScanner
         AttributesToSkip = FileAttributes.ReparsePoint,
     };
 
-    public static IEnumerable<string> Files(IEnumerable<string> roots)
+    public static IEnumerable<string> Files(IEnumerable<string> roots, CancellationToken cancellationToken = default)
     {
         var pending = new Stack<DirectoryInfo>(roots.Select(root => new DirectoryInfo(root)));
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         while (pending.TryPop(out var directory))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!visited.Add(directory.FullName)) continue;
             foreach (var entry in Entries(directory))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (entry is FileInfo)
                 {
                     yield return entry.FullName;

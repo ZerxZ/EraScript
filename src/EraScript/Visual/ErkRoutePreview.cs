@@ -392,7 +392,7 @@ public static partial class ErkVisualCodec
             if (expr is not null && errors.Count == 0)
             {
                 var diagnostics = new List<EraDiagnostic>();
-                var tags = ErkKojoParser.ReadEventTags(expr, diagnostics);
+                var tags = ContentTagSyntax.ReadEventTags(expr, diagnostics);
                 if (diagnostics.Count == 0) return _eventFilter.Allows(tags);
             }
             _stop = new(_lines, [], ErkPreviewStop.Unsupported, item.Line, item.TagsSource);

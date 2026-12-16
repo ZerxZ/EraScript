@@ -45,6 +45,7 @@ internal sealed class ConfigSymbols(HostTypeCatalog catalog, ConfigScope scope)
     private IEnumerable<EraConfigVerbDescriptor> Verbs()
     {
         var rules = catalog.ConfigDesugarCatalog;
+        if (!scope.IsDefaults && scope.Kind != null) yield return ConfigTagVerbs.Entity;
         if (scope.Kind is null)
         {
             // 文件根的字段也是默认值。未限定类型时，同名动词按目录的注册顺序只展示一次。
@@ -74,6 +75,8 @@ internal sealed class ConfigSymbols(HostTypeCatalog catalog, ConfigScope scope)
 
     private EraConfigVerbDescriptor? Resolve(string name)
     {
+        if (name == ConfigTagVerbs.File.Name) return ConfigTagVerbs.File;
+        if (name == ConfigTagVerbs.Entity.Name) return ConfigTagVerbs.Entity;
         var structural = TopLevel.FirstOrDefault(v => v.Name == name);
         if (structural is not null) return structural;
         string kind = ConfigScope.CanonicalKind(catalog, name);
@@ -138,6 +141,7 @@ internal sealed class ConfigSymbols(HostTypeCatalog catalog, ConfigScope scope)
         }
 
         foreach (var directive in TopLevel) Add(directive);
+        if (scope.Kind == null && !scope.IsDefaults) Add(ConfigTagVerbs.File);
         int tier = preferVerbs ? 1 : 0;
         items.Add(new("const", LspCompletionItemKind.Keyword, "声明编译期常量",
             InsertText: "const ${1:NAME} = ${2:0}", InsertTextFormat: LspInsertTextFormat.Snippet, SortText: $"{tier}_const"));

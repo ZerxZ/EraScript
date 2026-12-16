@@ -6,6 +6,12 @@
 
 宿主编译时，Roslyn 从 C# 声明生成绑定、描述符和读取器。构建内容时，`EraWorkspace` 还可以用 `generator(...)` 读取脚本 AST 并生成 `.g.ers`。两者的运行时机和输入不同，分别见 [C# 生成器源码](../src/EraScript.Generators/) 和 [示例构建脚本](../example/content/build.ers)。
 
+配置字段和剧本命令使用[统一的命名规则](../src/EraScript.Generators/Common/GeneratorSymbols.Attributes.cs)。命令函数名依次尝试 `EraKojoCommand.FunctionName`、`[EraName]` 和 C# 方法名推导结果。指令名取 `[EraKojoCommand("名称")]` 的首个参数，省略或只给空白时使用函数名的大写形式。`ExposeDirective = false` 关闭指令导出，`RegisterGlobal = false` 关闭全局函数导出。描述符、[源码诊断](../src/EraScript.Generators/Diagnostics/EraDiagnosticsGenerator.cs)和[注册表](../src/EraScript.Generators/Registry/EraRegistryGenerator.cs)按同一规则处理空白名称和别名冲突。
+
+维护生成器时先核对[特性读取、模型与输出的分工](REFACTORING.md#5-解析语义与生成器内部)。新增字段应参与增量模型的相等性判断。使用 [GeneratorDriverTests](../tests/EraScript.Tests/GeneratorDriverTests.cs) 验证改动会重新生成正确的目标，无关文件编辑仍能命中缓存。
+
+`EraRegistryGenerator` 在输出前按 `[EraRegistry]` 的组名和 `BuiltInOnly` 筛选成员。Roslyn 按每个注册表的成员顺序、安装方式和导出冲突判断能否复用输出。修改配置字段会更新对应的配置描述符，注册调用相同的组可以复用生成代码。只有存在导出冲突时，注册表声明的位置才参与比较，以便诊断跟随源码移动。
+
 消费工程需要引用核心库。用 `EraRuntime` 或生成 Lua 绑定时还要引用运行时。以下相对路径以 [example 工程](../example/EraScript.Example.csproj) 为准。
 
 ```xml
@@ -315,6 +321,8 @@ string index = EraConfigDocumentation.ToJson(blocks);
 - 声明写错时，`ERAGEN009` 标在 C# 特性上。工作台不会加载未知程序集来猜测引用目标。可使用[生成器测试](../tests/EraScript.Tests/GeneratorDriverTests.cs)和[字段规则测试](../tests/EraScript.Tests/ConfigRuleTests.cs)检查修改。
 
 命令行内置六种配置块和 `mod.erc`。运行 `ers schema chara` 阅读某个配置块，`ers schema --json --out build/config.json` 导出机器可读手册。JSON 按块和字段名排序，主字段只出现一次，别名放入 `aliases`。宿主扩展可直接将自己的描述符传给上面的两个导出方法。
+
+内容过滤使用所有配置块共享的[结构动词](../src/EraScript/Config/ConfigTagVerbs.cs)。JSON 中的 `fileVerbs` 列出文件级的 `set_file_tags`，`verbs` 包含块级的 `set_event_tags`。两者都不写入 `fields`。生成的 `FromConfigDecl` 读取实体数据，宿主在读取前用 `result.GetVisibleConfigs(vm.EventFilter)` 选出可用实体。Mod 清单使用 `EraModManifest.FromErc` 读取内容标签。重新生成手册可执行 `dotnet run --project src/EraScript.Cli -- schema --out docs/CONFIG_REFERENCE.md`。
 
 为独立语言服务提供类型时，用 `EraConfigSchema.Export(blocks)` 写入 [`erascript.schema.json`](LSP_AND_DEBUGGER.md#12-让自定义声明出现在语言服务中)。该格式保留结构化参数、复合动词、映射动词和字面量读取器标识。内置块由服务器提供。`EraConfigSchema.Parse` 只还原受支持的静态读取器，宿主委托和游戏业务逻辑留在原进程。可用[往返测试](../tests/EraScript.Tests/ConfigSchemaTests.cs)验证导出结果。
 

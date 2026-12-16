@@ -6,6 +6,15 @@
 
 ## 试用事件开关
 
+在仓库根执行 `dotnet run --project example -- --filters`。[示例宿主](CafeContentFilters.cs)每次用同一组偏好挂载 Mod、读取[道具配置](filters/cafe.erc)和执行[茶会脚本](filters/cafe.ers)。[星光茶室](mods/starlight_tea_pack/mod.json)要求「茶艺」，[秋日茶会](mods/festival_event/mod.erc)要求「庆典」且依赖星光茶室。
+
+| 偏好 | 挂载的 Mod | 注册的道具 | 茶会触发次数 |
+|---|---|---|---|
+| 全部开启 | 星光茶室、秋日茶会 | 菜单、请柬 | 1 |
+| 关闭庆典 | 星光茶室 | 菜单 | 0 |
+| 关闭茶艺 | 无 | 菜单 | 0 |
+| 关闭日常 | 星光茶室、秋日茶会 | 无 | 0 |
+
 [整份剧本共用标签](story/letters.erk)时，在文件开头写一次 `@FILE_TAGS("NTR")`。`discovery` 只要求 NTR，`reply` 还要求日常。在仓库根执行下面两行，第一条命令跳过整份剧本，第二条只跳过追加了日常标签的段落。
 
 ```bash

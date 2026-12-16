@@ -50,6 +50,7 @@ public static class ErcVisualCodec
         }
 
         if (ast is null) return doc;
+        doc.FileTags = ast.FileTags;
 
         int blockSeq = 0;
         foreach (var decl in ast.Declarations)
@@ -102,6 +103,7 @@ public static class ErcVisualCodec
                     {
                         Id = $"erc_{++blockSeq}",
                         Kind = cfg.Kind,
+                        EventTags = cfg.DeclaredEventTags,
                         Key = cfg.Key ?? "",
                         Line = cfg.Span.Line,
                     };
@@ -130,6 +132,8 @@ public static class ErcVisualCodec
         }
 
         if (doc.HeaderComments.Count > 0) sb.AppendLine();
+        if (doc.FileTags.Count > 0)
+            sb.Append(ConfigTagVerbs.File.Name).Append('(').AppendJoin(", ", doc.FileTags.Select(Quote)).AppendLine(")");
 
         foreach (string inc in doc.Includes)
         {
@@ -190,6 +194,9 @@ public static class ErcVisualCodec
             }
 
             sb.AppendLine(")");
+            if (blk.EventTags.Count > 0)
+                sb.Append("    ").Append(ConfigTagVerbs.Entity.Name).Append('(')
+                    .AppendJoin(", ", blk.EventTags.Select(Quote)).AppendLine(")");
             foreach (var f in blk.Fields)
             {
                 sb.Append("    ").AppendLine(FormatXmakeVerbLine(f, blk.Kind, desugarRules));

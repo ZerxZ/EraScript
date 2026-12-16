@@ -12,13 +12,14 @@ internal sealed partial class CSharpHostIndex
     private readonly Dictionary<string, (string FilePath, int Line)> _locations = new(StringComparer.Ordinal);
     private readonly record struct Binding(string Name, string Type, bool Inferred);
 
-    internal static CSharpHostIndex Build(IEnumerable<string> paths, Func<string, string?> read)
+    internal static CSharpHostIndex Build(IEnumerable<string> paths, Func<string, string?> read, CancellationToken cancellationToken)
     {
         var index = new CSharpHostIndex();
         var bindings = new List<Binding>();
         // 每个文件只读一次。类型声明可能在排序靠后的文件，等全部声明收齐再解析实例。
         foreach (string path in paths)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (read(path) is not { Length: > 0 } source) continue;
             index.ReadDeclarations(path, source);
             ReadBindings(source, bindings);
@@ -26,6 +27,7 @@ internal sealed partial class CSharpHostIndex
 
         foreach (var binding in bindings)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!index._types.TryGetValue(binding.Type, out var type)) continue;
             if (binding.Inferred && index._globals.ContainsKey(binding.Name)) continue;
             index._globals[binding.Name] = type;

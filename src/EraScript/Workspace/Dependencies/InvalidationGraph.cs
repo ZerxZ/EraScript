@@ -5,6 +5,7 @@ internal sealed class InvalidationGraph
 {
     private readonly Dictionary<string, HashSet<string>> _inputs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, HashSet<string>> _consumers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, HashSet<string>> _observed = new(StringComparer.OrdinalIgnoreCase);
 
     public void AddDependent(string source, string dependent)
     {
@@ -12,16 +13,39 @@ internal sealed class InvalidationGraph
         Add(_consumers, source, dependent);
     }
 
+    // 静态依赖在分析前全部建立。重复分析时只撤回由上次符号读取额外产生的边。
+    public void AddObservedInput(string dependent, string source)
+    {
+        if (_inputs.TryGetValue(dependent, out var inputs) && inputs.Contains(source)) return;
+        AddDependent(source, dependent);
+        Add(_observed, dependent, source);
+    }
+
+    public void ClearObservedInputs(string dependent)
+    {
+        if (!_observed.Remove(dependent, out var observed)) return;
+        var inputs = _inputs[dependent];
+        foreach (var source in observed)
+        {
+            inputs.Remove(source);
+            RemoveConsumer(source, dependent);
+        }
+        if (inputs.Count == 0) _inputs.Remove(dependent);
+    }
+
     /// <summary>重新分析文件前移除旧的入边，避免改写 import 后继续订阅旧目标。</summary>
     public void RemoveInputs(string dependent)
     {
+        _observed.Remove(dependent);
         if (!_inputs.Remove(dependent, out var sources)) return;
-        foreach (string source in sources)
-        {
-            var consumers = _consumers[source];
-            consumers.Remove(dependent);
-            if (consumers.Count == 0) _consumers.Remove(source);
-        }
+        foreach (string source in sources) RemoveConsumer(source, dependent);
+    }
+
+    private void RemoveConsumer(string source, string dependent)
+    {
+        var consumers = _consumers[source];
+        consumers.Remove(dependent);
+        if (consumers.Count == 0) _consumers.Remove(source);
     }
 
     private static void Add(Dictionary<string, HashSet<string>> edges, string from, string to)

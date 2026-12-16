@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.CSharp;
 
 namespace EraScript.Generators;
 
-internal static class GeneratorSymbols
+internal static partial class GeneratorSymbols
 {
     internal static bool HasAttribute(ISymbol symbol, string fullAttrName) =>
         GetAttribute(symbol, fullAttrName) is not null;
@@ -94,26 +94,6 @@ internal static class GeneratorSymbols
         }
 
         return name;
-    }
-
-    internal const string Prefix = "EraScript.Attributes.Era";
-    internal static AttributeData? FindAttribute(ISymbol member, string name) =>
-        GetAttribute(member, Prefix + name + "Attribute");
-
-    internal static string? FirstString(AttributeData? attr) =>
-        attr is { ConstructorArguments.Length: > 0 } && attr.ConstructorArguments[0].Value is string name
-            && !string.IsNullOrWhiteSpace(name) ? name : null;
-
-    internal static string? NamedString(AttributeData? attr, string key) =>
-        attr?.NamedArguments.FirstOrDefault(k => k.Key == key).Value.Value as string;
-
-    internal static IEnumerable<string> Aliases(AttributeData? attr)
-    {
-        if (attr is null) yield break;
-        foreach (var kv in attr.NamedArguments)
-            if (kv.Key == "Aliases" && !kv.Value.IsNull)
-                foreach (var item in kv.Value.Values)
-                    if (item.Value is string text && !string.IsNullOrWhiteSpace(text)) yield return text;
     }
 
     internal static bool IsPartial(ISymbol symbol) =>

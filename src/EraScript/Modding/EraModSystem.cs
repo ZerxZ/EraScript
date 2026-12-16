@@ -4,6 +4,7 @@ using EraScript.Ast;
 using EraScript.Attributes;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
+using EraScript.Kojo;
 using EraScript.Parsing;
 using EraScript.Runtime.Abstractions;
 using EraScript.Semantics;
@@ -89,6 +90,10 @@ public sealed partial class EraModManifest
     [EraConfigField(Symbolic = true, Description = "设置 Mod 分类标签", Snippet = "set_tags(${1:story})")]
     public List<string> Tags { get; set; } = [];
 
+    /// <summary>启用此包需要的内容标签。mod.erc 复用所有配置块的 set_event_tags 结构动词。</summary>
+    [EraIgnore]
+    public IReadOnlyList<string> EventTags { get; set; } = [];
+
     [EraIgnore]
     public EraModSandboxProfile Sandbox { get; set; } = new();
 
@@ -104,6 +109,9 @@ public sealed partial class EraModManifest
     {
         var manifest = JsonSerializer.Deserialize<EraModManifest>(json, JsonOptions)
             ?? throw new InvalidDataException("无法解析 mod.json：内容为空或格式错误。");
+        if (manifest.EventTags is null || manifest.EventTags.Any(t => string.IsNullOrWhiteSpace(t) || t.Any(char.IsControl)))
+            throw new InvalidDataException("mod.json 的 eventTags 需要非空字符串标签。");
+        manifest.EventTags = manifest.EventTags.Select(t => t.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (manifest.WorkshopId is null && fallbackWorkshopId.HasValue)
         {
             manifest.WorkshopId = fallbackWorkshopId;
@@ -127,6 +135,7 @@ public sealed partial class EraModManifest
             ?? throw new InvalidDataException($"{filePath} 中未找到 mod(...) 配置块。");
 
         var manifest = FromConfigDecl(cfg);
+        manifest.EventTags = cfg.EventTags;
         if (manifest.WorkshopId is null || manifest.WorkshopId == 0)
         {
             manifest.WorkshopId = fallbackWorkshopId;
@@ -152,11 +161,16 @@ public sealed record EraModPackage(
 public sealed record EraModResolutionResult(
     bool Success,
     IReadOnlyList<EraModPackage> OrderedMods,
-    IReadOnlyList<EraDiagnostic> Diagnostics);
+    IReadOnlyList<EraDiagnostic> Diagnostics)
+{
+    /// <summary>因内容偏好或其必选依赖被筛除的已启用 Mod。</summary>
+    public IReadOnlyList<EraModPackage> FilteredMods { get; init; } = [];
+}
 
 /// <summary>Mod 工作台加载策略选项。</summary>
 public sealed class EraModLoadOptions
 {
+    public EraEventFilter? EventFilter { get; set; }
     public string? CurrentGameVersion { get; set; }
     /// <summary>宿主机全局开关：是否允许声明了 <c>AllowOverrideBaseFiles = true</c> 的 Mod 覆盖本体文件（默认 <c>true</c>）。</summary>
     public bool AllowModOverrides { get; set; } = true;
@@ -181,10 +195,12 @@ public static class EraModLoadOrderResolver
 {
     public static EraModResolutionResult Resolve(
         IEnumerable<EraModPackage> mods,
-        string? currentGameVersion = null)
+        string? currentGameVersion = null,
+        EraEventFilter? eventFilter = null)
     {
         var diagnostics = new List<EraDiagnostic>();
         var enabled = mods.Where(m => m.Enabled).ToList();
+        var filtered = EraModContentFilter.ExcludeDisabled(enabled, eventFilter);
         var byId = new Dictionary<string, EraModPackage>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var mod in enabled)
@@ -346,7 +362,7 @@ public static class EraModLoadOrderResolver
         }
 
         bool ok = !diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
-        return new EraModResolutionResult(ok, ordered, diagnostics);
+        return new EraModResolutionResult(ok, ordered, diagnostics) { FilteredMods = filtered };
     }
 
     public static bool IsValidModId(string id)
@@ -633,7 +649,7 @@ public static class EraModManager
         EraModLoadOptions? options = null)
     {
         var opts = options ?? new EraModLoadOptions();
-        var resolution = EraModLoadOrderResolver.Resolve(mods, opts.CurrentGameVersion);
+        var resolution = EraModLoadOrderResolver.Resolve(mods, opts.CurrentGameVersion, opts.EventFilter);
         var layeredFs = new EraModLayeredFileSystem(baseGameFileSystem, resolution.OrderedMods, opts.AllowModOverrides);
 
         var wsOpts = opts.WorkspaceOptions ?? new EraWorkspaceOptions();

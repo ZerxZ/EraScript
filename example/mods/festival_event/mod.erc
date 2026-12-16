@@ -2,6 +2,7 @@
 // Xmake 风格声明式 Mod 清单：依赖 starlight_tea_pack，并显式授权受控覆盖本体同名数据文件
 
 mod("festival_event")
+    set_event_tags("庆典")
     set_name("星光秋日茶会活动")
     set_version("1.1.0")
     set_author("Starlight Community")

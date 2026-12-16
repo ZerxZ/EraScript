@@ -4,29 +4,21 @@ using EraScript.Config;
 using EraScript.Diagnostics;
 using EraScript.Lsp.Protocol;
 using EraScript.Semantics;
+using Occurrence = EraScript.Lsp.Services.Configuration.ConfigFileIndex.Occurrence;
 
 namespace EraScript.Lsp.Services.Configuration;
 
 /// <summary>从工作区配置 AST 建立按类型分组的实体索引。构建完毕后才发布给查询。</summary>
-internal sealed class ConfigEntityIndex
+internal sealed record ConfigEntityIndex
 {
-    internal readonly record struct Key(string Kind, string Name);
-    private sealed record Occurrence(Key Key, LspLocation Location, bool Declaration);
-
-    private readonly Dictionary<string, Dictionary<string, ErcEntityInfo>> _entities = new(StringComparer.Ordinal);
+    private Dictionary<string, ConfigEntitySet> ByKind { get; init; } = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<Occurrence>> _byFile = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<Key, List<Occurrence>> _byKey = [];
+    private readonly Dictionary<ConfigEntityKey, List<Occurrence>> _byKey = [];
     private readonly Dictionary<string, IReadOnlyList<ConfigEntry>> _characters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, EraType> _flagTypes = new(StringComparer.Ordinal);
 
     private readonly HashSet<string> _typedKinds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string[]> _inferredKinds = new(StringComparer.OrdinalIgnoreCase);
-
-    internal void RememberKinds(string path, HashSet<string> kinds)
-    {
-        _inferredKinds[path] = [.. kinds];
-        _typedKinds.UnionWith(kinds);
-    }
 
     internal void RegisterInferredKinds(string path, HostTypeCatalog catalog)
     {
@@ -58,6 +50,57 @@ internal sealed class ConfigEntityIndex
 
     internal EraType? FlagType(string key) => _flagTypes.GetValueOrDefault(key);
 
+    /// <summary>键、名称位置和推断作用域均未改变时，导航索引可以原样共享。</summary>
+    internal ConfigEntityIndex? ReplaceValues(ConfigFileIndex? before, ConfigFileIndex? after, string[] actorKinds)
+    {
+        if (before is null || after is null || before.Entities.Count != after.Entities.Count ||
+            !before.InferredKinds.SequenceEqual(after.InferredKinds) ||
+            !before.Occurrences.SequenceEqual(after.Occurrences)) return null;
+
+        var updated = new Dictionary<string, ConfigEntitySet>(ByKind, StringComparer.Ordinal);
+        for (int i = 0; i < before.Entities.Count; i++)
+        {
+            var old = before.Entities[i].Info;
+            var current = after.Entities[i].Info;
+            if (old.Kind != current.Kind || old.Key != current.Key ||
+                old.Kind is "chara" or "talent" or "flag" || actorKinds.Contains(old.Kind)) return null;
+            updated[old.Kind] = updated[old.Kind].Replace(old, current);
+        }
+
+        return this with { ByKind = updated };
+    }
+
+    // 与 RegisterSymbols 对应。未编辑文件的实体共享同一对象，覆盖与撤销则会换成另一个对象。
+    internal bool HasSameSymbols(ConfigEntityIndex previous)
+    {
+        return Unchanged("chara") && Unchanged("talent");
+
+        bool Unchanged(string kind)
+        {
+            var old = previous.OfKind(kind);
+            var current = OfKind(kind);
+            if (old.Count != current.Count) return false;
+            foreach (var (key, entity) in current)
+                if (!ReferenceEquals(old.GetValueOrDefault(key), entity)) return false;
+            return true;
+        }
+    }
+
+    internal HashSet<string> ChangedKeyKinds(ConfigEntityIndex previous, ConfigFileIndex? before, ConfigFileIndex? after)
+    {
+        var kinds = new HashSet<string>(StringComparer.Ordinal);
+        CheckKeys(before, this);
+        CheckKeys(after, previous);
+        return kinds;
+
+        void CheckKeys(ConfigFileIndex? file, ConfigEntityIndex other)
+        {
+            if (file is null) return;
+            foreach (var (info, _, _) in file.Entities)
+                if (!other.OfKind(info.Kind).ContainsKey(info.Key)) kinds.Add(info.Kind);
+        }
+    }
+
     internal void RegisterSymbols(HostTypeCatalog catalog)
     {
         if (catalog.NamedTypes.TryGetValue("Chara", out var character))
@@ -71,56 +114,33 @@ internal sealed class ConfigEntityIndex
     }
 
     internal IReadOnlyDictionary<string, ErcEntityInfo> OfKind(string kind) =>
-        _entities.TryGetValue(kind, out var entities) ? entities : ReadOnlyDictionary<string, ErcEntityInfo>.Empty;
+        ByKind.TryGetValue(kind, out var entities) ? entities : ReadOnlyDictionary<string, ErcEntityInfo>.Empty;
 
-    internal void Add(EraScriptFile ast, string source, HostTypeCatalog catalog)
+    internal void Add(string path, ConfigFileIndex file)
     {
-        string[]? lines = null;
-        foreach (var decl in ast.Declarations)
+        if (file.InferredKinds.Length != 0)
         {
-            if (decl is DefaultsDecl defaults) AddReferences(defaults.TargetKind, defaults.Entries);
-            if (decl is not ConfigDecl cfg) continue;
-            AddReferences(cfg.Kind, cfg.Entries);
-            if (string.IsNullOrWhiteSpace(cfg.Key)) continue;
-
-            var meta = new Dictionary<string, string>(StringComparer.Ordinal);
-            string? displayName = null;
-            string? desc = null;
-
-            foreach (var entry in cfg.Entries)
-            {
-                string valStr = FormatExprSummary(entry.Value);
-                meta[entry.Key] = valStr;
-                if (entry.Key == "name" && entry.Value is StringLiteralExpr ns) displayName = ns.Value;
-                if (entry.Key is "desc" or "bio" && entry.Value is StringLiteralExpr ds) desc = ds.Value;
-            }
-
-            if (!_entities.TryGetValue(cfg.Kind, out var entries))
-                _entities[cfg.Kind] = entries = new(StringComparer.Ordinal);
-            if (cfg.Kind == "chara") _characters[cfg.Key] = cfg.Entries;
-            if (cfg.Kind == "flag") _flagTypes[cfg.Key] = HostTypeCatalog.ParseFlagDefinitionFromConfig(cfg).ValueType;
-            var talent = cfg.Kind == "talent" ? HostTypeCatalog.ParseTalentDefinitionFromConfig(cfg) : null;
-            entries[cfg.Key] = new(cfg.Kind, cfg.Key, ast.FilePath, cfg.Span, displayName, desc, meta, talent);
-
-            // 没有声明引用关系的内置符号仍可在脚本和对话中按原有规则查找。
-            if (!_typedKinds.Contains(cfg.Kind)) continue;
-            lines ??= EraLspWorkspace.SplitLines(source);
-            if (cfg.KeySpan is { } span) AddOccurrence(new(cfg.Kind, cfg.Key), span, lines, declaration: true);
-            foreach (var entry in cfg.Entries)
-            {
-                if (entry is { Key: "extends", Value: StringLiteralExpr parent })
-                    AddOccurrence(new(cfg.Kind, parent.Value), parent.Span, lines, declaration: false);
-            }
+            _inferredKinds[path] = file.InferredKinds;
+            _typedKinds.UnionWith(file.InferredKinds);
         }
-        void AddReferences(string? kind, IReadOnlyList<ConfigEntry> entries)
+
+        foreach (var (info, fields, flagType) in file.Entities)
         {
-            if (!catalog.ConfigDesugarCatalog.TryGetDescriptor(kind, out var descriptor)) return;
-            foreach (var use in EraConfigReferences.InSource(descriptor, entries))
-            {
-                lines ??= EraLspWorkspace.SplitLines(source);
-                var target = ConfigScope.CanonicalKind(catalog, use.Target.Kind);
-                AddOccurrence(new(target, use.Key), use.Span, lines, declaration: false);
-            }
+            if (!ByKind.TryGetValue(info.Kind, out var entries))
+                ByKind[info.Kind] = entries = new();
+            entries.Add(info);
+            if (info.Kind == "chara") _characters[info.Key] = fields;
+            if (flagType is not null) _flagTypes[info.Key] = flagType;
+        }
+
+        foreach (var occurrence in file.Occurrences)
+        {
+            var key = occurrence.Key;
+            if (occurrence.RequiresTypedKind && !_typedKinds.Contains(key.Kind)) continue;
+            if (!_byFile.TryGetValue(path, out var occurrences)) _byFile[path] = occurrences = [];
+            if (!_byKey.TryGetValue(key, out var references)) _byKey[key] = references = [];
+            occurrences.Add(occurrence);
+            references.Add(occurrence);
         }
     }
 
@@ -133,29 +153,7 @@ internal sealed class ConfigEntityIndex
         return references.Validate(ast, [], null);
     }
 
-    private void AddOccurrence(Key key, SourceSpan span, string[] lines, bool declaration)
-    {
-        int line = span.Line - 1;
-        int column = span.Column - 1;
-        if ((uint)line >= lines.Length || (uint)column >= lines[line].Length) return;
-        int end = column + span.Length;
-        if (lines[line][column] is '"' or '\'')
-        {
-            column++;
-            end--;
-        }
-
-        if (end <= column || end > lines[line].Length) return;
-        var range = new LspRange(new(line, column), new(line, end));
-        var location = new LspLocation(EraLspWorkspace.FilePathToUri(span.FilePath), range);
-        var occurrence = new Occurrence(key, location, declaration);
-        if (!_byFile.TryGetValue(span.FilePath, out var file)) _byFile[span.FilePath] = file = [];
-        if (!_byKey.TryGetValue(key, out var references)) _byKey[key] = references = [];
-        file.Add(occurrence);
-        references.Add(occurrence);
-    }
-
-    internal Key? At(string filePath, LspPosition position)
+    internal ConfigEntityKey? At(string filePath, LspPosition position)
     {
         if (!_byFile.TryGetValue(filePath, out var occurrences)) return null;
         foreach (var occurrence in occurrences)
@@ -168,22 +166,10 @@ internal sealed class ConfigEntityIndex
         return null;
     }
 
-    internal LspLocation? Definition(Key key) =>
+    internal LspLocation? Definition(ConfigEntityKey key) =>
         _byKey.GetValueOrDefault(key)?.LastOrDefault(o => o.Declaration)?.Location;
 
-    internal IReadOnlyList<LspLocation> References(Key key, bool includeDeclaration) =>
+    internal IReadOnlyList<LspLocation> References(ConfigEntityKey key, bool includeDeclaration) =>
         _byKey.TryGetValue(key, out var occurrences)
             ? occurrences.Where(o => includeDeclaration || !o.Declaration).Select(o => o.Location).ToArray() : [];
-
-    private static string FormatExprSummary(EraExpr expr) => expr switch
-    {
-        StringLiteralExpr s => s.Value,
-        IntLiteralExpr i => i.Value.ToString(),
-        FloatLiteralExpr f => f.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        BoolLiteralExpr b => b.Value ? "true" : "false",
-        UnaryExpr { Operator: "-", Operand: IntLiteralExpr i } => (-i.Value).ToString(),
-        ArrayLiteralExpr arr => "[" + string.Join(", ", arr.Elements.Select(e => FormatExprSummary(e.Expression))) + "]",
-        ObjectLiteralExpr obj => "{ " + string.Join(", ", obj.Entries.Where(e => e.Key is not null).Select(e => $"{e.Key}: {FormatExprSummary(e.Value)}")) + " }",
-        _ => "...",
-    };
 }

@@ -49,8 +49,15 @@ public static partial class ErkKojoParser
             return new(actor, parent?.Expression ?? expressions.GetValueOrDefault(primary, "normal"));
         }
 
-        private static string CanonicalSpeaker(string speaker, IReadOnlyDictionary<string, string> aliases) =>
-            aliases.Count == 0 ? speaker : string.Join(",", speaker.Split(',').Select(id => aliases.GetValueOrDefault(id, id)));
+        private static string CanonicalSpeaker(string speaker, IReadOnlyDictionary<string, string> aliases)
+        {
+            if (aliases.Count == 0) return speaker;
+            if (!speaker.Contains(',')) return aliases.GetValueOrDefault(speaker, speaker);
+            var group = speaker.Split(',');
+            for (int i = 0; i < group.Length; i++)
+                group[i] = aliases.GetValueOrDefault(group[i], group[i]);
+            return string.Join(',', group);
+        }
     }
 
     /// <summary>编译、可视化和语言服务共享的发言前缀。空正文代表一个缩进块。</summary>
@@ -97,12 +104,34 @@ public static partial class ErkKojoParser
             return inSpeakerBlock;
 
         cue = new(speaker, expression);
-        text = TrimLeadingSingleSpace(line[(pos + 1)..]);
+        text = TextAfterSeparator(line, pos + 1);
         return true;
     }
 
     internal static string NarrationText(string text) =>
-        text.StartsWith('>') ? TrimLeadingSingleSpace(text[1..]) : text;
+        text.StartsWith('>') ? TextAfterSeparator(text, 1) : text;
+
+    private static void RecordSpeakerAliases(ParserState state, SourceLine line, string speakers)
+    {
+        if (state.Aliases.Count == 0 || speakers.Length == 0) return;
+        if (!speakers.Contains(','))
+        {
+            if (state.Aliases.ContainsKey(speakers))
+                state.AliasSites.Add(new(speakers, NameSpan(state, line, line.Trimmed, speakers)));
+            return;
+        }
+
+        // 合说前缀已去除空格并统一了逗号，源码列应从原始发言人列表读取。
+        int offset = 0;
+        foreach (string speaker in speakers.Split(','))
+        {
+            int start = line.Raw.IndexOf(speaker, offset, StringComparison.Ordinal);
+            if (start < 0) break;
+            if (state.Aliases.ContainsKey(speaker))
+                state.AliasSites.Add(new(speaker, new(state.FilePath, line.LineNumber, start + 1, speaker.Length)));
+            offset = start + speaker.Length;
+        }
+    }
 
     private static void ParseDialogue(ParserState state, List<EraStmt> statements)
     {
@@ -115,19 +144,7 @@ public static partial class ErkKojoParser
         string? group = null;
         if (dialogue)
         {
-            if (state.Aliases.Count > 0 && cue.Speaker.Length > 0)
-            {
-                // 合说前缀已去除空格并统一了逗号，源码列应从原始发言人列表读取。
-                int offset = 0;
-                foreach (string speaker in cue.Speaker.Split(','))
-                {
-                    int start = line.Raw.IndexOf(speaker, offset, StringComparison.Ordinal);
-                    if (start < 0) break;
-                    if (state.Aliases.ContainsKey(speaker))
-                        state.AliasSites.Add(new(speaker, new(state.FilePath, line.LineNumber, start + 1, speaker.Length)));
-                    offset = start + speaker.Length;
-                }
-            }
+            RecordSpeakerAliases(state, line, cue.Speaker);
             var voice = cue.Resolve(parent, "self", state.Aliases, state.DefaultExpressions);
             if (cue.Speaker.Contains(','))
             {
@@ -146,7 +163,7 @@ public static partial class ErkKojoParser
                     state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error,
                         "发言人后需要缩进的台词，或在冒号后直接写台词。", span));
                 // Lua 也要限制发言块内声明的剧本变量，否则同名变量会覆盖块外的引用。
-                if (body.Any(stmt => stmt is VarDeclStmt && state.LocalSites.Any(v => v.Span.Line == stmt.Span.Line)))
+                if (DeclaresLocal(state, body))
                     statements.Add(new BlockStmt(body, span));
                 else statements.AddRange(body);
                 return;
@@ -165,16 +182,22 @@ public static partial class ErkKojoParser
 
         var metadata = dialogue ? ReadDialogueOptions(state, ref text, span) : null;
         if (group is not null) metadata = KojoSpeakerGroup.Attach(metadata, group, span);
-        if (text.Contains("[@", StringComparison.Ordinal))
-        {
-            int offset = line.Raw.IndexOf(text, StringComparison.Ordinal);
-            EraInlineAction.Project(text, state.KojoRules, error: (index, message) =>
-                state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, message,
-                    offset < 0 ? span : new SourceSpan(state.FilePath, line.LineNumber, offset + index + 1, 2))),
-                parameters: state.ParameterNames);
-        }
+        if (text.Contains("[@", StringComparison.Ordinal)) CheckInlineActions(state, line, text, span);
         var argument = new EraCallArg(null, BuildErkTextExpr(text, span, state), span);
         EraCallArg[] arguments = metadata is null ? [argument] : [argument, new(null, metadata, span)];
         statements.Add(new ExprStmt(new CallExpr(callee, arguments, false, span), span));
+    }
+
+    private static bool DeclaresLocal(ParserState state, List<EraStmt> body) =>
+        state.LocalSites.Count > 0 && body.Any(stmt =>
+            stmt is VarDeclStmt && state.LocalSites.Any(site => site.Span.Line == stmt.Span.Line));
+
+    private static void CheckInlineActions(ParserState state, SourceLine line, string text, SourceSpan span)
+    {
+        int offset = line.Raw.IndexOf(text, StringComparison.Ordinal);
+        EraInlineAction.Project(text, state.KojoRules, error: (index, message) =>
+            state.Diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, message,
+                offset < 0 ? span : new SourceSpan(state.FilePath, line.LineNumber, offset + index + 1, 2))),
+            parameters: state.ParameterNames);
     }
 }

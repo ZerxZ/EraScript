@@ -58,7 +58,7 @@ public static partial class ErkKojoParser
                 Error(line, "@TEXT 正文不接受指令。需要显示 @ 开头的文字时，请在行首加 > 。");
                 continue;
             }
-            lines.Add(line.Trimmed.StartsWith('>') ? TrimLeadingSingleSpace(line.Trimmed[1..]) : line.Trimmed);
+            lines.Add(NarrationText(line.Trimmed));
         }
         Declare(tail, string.Join('\n', lines), header);
 

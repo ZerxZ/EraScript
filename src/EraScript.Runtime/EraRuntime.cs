@@ -29,14 +29,9 @@ public sealed class EraRuntime : IDisposable
 {
     private readonly LuaState _state;
     private readonly EraCompiler _compiler;
-    private readonly Dictionary<string, EraSourceMap> _sourceMaps = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, LuaValue> _moduleCache = new(StringComparer.Ordinal);
-    private readonly EraSandboxGuard _sandboxGuard = new();
-    private readonly Stack<string> _executingFileStack = new();
+    private readonly RuntimeExecution<LuaValue> _execution;
+    private readonly RuntimeModules<LuaValue> _modules;
     private EraBuildDslGlobals? _buildDsl;
-    private IEraFileSystem? _fileSystem;
-    private (Packaging.EraBundle Bundle, string From)? _loadingEntry;
-    private Func<string, string?>? _moduleResolver;
     private Func<EraSayRequest, CancellationToken, ValueTask>? _sayHandler;
 
     public LuaState State => _state;
@@ -45,7 +40,7 @@ public sealed class EraRuntime : IDisposable
     public IEraLuaBackend Backend { get; }
     public EraStoryState StoryState { get; }
     public EraCompiler Compiler => _compiler;
-    public IEraFileSystem? FileSystem => _fileSystem;
+    public IEraFileSystem? FileSystem => _modules.FileSystem;
     public EraHookRegistry Hooks { get; } = new();
     public EraEventFilter EventFilter => Hooks.EventFilter;
     public EraConfigRegistry Configs { get; } = new();
@@ -66,7 +61,11 @@ public sealed class EraRuntime : IDisposable
         Backend = backend;
         StoryState = new EraStoryState(backend);
         _state = backend.State;
+        _execution = new(backend, (code, file, ct) => _state.DoStringAsync(code, chunkName: file, ct),
+            static (file, message, raw, ex) => new EraRuntimeException(file, message, raw, ex));
         _compiler = new EraCompiler(catalog ?? HostTypeCatalog.CreateDefault());
+        _modules = new(_execution, _compiler, static () => new LuaTable(),
+            static diagnostics => new EraCompilationException(diagnostics));
         InstallRuntimeIntrinsics();
         EventFilter.Install(backend);
     }
@@ -178,7 +177,7 @@ public sealed class EraRuntime : IDisposable
     /// </summary>
     public EraRuntime UseFileSystem(IEraFileSystem fileSystem)
     {
-        _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
+        _modules.FileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
         return this;
     }
 
@@ -192,7 +191,7 @@ public sealed class EraRuntime : IDisposable
     {
         var vfs = EraVirtualFileSystem.CreateSandboxedDirectory(workspaceRoot, readOnly: true, options);
         configure?.Invoke(vfs);
-        _fileSystem = vfs;
+        _modules.FileSystem = vfs;
         return this;
     }
 
@@ -205,13 +204,13 @@ public sealed class EraRuntime : IDisposable
         CancellationToken ct = default,
         bool strictFileSeparation = false)
     {
-        if (_fileSystem is null)
+        if (_modules.FileSystem is null)
         {
             throw new InvalidOperationException("ExecuteFileAsync 需要先调用 UseFileSystem(...) 或 UseWorkspaceDirectory(...) 绑定虚拟文件系统。");
         }
 
-        string normalized = _fileSystem.NormalizePath(virtualPath);
-        string source = await _fileSystem.ReadAllTextAsync(normalized, ct);
+        string normalized = _modules.FileSystem.NormalizePath(virtualPath);
+        string source = await _modules.FileSystem.ReadAllTextAsync(normalized, ct);
         return await ExecuteAsync(source, normalized, throwOnCompileErrors, ct, strictFileSeparation);
     }
 
@@ -220,7 +219,7 @@ public sealed class EraRuntime : IDisposable
     /// </summary>
     public EraRuntime UseModuleResolver(Func<string, string?> resolver)
     {
-        _moduleResolver = resolver;
+        _modules.Resolver = resolver;
         return this;
     }
 
@@ -230,9 +229,12 @@ public sealed class EraRuntime : IDisposable
     /// </summary>
     public EraRuntime RegisterModule(string modulePath, LuaValue exports)
     {
-        _moduleCache[modulePath] = exports;
+        _modules.Register(modulePath, exports);
         return this;
     }
+
+    /// <summary>移除指定模块及其包内别名的导出缓存。已捕获旧导出的调用方需要重新加载。</summary>
+    public bool InvalidateModule(string modulePath) => _modules.Invalidate(modulePath);
 
     /// <summary>
     /// 设置角色表情直呼（如 <c>dmg.smile("...")</c>）的异步宿主处理器。
@@ -244,16 +246,15 @@ public sealed class EraRuntime : IDisposable
         return this;
     }
 
-    private EraFlowController? _flow;
 
-    public EraFlowController? Flow => _flow;
+    public EraFlowController? Flow => _execution.Flow;
 
     /// <summary>
     /// 启用一等交互挂起与阶段切换原语（向脚本暴露强类型 <c>Flow.suspend</c> / <c>Flow.transition</c> / <c>Flow.current_stage</c>）。
     /// </summary>
     public EraRuntime UseFlow(EraFlowController? controller = null)
     {
-        _flow = controller ?? new EraFlowController();
+        _execution.Flow = controller ?? new EraFlowController();
         var flowTbl = new LuaTable();
         flowTbl["suspend"] = new LuaFunction(async (ctx, ct) =>
         {
@@ -272,7 +273,7 @@ public sealed class EraRuntime : IDisposable
             }
 
             var req = new EraInteractionRequest(kind, prompt, choices);
-            var resp = await _flow.SuspendAsync(req, ct);
+            var resp = await _execution.Flow.SuspendAsync(req, ct);
             return ctx.Return(resp.Value);
         });
 
@@ -292,12 +293,12 @@ public sealed class EraRuntime : IDisposable
                     _ => arg.ToString(),
                 };
             }
-            _flow.RequestTransition(stage, payload);
+            _execution.Flow.RequestTransition(stage, payload);
             return new(ctx.Return());
         });
 
         flowTbl["current_stage"] = new LuaFunction((ctx, _) =>
-            new(ctx.Return(_flow.CurrentStage)));
+            new(ctx.Return(_execution.Flow.CurrentStage)));
 
         _state.Environment["Flow"] = flowTbl;
         EraFlowController.RegisterFlowCatalog(_compiler.Catalog);
@@ -314,8 +315,8 @@ public sealed class EraRuntime : IDisposable
         int maxTransitions = 10_000,
         CancellationToken ct = default)
     {
-        if (_flow is null) UseFlow();
-        return _flow!.RunStageLoopAsync(initialStage, stageExecutor, initialPayload, maxTransitions, ct);
+        if (_execution.Flow is null) UseFlow();
+        return _execution.Flow!.RunStageLoopAsync(initialStage, stageExecutor, initialPayload, maxTransitions, ct);
     }
 
     /// <summary>
@@ -323,7 +324,7 @@ public sealed class EraRuntime : IDisposable
     /// </summary>
     public EraRuntime UseSandboxLimits(EraSandboxLimits limits)
     {
-        _sandboxGuard.Configure(limits);
+        _execution.Sandbox.Configure(limits);
         return this;
     }
 
@@ -413,35 +414,7 @@ public sealed class EraRuntime : IDisposable
         bool throwOnCompileErrors = true,
         CancellationToken ct = default,
         bool strictFileSeparation = false)
-        => ExecuteSourceAsync(eraSource, filePath, throwOnCompileErrors, ct, strictFileSeparation, importing: false);
-
-    private async ValueTask<(EraCompileResult CompileResult, LuaValue[] ReturnValues)> ExecuteSourceAsync(
-        string eraSource, string filePath, bool throwOnCompileErrors, CancellationToken ct,
-        bool strictFileSeparation, bool importing)
-    {
-        var compiled = _compiler.Compile(
-            eraSource,
-            filePath,
-            emitOptions: EraEmitOptions.ForTarget(LuaTarget.Lua52, emitSandboxGuard: _sandboxGuard.IsEnabled),
-            fragmentResolver: _moduleResolver,
-            strictFileSeparation: strictFileSeparation,
-            fileSystem: _fileSystem,
-            enforceWorkspaceBoundary: _fileSystem is not null);
-        if (importing && compiled.FileKind == EraScript.Ast.EraFileKind.Kojo && compiled.Ast is not { IsFragmentLibrary: true })
-            throw new InvalidOperationException($"只能导入独立的 @FRAGMENT 库：{filePath}");
-        if (!compiled.Success)
-        {
-            if (throwOnCompileErrors)
-            {
-                throw new EraCompilationException(compiled.Diagnostics);
-            }
-
-            return (compiled, []);
-        }
-
-        var results = await ExecuteCompiledAsync(compiled, filePath, ct);
-        return (compiled, results);
-    }
+        => _modules.ExecuteSourceAsync(eraSource, filePath, ct, throwOnCompileErrors, strictFileSeparation);
 
     /// <summary>
     /// 执行已由 <see cref="EraScript.Workspace.EraWorkspace"/> 预编译好的 <see cref="EraCompileResult"/>：
@@ -458,50 +431,7 @@ public sealed class EraRuntime : IDisposable
             throw new EraCompilationException(compiled.Diagnostics);
         }
 
-        if (compiled.SourceMap is not null)
-        {
-            _sourceMaps[filePath] = compiled.SourceMap;
-        }
-
-        _sandboxGuard.BeginExecution(filePath, ct);
-        _executingFileStack.Push(filePath);
-
-        try
-        {
-            return await _state.DoStringAsync(compiled.LuaCode, chunkName: filePath, ct);
-        }
-        catch (EraStageTransitionException)
-        {
-            throw;
-        }
-        catch (Exception ex) when (_flow?.TryConsumeTransition(ex) is { } transition)
-        {
-            throw new EraStageTransitionException(transition);
-        }
-        catch (EraSandboxLimitException)
-        {
-            throw;
-        }
-        catch (EraSecurityException)
-        {
-            throw;
-        }
-        catch (Exception ex) when (ex.InnerException is EraSecurityException secEx)
-        {
-            throw secEx;
-        }
-        catch (Exception ex) when (_sandboxGuard.LastViolation is { } violation)
-        {
-            throw new EraSandboxLimitException(violation.Kind, violation.SourceFile, violation.SourceLine, violation.StepsExecuted, violation.Message, ex);
-        }
-        catch (LuaRuntimeException ex)
-        {
-            throw RemapRuntimeException(filePath, ex);
-        }
-        finally
-        {
-            if (_executingFileStack.Count > 0) _executingFileStack.Pop();
-        }
+        return await _execution.RunAsync(compiled.LuaCode, filePath, compiled.SourceMap, ct);
     }
 
     /// <summary>
@@ -521,7 +451,7 @@ public sealed class EraRuntime : IDisposable
         {
             throw;
         }
-        catch (Exception ex) when (_flow?.TryConsumeTransition(ex) is { } transition)
+        catch (Exception ex) when (_execution.Flow?.TryConsumeTransition(ex) is { } transition)
         {
             throw new EraStageTransitionException(transition);
         }
@@ -531,25 +461,8 @@ public sealed class EraRuntime : IDisposable
         }
     }
 
-    private EraRuntimeException RemapRuntimeException(string defaultFile, LuaRuntimeException ex)
-    {
-        string raw = ex.Message;
-        string mapped = raw;
-
-        // 1. 先按精准文件名匹配所有已加载模块的 SourceMap
-        foreach (var (_, sourceMap) in _sourceMaps)
-        {
-            mapped = sourceMap.RewriteErrorMessage(mapped, allowGenericChunk: false);
-        }
-
-        // 2. 若仍包含通用 chunk:line，再用当前执行文件的 SourceMap 还原
-        if (mapped == raw && _sourceMaps.TryGetValue(defaultFile, out var activeMap))
-        {
-            mapped = activeMap.RewriteErrorMessage(mapped, allowGenericChunk: true);
-        }
-
-        return new EraRuntimeException(defaultFile, mapped, raw, ex);
-    }
+    private EraRuntimeException RemapRuntimeException(string defaultFile, LuaRuntimeException ex) =>
+        new(defaultFile, _execution.Sources.MapError(defaultFile, ex.Message), ex.Message, ex);
 
     private void InstallRuntimeIntrinsics()
     {
@@ -557,7 +470,7 @@ public sealed class EraRuntime : IDisposable
         _state.Environment["__era_tick"] = new LuaFunction((ctx, _) =>
         {
             int line = ctx.HasArgument(0) ? (int)ctx.GetArgument<double>(0) : 1;
-            _sandboxGuard.Tick(line);
+            _execution.Sandbox.Tick(line);
             return new(ctx.Return());
         });
 
@@ -625,7 +538,7 @@ public sealed class EraRuntime : IDisposable
             LuaTable? argsTable = ctx.HasArgument(2) && ctx.GetArgument(2).TryRead<LuaTable>(out var t) ? t : null;
             var handler = ctx.GetArgument<LuaFunction>(3);
 
-            string? currentFile = _executingFileStack.Count > 0 ? _executingFileStack.Peek() : null;
+            string? currentFile = _execution.Sources.CurrentFile;
             Hooks.Register(attrName, funcName, argsTable, handler, currentFile);
             return new(ctx.Return());
         });
@@ -644,110 +557,15 @@ public sealed class EraRuntime : IDisposable
             return new(ctx.Return());
         });
 
-        // 模块导入（带缓存 + 沙箱虚拟文件系统边界隔离）
         _state.Environment["__era_import"] = new LuaFunction(async (ctx, ct) =>
         {
-            string modulePath = ctx.GetArgument<string>(0);
-            if (_loadingEntry is { } entry && entry.Bundle.ResolveFragment(modulePath, entry.From) is { } library)
-            {
-                if (!_moduleCache.TryGetValue(library, out var fragments))
-                    throw new InvalidDataException($"片段库 {library} 必须在 {entry.From} 之前加载。");
-                return ctx.Return(fragments);
-            }
-            string? currentFile = _executingFileStack.Count > 0 ? _executingFileStack.Peek() : null;
-            string cacheKey = modulePath;
-            string? source;
-
-            if (_fileSystem is not null)
-            {
-                string? resolved = _fileSystem.ResolveImportPath(modulePath, currentFile);
-                if (resolved is null)
-                {
-                    if (_moduleCache.TryGetValue(modulePath, out var preCached))
-                    {
-                        return ctx.Return(preCached);
-                    }
-
-                    throw new FileNotFoundException($"虚拟文件系统找不到模块 '{modulePath}'。");
-                }
-
-                cacheKey = resolved;
-                if (_moduleCache.TryGetValue(cacheKey, out var cachedVfs))
-                {
-                    return ctx.Return(cachedVfs);
-                }
-
-                source = await _fileSystem.ReadAllTextAsync(resolved, ct);
-            }
-            else
-            {
-                if (_moduleCache.TryGetValue(modulePath, out var cached))
-                {
-                    return ctx.Return(cached);
-                }
-
-                if (_moduleResolver is null)
-                {
-                    throw new InvalidOperationException($"无法解析模块 '{modulePath}'：未配置 FileSystem 或 ModuleResolver。");
-                }
-
-                source = _moduleResolver(modulePath);
-                if (source is null)
-                {
-                    throw new FileNotFoundException($"找不到 EraScript 模块 '{modulePath}'。");
-                }
-            }
-
-            LuaValue exported;
-            if (cacheKey.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
-            {
-                var rawLuaResults = await _state.DoStringAsync(source, chunkName: cacheKey, ct);
-                exported = rawLuaResults.Length > 0 ? rawLuaResults[0] : new LuaTable();
-            }
-            else
-            {
-                var (_, results) = await ExecuteSourceAsync(source, cacheKey, true, ct, strictFileSeparation: false, importing: true);
-                exported = results.Length > 0 ? results[0] : new LuaTable();
-            }
-
-            _moduleCache[cacheKey] = exported;
-            return ctx.Return(exported);
+            var exports = await _modules.ImportAsync(ctx.GetArgument<string>(0), ct);
+            return ctx.Return(exports);
         });
 
-        // 脚本包含（同步接入虚拟文件系统沙箱隔离）
         _state.Environment["__era_include"] = new LuaFunction(async (ctx, ct) =>
         {
-            string path = ctx.GetArgument<string>(0);
-            string? currentFile = _executingFileStack.Count > 0 ? _executingFileStack.Peek() : null;
-            string effectivePath = path;
-            string? source;
-
-            if (_fileSystem is not null)
-            {
-                string? resolved = _fileSystem.ResolveImportPath(path, currentFile);
-                if (resolved is null)
-                {
-                    throw new FileNotFoundException($"虚拟文件系统找不到 include 文件 '{path}'。");
-                }
-
-                effectivePath = resolved;
-                source = await _fileSystem.ReadAllTextAsync(resolved, ct);
-            }
-            else
-            {
-                if (_moduleResolver is null)
-                {
-                    throw new InvalidOperationException($"无法解析 include '{path}'：未配置 FileSystem 或 ModuleResolver。");
-                }
-
-                source = _moduleResolver(path);
-                if (source is null)
-                {
-                    throw new FileNotFoundException($"找不到 EraScript 文件 '{path}'。");
-                }
-            }
-
-            await ExecuteAsync(source, effectivePath, throwOnCompileErrors: true, ct);
+            await _modules.IncludeAsync(ctx.GetArgument<string>(0), ct);
             return ctx.Return();
         });
 
@@ -824,34 +642,7 @@ public sealed class EraRuntime : IDisposable
     public async ValueTask LoadBundleAsync(Packaging.EraBundle bundle, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(bundle);
-        foreach (var entry in bundle.Entries)
-        {
-            _sourceMaps[entry.VirtualPath] = entry.SourceMap;
-            var previous = _loadingEntry;
-            _loadingEntry = (bundle, entry.VirtualPath);
-            _executingFileStack.Push(entry.VirtualPath);
-            try
-            {
-                var retVals = await _state.DoStringAsync(entry.LuaCode, chunkName: entry.VirtualPath, ct);
-                if (entry.IsFragmentLibrary && retVals.Length > 0)
-                    _moduleCache[entry.VirtualPath] = retVals[0];
-                if (entry.FileKind == Ast.EraFileKind.Script && retVals.Length > 0)
-                {
-                    _moduleCache[entry.VirtualPath] = retVals[0];
-                    _moduleCache["./" + entry.VirtualPath] = retVals[0];
-                    _moduleCache["./" + Path.GetFileName(entry.VirtualPath)] = retVals[0];
-                }
-            }
-            catch (LuaRuntimeException ex)
-            {
-                throw RemapRuntimeException(entry.VirtualPath, ex);
-            }
-            finally
-            {
-                _loadingEntry = previous;
-                if (_executingFileStack.Count > 0) _executingFileStack.Pop();
-            }
-        }
+        await _modules.LoadBundleAsync(bundle, ct);
     }
 
     public void Dispose()

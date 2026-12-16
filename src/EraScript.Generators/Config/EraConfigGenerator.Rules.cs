@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using static EraScript.Generators.GeneratedLiterals;
 using static EraScript.Generators.GeneratorSymbols;
 
 namespace EraScript.Generators;
@@ -16,7 +17,7 @@ public sealed partial class EraConfigGenerator
         string? choices = null;
         if (shape.IsMap) rules.Add("MapValueType = " + shape.MapValEraTypeExpr);
         bool reserved = FindAttribute(property, "ConfigKey") is not null ||
-            (FirstString(FindAttribute(property, "Name")) ?? ToSnakeCase(property.Name)) == "extends";
+            FieldName(property) == "extends";
         var targets = new HashSet<string>();
         foreach (var attribute in property.GetAttributes())
         {
@@ -66,7 +67,7 @@ public sealed partial class EraConfigGenerator
         var args = attribute.ConstructorArguments;
         var values = args.Length == 1 && args[0].Kind == TypedConstantKind.Array && !args[0].IsNull
             ? args[0].Values.Select(v => v.Value as string).ToArray() : Array.Empty<string?>();
-        bool ignoreCase = GetNamedBool(attribute, "IgnoreCase", false);
+        bool ignoreCase = NamedBool(attribute, "IgnoreCase", false);
         var comparer = ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         if (values.Length == 0 || values.Any(string.IsNullOrWhiteSpace) || values.Distinct(comparer).Count() != values.Length)
         {
@@ -80,7 +81,7 @@ public sealed partial class EraConfigGenerator
 
     private static string? Reference(AttributeData attribute, FieldShape shape, HashSet<string> targets, Action<string> error)
     {
-        bool key = GetNamedBool(attribute, "MapKey", false);
+        bool key = NamedBool(attribute, "MapKey", false);
         string member = key ? "KeyReference" : "ValueReference";
         if (FirstString(attribute) is not { } target || target.Trim() != target)
             error("EraReference 需要有效的目标配置块名称。");
@@ -90,7 +91,7 @@ public sealed partial class EraConfigGenerator
             error("同一位置只能声明一个引用目标。");
         else
         {
-            bool optional = GetNamedBool(attribute, "AllowEmptyCatalog", false);
+            bool optional = NamedBool(attribute, "AllowEmptyCatalog", false);
             return $"{member} = new global::EraScript.Config.EraConfigReference({Quote(target)}, {BoolLit(optional)})";
         }
         return null;

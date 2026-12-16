@@ -201,6 +201,7 @@ public sealed class StageChoicePreview
 
 public sealed class ErcVisualDocument
 {
+    public IReadOnlyList<string> FileTags { get; set; } = [];
     public string FilePath { get; set; } = "";
     public List<string> HeaderComments { get; set; } = [];
     public List<string> Includes { get; set; } = [];
@@ -229,6 +230,7 @@ public sealed class ErcAssertItem
 
 public sealed class ErcDataBlock
 {
+    public IReadOnlyList<string> EventTags { get; set; } = [];
     public string Id { get; set; } = "";
     public string Kind { get; set; } = "chara";
     public string Key { get; set; } = "";

@@ -8,6 +8,7 @@
   "loadOrder": 10,
   "allowOverrideBaseFiles": false,
   "tags": ["chara", "kojo", "items", "scripts"],
+  "eventTags": ["茶艺"],
   "sandbox": {
     "maxStepsPerExecution": 100000,
     "timeoutMs": 3000,

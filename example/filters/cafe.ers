@@ -1,0 +1,9 @@
+@FILE_TAGS("日常")
+
+@TAGS("庆典", "茶艺")
+@Event("tea_party")
+function tea_party() {
+    return true
+}
+
+return tags_enabled("庆典", "茶艺")

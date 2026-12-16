@@ -123,6 +123,10 @@ dotnet run --project example/EraScript.Example.csproj
 
 The example runs five stages, including Lua interop and two cooperating Mods. Use `-- --interactive` after the example project path to choose dialogue options. The CLI's `check` and `pack` scan directories directly. For builds that depend on `build.ers`, run the example host or use `ers build` from the content directory.
 
+Run `dotnet run -c Release --project tests/EraScript.Performance` to measure hot reload, initial workspace indexing, cross-file references, configuration edits, open-document analysis, story parsing and compiler cache hits. See [incremental editing](docs/REFACTORING.md#增量编辑性能) for measurement boundaries and registry cache tests.
+
+Each `EraCompiler` keeps recently used successful results under two limits. `CacheCapacity` defaults to 256 entries and `CacheByteCapacity` to an estimated 64 MiB. Set either to zero to clear and disable the [single-file cache](docs/ERASCRIPT_SPEC.md#单文件编译缓存).
+
 ## Documentation
 - [docs/ERASCRIPT_SPEC.md](docs/ERASCRIPT_SPEC.md) — Language, Xmake `.erc`, `.erk`, Jai features & compiler specification
 - [docs/CSHARP_INTEROP.md](docs/CSHARP_INTEROP.md) — Bidirectional C# & `.ers` / `.erc` interop

@@ -12,14 +12,15 @@ public sealed partial class HostTypeCatalog
         IReadOnlyList<Ast.ConfigEntry>? inheritedDefaults = null,
         IReadOnlyDictionary<string, EraType>? constTypes = null)
     {
-        RegisterSchema(_host, cfg, inheritedDefaults, constTypes);
-        if (_project is not null) RegisterSchema(_project, cfg, inheritedDefaults, constTypes);
-        Interlocked.Increment(ref _version);
+        var batch = new SchemaBatch(this);
+        batch.Register(cfg, inheritedDefaults, constTypes);
+        batch.Publish();
         return this;
     }
 
     private string? RegisterSchema(CatalogSymbols symbols, Ast.ConfigDecl cfg,
-        IReadOnlyList<Ast.ConfigEntry>? inheritedDefaults, IReadOnlyDictionary<string, EraType>? constTypes)
+        IReadOnlyList<Ast.ConfigEntry>? inheritedDefaults, IReadOnlyDictionary<string, EraType>? constTypes,
+        HashSet<(CatalogSymbols Symbols, string Name)> changed)
     {
         var mergedEntries = new List<Ast.ConfigEntry>();
         if (inheritedDefaults is not null)
@@ -58,7 +59,7 @@ public sealed partial class HostTypeCatalog
                 gameMembers[k] = v;
             }
 
-            symbols.Globals["Game"] = new HostObjectType("Game", new Dictionary<string, EraType>(gameMembers, StringComparer.Ordinal));
+            changed.Add((symbols, "Game"));
             return "Game";
         }
 
@@ -83,6 +84,8 @@ public sealed partial class HostTypeCatalog
         }
         else if (kindLower == "chara" && _namedTypes.TryGetValue("Chara", out var charaType))
         {
+            // 同名全局仍按声明次序覆盖，批末发布不能盖掉后声明的角色。
+            changed.Remove((symbols, cfg.Key));
             symbols.Globals[cfg.Key] = BuildCharacterTypeWithExpressions(cfg.Key, charaType, mergedEntries);
         }
 
@@ -98,7 +101,7 @@ public sealed partial class HostTypeCatalog
             }
 
             regMembers[cfg.Key] = entryShape;
-            symbols.Globals[registryName] = new HostObjectType(registryName, new Dictionary<string, EraType>(regMembers, StringComparer.Ordinal));
+            changed.Add((symbols, registryName));
         }
 
         return registryName;

@@ -23,5 +23,6 @@
     <None Include="content\**\*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="mods\**\*" CopyToOutputDirectory="PreserveNewest" />
     <None Update="story\events.erk" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="filters\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

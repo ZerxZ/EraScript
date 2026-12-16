@@ -108,6 +108,66 @@ public sealed class GeneratorDriverTests
     }
 
     [Fact]
+    public void RegistryConflictFollowsTheDeclarationWhenItMoves()
+    {
+        const string input = """
+            [EraKojoHook("WELCOME")] public partial class HelloHook { }
+            [EraKojoHook("OTHER", Aliases = new[] { "welcome" })] public partial class IntroHook { }
+            [EraRegistry] public static partial class All { }
+            """;
+        var first = Compile(input);
+        var driver = Driver(new EraRegistryGenerator()).RunGenerators(first);
+        var before = Assert.Single(driver.GetRunResult().Diagnostics, d => d.Id == "ERAGEN007");
+        var moved = Compile("\n" + input).SyntaxTrees.Single();
+        var changed = first.ReplaceSyntaxTree(first.SyntaxTrees.Single(), moved);
+        var after = Assert.Single(driver.RunGenerators(changed).GetRunResult().Diagnostics, d => d.Id == "ERAGEN007");
+        Assert.Same(moved, after.Location.SourceTree);
+        Assert.Equal(before.Location.GetLineSpan().StartLinePosition.Line + 1,
+            after.Location.GetLineSpan().StartLinePosition.Line);
+    }
+
+    [Fact]
+    public void FieldEditInTheRegistryFileReusesTheRegistrationCode()
+    {
+        const string input = """
+            [EraConfig("kit")] public partial class Kit { public int Price { get; set; } }
+            [EraRegistry] public static partial class All { }
+            """;
+        var first = Compile(input);
+        var driver = Driver(new EraRegistryGenerator()).RunGenerators(first);
+        var changed = first.ReplaceSyntaxTree(first.SyntaxTrees.Single(),
+            Compile(input.Replace("Price", "Cost")).SyntaxTrees.Single());
+        var run = driver.RunGenerators(changed).GetRunResult();
+        Assert.Empty(run.Diagnostics);
+        var output = Assert.Single(Assert.Single(run.Results).TrackedOutputSteps.Values.SelectMany(steps => steps)
+            .SelectMany(step => step.Outputs));
+        Assert.Equal(IncrementalStepRunReason.Cached, output.Reason);
+    }
+
+    [Fact]
+    public void RegistryChangeOnlyRegeneratesGroupsThatContainTheEditedMember()
+    {
+        var roots = Compile("""
+            [EraRegistry("shop")] public static partial class Shop { }
+            [EraRegistry("story")] public static partial class Story { }
+            """);
+        var pack = Compile("""
+            [EraConfig("price"), EraRegistryGroup("shop")] public partial class Price { }
+            [EraKojoHook("OPEN"), EraRegistryGroup("story")] public partial class OpenHook { }
+            """).SyntaxTrees.Single();
+        var first = roots.AddSyntaxTrees(pack);
+        var driver = Driver(new EraRegistryGenerator()).RunGenerators(first);
+        var changed = first.ReplaceSyntaxTree(pack, CSharpSyntaxTree.ParseText(pack.ToString().Replace("Price", "Cost")));
+        var run = driver.RunGenerators(changed).GetRunResult();
+        Assert.Empty(run.Diagnostics);
+        Assert.Contains(run.GeneratedTrees, t => t.ToString().Contains("global::Cost.ConfigDescriptor"));
+        var reasons = Assert.Single(run.Results).TrackedOutputSteps.Values.SelectMany(steps => steps)
+            .SelectMany(step => step.Outputs).Select(output => output.Reason).ToArray();
+        Assert.Single(reasons, reason => reason == IncrementalStepRunReason.Cached);
+        Assert.Single(reasons, reason => reason == IncrementalStepRunReason.Modified);
+    }
+
+    [Fact]
     public void ManyModelsOnlyRegenerateTheChangedBinding()
     {
         const int count = 100;
@@ -151,6 +211,41 @@ public sealed class GeneratorDriverTests
         Assert.NotEqual(typed, after);
         Assert.Contains("Effect =", after);
         Assert.DoesNotContain(output.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void EmptyCommandOverridesUseTheSameFallbackForEmissionAndDiagnostics()
+    {
+        const string input = """
+            [EraKojoLibrary(SchemaOnly = true)] public static partial class Sound {
+                [EraName("chime"), EraKojoCommand(" ", FunctionName = "  ")]
+                public static void Ring() {}
+                [EraKojoCommand("CHIME")]
+                public static void Other() {}
+            }
+            """;
+        var result = Driver(new EraKojoGenerator(), new EraDiagnosticsGenerator())
+            .RunGenerators(Compile(input)).GetRunResult();
+        var source = Assert.Single(result.GeneratedTrees).GetText().ToString();
+        Assert.Contains("\"chime\"", source);
+        var conflict = Assert.Single(result.Diagnostics, d => d.Id == "ERAGEN007");
+        Assert.Equal("Pack.cs", conflict.Location.GetLineSpan().Path);
+        Assert.Equal(5, conflict.Location.GetLineSpan().StartLinePosition.Line);
+    }
+
+    [Fact]
+    public void RegistryUsesTheSameFallbackDirectiveAsTheCommandDescriptor()
+    {
+        const string input = """
+            [EraKojoLibrary(SchemaOnly = true)] public static partial class Sound {
+                [EraName("chime"), EraKojoCommand(" ", FunctionName = "  ")]
+                public static void Ring() {}
+            }
+            [EraKojoHook("CHIME")] public partial class BellHook { }
+            [EraRegistry] public static partial class Pack { }
+            """;
+        var result = Driver(new EraRegistryGenerator()).RunGenerators(Compile(input)).GetRunResult();
+        Assert.Single(result.Diagnostics, d => d.Id == "ERAGEN007");
     }
 
     [Fact]

@@ -1,7 +1,5 @@
 using EraScript.Ast;
 using EraScript.Diagnostics;
-using EraScript.FileSystem;
-using EraScript.Parsing;
 
 namespace EraScript.Semantics;
 
@@ -34,7 +32,7 @@ public sealed partial class EraTypeChecker
             IfExpr ifExpr => CheckIfExpr(ifExpr, scope),
             SwitchExpr sw => CheckSwitch(sw, scope),
             WithCopyExpr withCopy => CheckWithCopy(withCopy, scope),
-            MemberExpr mem => CheckMember(mem, scope),
+            MemberExpr mem => CheckMember(mem, CheckExpr(mem.Target, scope)),
             IndexExpr idx => CheckIndex(idx, scope),
             SliceExpr slice => CheckSlice(slice, scope),
             CallExpr call => CheckCall(call, scope),
@@ -43,11 +41,12 @@ public sealed partial class EraTypeChecker
             _ => EraType.Any,
         };
 
-        if (!_suppressDiagnostics)
-        {
-            _exprTypes[expr] = result;
-        }
+        return RecordExpressionType(expr, result);
+    }
 
+    private EraType RecordExpressionType(EraExpr expr, EraType result)
+    {
+        if (!_suppressDiagnostics) _exprTypes[expr] = result;
         return result;
     }
 
@@ -439,39 +438,6 @@ public sealed partial class EraTypeChecker
         var t = CheckBlockAsExpr(ifExpr.ThenBranch, new Scope(scope));
         var f = CheckBlockAsExpr(ifExpr.ElseBranch, new Scope(scope));
         return MergeTypes(t, f);
-    }
-
-    private EraType CheckBlockAsExpr(BlockStmt block, Scope scope)
-    {
-        var returns = new List<EraType>();
-        _returnTypeCollectors.Push(returns);
-        EraType last = EraType.Void;
-        try
-        {
-            for (int i = 0; i < block.Statements.Count; i++)
-            {
-                var s = block.Statements[i];
-                if (i == block.Statements.Count - 1 && s is ExprStmt es)
-                {
-                    last = CheckExpr(es.Expression, scope);
-                }
-                else
-                {
-                    CheckStmt(s, scope, null);
-                }
-            }
-        }
-        finally
-        {
-            _returnTypeCollectors.Pop();
-        }
-
-        if (returns.Count > 0)
-        {
-            return MergeReturnTypes(returns);
-        }
-
-        return last;
     }
 
     private EraType CheckSwitch(SwitchExpr sw, Scope scope)

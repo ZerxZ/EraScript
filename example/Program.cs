@@ -19,6 +19,11 @@ internal static class Program
     private static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
+        if (args.Contains("--filters"))
+        {
+            await CafeContentFilters.RunAsync();
+            return 0;
+        }
         bool interactive = args.Any(a => a.Equals("--interactive", StringComparison.OrdinalIgnoreCase) || a == "-i");
         if (args.Contains("--events"))
         {
@@ -449,6 +454,7 @@ internal static class Program
             discovered,
             new EraModLoadOptions
             {
+                EventFilter = rt.EventFilter,
                 CurrentGameVersion = "0.2.0",
                 AllowModOverrides = true,
                 BaseFileFilter = vpath =>

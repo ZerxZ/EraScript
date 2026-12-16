@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using EraScript.Ast;
+using EraScript.Attributes;
 using EraScript.Lsp.Protocol;
 using EraScript.Semantics;
 using static EraScript.Lsp.Services.LspPresentation;
@@ -126,6 +127,14 @@ internal sealed class ScriptCompletions(EraLspWorkspace workspace, ScriptTypeRes
                 LspInsertTextFormat.Snippet,
                 FilterText: d.Name)).ToList();
 
+            foreach (var directive in doc.Catalog.KojoCatalog.ControlDirectives)
+            {
+                if (directive.Kind is not (EraKojoDirectiveKind.EventTags or EraKojoDirectiveKind.FileTags)) continue;
+                string label = "@" + directive.Name;
+                items.Add(new(label, LspCompletionItemKind.Keyword, directive.Detail,
+                    MakeDoc(directive.Documentation), directive.SnippetWithoutAt, LspInsertTextFormat.Snippet,
+                    FilterText: label));
+            }
             foreach (var h in doc.Catalog.KojoCatalog.Hooks)
             {
                 if (!h.IncludeInScriptDecorators) continue;

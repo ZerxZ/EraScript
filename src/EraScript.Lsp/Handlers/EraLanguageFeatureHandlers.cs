@@ -85,11 +85,12 @@ internal sealed class EraReferencesHandler(
 {
     public override Task<LocationContainer?> Handle(ReferenceParams request, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var doc = workspace.AnalyzeDocument(request.TextDocument.Uri.ToNormalizedUriString());
         if (doc is null) return Task.FromResult<LocationContainer?>(null);
 
         bool includeDecl = request.Context?.IncludeDeclaration ?? true;
-        var refs = features.GetReferences(doc, request.Position.ToDomain(), includeDecl).Select(r => r.ToOmni());
+        var refs = features.GetReferences(doc, request.Position.ToDomain(), includeDecl, cancellationToken).Select(r => r.ToOmni());
         return Task.FromResult<LocationContainer?>(new LocationContainer(refs));
     }
 
@@ -107,10 +108,11 @@ internal sealed class EraRenameHandler(
 {
     public override Task<WorkspaceEdit?> Handle(RenameParams request, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var doc = workspace.AnalyzeDocument(request.TextDocument.Uri.ToNormalizedUriString());
         if (doc is null) return Task.FromResult<WorkspaceEdit?>(null);
 
-        var edit = features.RenameSymbol(doc, request.Position.ToDomain(), request.NewName);
+        var edit = features.RenameSymbol(doc, request.Position.ToDomain(), request.NewName, cancellationToken);
         return Task.FromResult(edit?.ToOmni());
     }
 
@@ -333,23 +335,13 @@ internal sealed class EraDidChangeConfigurationHandler(EraLspWorkspace workspace
 
 internal sealed class EraDidChangeWorkspaceFoldersHandler(EraLspWorkspace workspace, EraDiagnosticPublisher diagnostics) : DidChangeWorkspaceFoldersHandlerBase
 {
-    public override Task<Unit> Handle(DidChangeWorkspaceFoldersParams request, CancellationToken cancellationToken)
+    public override async Task<Unit> Handle(DidChangeWorkspaceFoldersParams request, CancellationToken cancellationToken)
     {
-        var current = new List<string>(workspace.GetWorkspaceRoots());
-        foreach (var rem in request.Event.Removed)
-        {
-            string path = EraLspWorkspace.UriToFilePath(rem.Uri.ToNormalizedUriString());
-            current.RemoveAll(c => string.Equals(c, path, StringComparison.OrdinalIgnoreCase));
-        }
-
-        foreach (var add in request.Event.Added)
-        {
-            current.Add(add.Uri.ToNormalizedUriString());
-        }
-
-        workspace.SetWorkspaceRoots(current);
-        diagnostics.Refresh(workspace.OpenEraFiles());
-        return Unit.Task;
+        if (await workspace.ChangeFoldersAsync(
+            request.Event.Removed.Select(folder => folder.Uri.ToNormalizedUriString()),
+            request.Event.Added.Select(folder => folder.Uri.ToNormalizedUriString()), cancellationToken).ConfigureAwait(false))
+            diagnostics.Refresh(workspace.OpenEraFiles());
+        return Unit.Value;
     }
 
     protected override DidChangeWorkspaceFolderRegistrationOptions CreateRegistrationOptions(
@@ -358,11 +350,11 @@ internal sealed class EraDidChangeWorkspaceFoldersHandler(EraLspWorkspace worksp
 
 internal sealed class EraDidChangeWatchedFilesHandler(EraLspWorkspace workspace, EraDiagnosticPublisher diagnostics) : DidChangeWatchedFilesHandlerBase
 {
-    public override Task<Unit> Handle(DidChangeWatchedFilesParams request, CancellationToken cancellationToken)
+    public override async Task<Unit> Handle(DidChangeWatchedFilesParams request, CancellationToken cancellationToken)
     {
         var uris = request.Changes.Select(change => change.Uri.ToNormalizedUriString());
-        diagnostics.Refresh(workspace.ApplyDiskChanges(uris));
-        return Unit.Task;
+        diagnostics.Refresh(await workspace.ApplyDiskChangesAsync(uris, cancellationToken).ConfigureAwait(false));
+        return Unit.Value;
     }
 
     protected override DidChangeWatchedFilesRegistrationOptions CreateRegistrationOptions(

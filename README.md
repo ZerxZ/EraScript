@@ -235,6 +235,8 @@ chara("aria")
 
 给[整份剧本](example/story/letters.erk)打标签，在文件开头写 `@FILE_TAGS("NTR")`。给[单个段落](example/story/events.erk)打标签，在 `@KOJO` 上方写 `@TAGS("纯爱", "日常")`。宿主用 `vm.EventFilter.SetEnabled("NTR", false)` 关闭标签。运行 `dotnet run --project example -- --events -i` 可以现场切换标签，见[事件过滤规则](docs/ERASCRIPT_SPEC.md#事件标签与玩家偏好)。
 
+[脚本](example/filters/cafe.ers)也支持 `@FILE_TAGS` 和函数上的 `@TAGS`，条件分支可以调用 `tags_enabled("纯爱")`。[配置](example/filters/cafe.erc)用 `set_file_tags("日常")` 限制整份文件，用 `set_event_tags("庆典")` 限制单个实体。给[整个 Mod](docs/MODDING_AND_SECURITY.md#按玩家偏好筛选-mod)设限时，在 `mod.erc` 里用 `set_event_tags`，或在 `mod.json` 里写 `eventTags`。运行 `dotnet run --project example -- --filters` 比较四组偏好。
+
 ## 项目结构
 
 单文件、工作台和热重载共用[文件分析](src/EraScript/Compilation/FileAnalyzer.cs)和 [Lua 发射](src/EraScript/Compilation/FileAnalysis.cs)。`CheckAsync` 保留内存事件，禁用工作台写盘。热重载从磁盘复用 Lua 时仍执行配置校验并返回类型和翻译词条。
@@ -283,6 +285,7 @@ EraScript/
 │   ├── EraScript.Runtime.NuLua/          # NuLua (Lua 5.4 / Luau) 统一原生异步沙箱后端
 │   ├── EraScript.Runtime.MoonSharp/      # 纯 C# MoonSharp 裸机沙箱后端
 └── tests/
+    ├── EraScript.Performance/            # 热重载、语言服务、剧本解析与编译缓存测量
     └── EraScript.Tests/                  # xUnit 端到端测试（编译器、Xmake DSL、协程调度、零反射序列化、VFS 与双 Mod 沙箱、DAG 热重载、ers CLI、Formatter、LSP、EraDebugger+DAP、EraBundle、跨 4 大 VM 后端）
 ```
 
@@ -300,6 +303,10 @@ dotnet test tests/EraScript.Tests/EraScript.Tests.csproj
 dotnet run --project src/EraScript.Cli -- check example/content/data
 dotnet run --project example/EraScript.Example.csproj
 ```
+
+用 `dotnet run -c Release --project tests/EraScript.Performance` 测量热重载、工作区首次索引、跨文件引用查找、配置编辑、打开文档的语义分析、大型剧本解析与编译缓存命中开销。测量范围与生成器缓存验证见[增量编辑性能](docs/REFACTORING.md#增量编辑性能)。
+
+每个 `EraCompiler` 实例按最近使用顺序缓存成功结果。`CacheCapacity` 默认 256 条，`CacheByteCapacity` 默认按 64 MiB 估算，任一上限设为 0 即停用。详见[单文件编译缓存](docs/ERASCRIPT_SPEC.md#单文件编译缓存)。
 
 ### 2. 使用默认 `LuaCSharp` 后端（支持零 `await` 异步挂起）
 
@@ -333,6 +340,8 @@ var (_, r2) = await moonEngine.ExecuteAsync("const x = 42; return x", "demo.ers"
 ```
 
 ---
+
+`EraRuntime` 和 `EraEngine` 共用[运行时规则](docs/REFACTORING.md#4-运行时与后端)。同优先级事件按注册顺序触发。使用工作台预编译模块时，可将 `ExecuteCompiledAsync` 返回的导出表交给 `RegisterModule`。热重载时用 `InvalidateModule` 清理旧导出，再依次安装变更模块和引用方。见[卸载与安装示例](docs/MODDING_AND_SECURITY.md#卸载与安装)。
 
 ## 文档导航
 

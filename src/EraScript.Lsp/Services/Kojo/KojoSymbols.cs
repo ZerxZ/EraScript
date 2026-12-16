@@ -65,6 +65,9 @@ internal static class KojoSymbols
 
     internal static CallSignature? Signature(EraKojoCatalog catalog, string name)
     {
+        if (catalog.ControlsByName.TryGetValue(name, out var control) &&
+            control.Kind is EraKojoDirectiveKind.EventTags or EraKojoDirectiveKind.FileTags)
+            return new("@" + name, Parsing.ContentTagSyntax.Signature, control.Documentation);
         if (Hook(catalog, name) is { } hook)
             return new("@" + name, hook.Signature, hook.Documentation,
                 hook.Parameters.Select(p => p.Documentation).ToArray());

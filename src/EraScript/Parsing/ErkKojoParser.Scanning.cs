@@ -25,17 +25,19 @@ public static partial class ErkKojoParser
 
     internal static List<SourceLine> SplitLines(string source)
     {
-        var normalized = source.Replace("\r\n", "\n").Replace('\r', '\n');
-        var rawParts = normalized.Split('\n');
-        var list = new List<SourceLine>(rawParts.Length);
-        for (int i = 0; i < rawParts.Length; i++)
+        // 仅 CR、LF 和 CRLF 是剧本换行。保留末尾空行和用于源码定位的原始缩进。
+        var lines = new List<SourceLine>(source.AsSpan().Count('\n') + 1);
+        int start = 0;
+        while (true)
         {
-            string raw = rawParts[i];
-            int indent = MeasureIndent(raw);
-            list.Add(new SourceLine(i + 1, indent, raw, raw.Trim()));
+            int offset = source.AsSpan(start).IndexOfAny('\r', '\n');
+            int end = offset < 0 ? source.Length : start + offset;
+            string raw = source[start..end];
+            lines.Add(new SourceLine(lines.Count + 1, MeasureIndent(raw), raw, raw.Trim()));
+            if (end == source.Length) return lines;
+            start = end + 1;
+            if (source[end] == '\r' && start < source.Length && source[start] == '\n') start++;
         }
-
-        return list;
     }
 
     private static void SkipBlankAndComments(ParserState state)
@@ -212,7 +214,7 @@ public static partial class ErkKojoParser
             while (nameEnd < trimmed.Length && IsIdentChar(trimmed[nameEnd])) nameEnd++;
             string name = trimmed[nameStart..nameEnd];
 
-            if (rules.IsNonHookDirectiveName(name) && !IsTagDirective(rules, name))
+            if (rules.IsNonHookDirectiveName(name) && !ContentTagSyntax.IsTagDirective(rules, name))
             {
                 return false;
             }
@@ -382,8 +384,8 @@ public static partial class ErkKojoParser
         return index;
     }
 
-    private static string TrimLeadingSingleSpace(string s) =>
-        s.Length > 0 && s[0] == ' ' ? s[1..] : s;
+    private static string TextAfterSeparator(string line, int start) =>
+        start < line.Length && line[start] == ' ' ? line[(start + 1)..] : line[start..];
 
     private static bool IsIdentStart(char c) => c == '_' || char.IsLetter(c);
     private static bool IsIdentChar(char c) => c == '_' || char.IsLetterOrDigit(c);

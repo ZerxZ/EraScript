@@ -8,6 +8,24 @@ namespace EraScript.Tests;
 
 public sealed class CompilationPipelineTests
 {
+    [Fact]
+    public void CacheKeysPreserveExactEditorTextIncludingIncompleteSurrogatePairs()
+    {
+        var compiler = new EraCompiler();
+        const string fragment = "return \"店长\uD83D\"";
+        const string replacement = "return \"店长\uFFFD\"";
+        var partial = compiler.Compile(fragment);
+        Assert.True(partial.Success);
+        var other = compiler.Compile(replacement);
+        Assert.NotSame(partial, other);
+        AssertEquivalent(compiler.Compile(replacement, useCache: false), other);
+        Assert.Same(partial, compiler.Compile(new string(fragment.AsSpan())));
+        Assert.NotSame(partial, compiler.Compile(fragment, "other.ers"));
+        Assert.NotSame(partial, compiler.Compile(fragment, emitOptions: new(EmitLuaAnnotations: true)));
+        compiler.ClearCache();
+        Assert.NotSame(partial, compiler.Compile(fragment));
+    }
+
     private static void AssertEquivalent(EraCompileResult expected, EraCompileResult actual)
     {
         Assert.Equal(expected.Success, actual.Success);

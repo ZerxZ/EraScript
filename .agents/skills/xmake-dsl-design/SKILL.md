@@ -105,6 +105,10 @@ chara("aria")
 
 The character fragment expects definitions for all referenced talents. Add the defaults file to the workspace along with the character. Single-file parsing cannot discover ancestor templates.
 
+### Player preferences
+
+Put `set_file_tags("daily")` before every other declaration to gate a complete `.erc` file. Put `set_event_tags("tea", "festival")` once inside an entity or a `mod(...)` block to add local requirements. Use literal strings. Keep ordinary `set_tags` and `add_tags` for data categories. The structural verbs do not create data fields. Effective restrictions include inherited entities and applicable tagged default templates. For static readers, use `result.GetVisibleConfigs(vm.EventFilter)` after the workspace build.
+
 ### Extend a schema
 
 Use `[EraConfig]` on the host model, `[EraConfigField]` for symbolic or collection behavior, `[EraConfigCompositeVerb]` for a multi-field update and `[EraConfigMapVerb]` for an individual map entry. Apply `RegisterToCatalog` before parsing. Check both AST hydration and completion against the same descriptor. For `mod.erc`, pass plain IDs to `add_dependencies`. Structured dependency requirements belong in `mod.json`.

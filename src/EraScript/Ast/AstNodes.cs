@@ -18,9 +18,11 @@ public sealed record EraScriptFile(
     internal IReadOnlyList<KojoAliasSite> KojoAliases { get; init; } = [];
     public IReadOnlyList<KojoLocal> KojoLocals { get; init; } = [];
     /// <summary>整个文件必须满足的标签，包括没有钩子的开场与静态文本。</summary>
-    public IReadOnlyList<string> KojoFileTags { get; init; } = [];
-    /// <summary>文件和各段落、随机分支、选项声明的全部标签，供设置菜单使用。</summary>
-    public IReadOnlyList<string> KojoEventTags { get; init; } = [];
+    public IReadOnlyList<string> FileTags { get; init; } = [];
+    public IReadOnlyList<string> KojoFileTags { get => FileTags; init => FileTags = value; }
+    /// <summary>文件、函数、配置、剧本段落和分支涉及的全部内容标签，供设置菜单使用。</summary>
+    public IReadOnlyList<string> EventTags { get; init; } = [];
+    public IReadOnlyList<string> KojoEventTags { get => EventTags; init => EventTags = value; }
     internal IReadOnlyList<KojoCondition> KojoConditions { get; init; } = [];
     internal bool HasKojoChoices { get; init; }
     public bool IsFragmentLibrary { get; init; }
@@ -115,7 +117,10 @@ public sealed record ConfigEntry(
     string Key,
     EraExpr Value,
     SourceSpan Span,
-    string? TargetKind = null);
+    string? TargetKind = null)
+{
+    internal IReadOnlyList<string> DefaultTags { get; init; } = [];
+}
 
 public sealed record DefaultsDecl(
     IReadOnlyList<ConfigEntry> Entries,
@@ -132,6 +137,8 @@ public sealed record ConfigDecl(
 {
     // 块跨度覆盖整条声明。重命名只需要第一个实参的原始位置。
     internal SourceSpan? KeySpan { get; init; }
+    internal IReadOnlyList<string> DeclaredEventTags { get; init; } = [];
+    public IReadOnlyList<string> EventTags { get; init; } = [];
 }
 
 public sealed record FunctionDecl(

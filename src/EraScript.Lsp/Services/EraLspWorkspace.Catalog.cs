@@ -23,7 +23,7 @@ public sealed partial class EraLspWorkspace
         Entities.RegisterSymbols(catalog);
 
         // 3. 注入工作区 C# [EraModule] / [EraGlobal] / [EraHostType] 绑定
-        _hostIndex.RegisterMissing(catalog);
+        _project.Host.RegisterMissing(catalog);
 
         // 4. 向上查找最近的 .luarc.json 并加载原生 Lua 生态类型（支持 lua_interop 示例等）
         string? nearestLuaRc = FindNearestLuaRc(filePath);
@@ -40,7 +40,7 @@ public sealed partial class EraLspWorkspace
         }
 
         // 5. 加载工作区自动生成的 *.meta.lua
-        foreach (string metaPath in _workspaceMetaLuaFiles)
+        foreach (string metaPath in _project.MetaLuaFiles)
         {
             try
             {
@@ -66,7 +66,7 @@ public sealed partial class EraLspWorkspace
         }
 
         // 6.6 应用嵌入式宿主注入的自定义配置块/模块（如 [EraConfig] 生成的 RegisterToCatalog）
-        ConfigureHostCatalog(catalog, ConfigSchema(filePath));
+        _project.ConfigureHostCatalog(catalog, _project.ConfigSchema(filePath, _externalModules, _openDocuments));
         Entities.RegisterInferredKinds(filePath, catalog);
 
         // 7. 按需补齐通用舞台全局函数签名（由 [EraKojoLibrary] EraCommonStageCommands 单点真源提供）
@@ -178,7 +178,7 @@ public sealed partial class EraLspWorkspace
                 return candidate;
             }
 
-            if (_rootFolders.Any(r => dir.Equals(r, StringComparison.OrdinalIgnoreCase)))
+            if (_project.Roots.Any(r => dir.Equals(r, StringComparison.OrdinalIgnoreCase)))
             {
                 break;
             }

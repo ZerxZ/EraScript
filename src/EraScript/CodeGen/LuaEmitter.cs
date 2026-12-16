@@ -120,6 +120,10 @@ public sealed partial class LuaEmitter
 
         try
         {
+            // 脚本模块和配置按加载时的偏好安装，先于导入、初始化和注册。
+            // 返回空导出表，允许导入方在使用可选模块之前检查同一开关。
+            if (file.FileKind != EraFileKind.Kojo && file.FileTags.Count > 0)
+                WriteLine($"if not {EmitEventTagCheck(file.FileTags)} then return {{}} end");
             if (file.HasKojoChoices) EmitKojoChoiceHandler();
             var declarations = _fileKind == EraFileKind.Kojo
                 ? BindKojoSections(file)

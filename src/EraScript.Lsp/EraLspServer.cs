@@ -59,7 +59,7 @@ public static class EraLspServer
                 .WithHandler<EraDidChangeConfigurationHandler>()
                 .WithHandler<EraDidChangeWorkspaceFoldersHandler>()
                 .WithHandler<EraDidChangeWatchedFilesHandler>()
-                .OnInitialize((_, request, _) =>
+                .OnInitialize(async (_, request, token) =>
                 {
                     var roots = new List<string>();
                     if (request.WorkspaceFolders is not null)
@@ -82,17 +82,16 @@ public static class EraLspServer
                     }
 #pragma warning restore CS0618
 
-                    if (roots.Count > 0)
-                    {
-                        ws.SetWorkspaceRoots(roots);
-                    }
-
+                    // 首次扫描就使用客户端提供的角色类别与挂载，避免按默认目录扫描后立即重建。
                     if (request.InitializationOptions is JObject initObj)
                     {
                         EraDidChangeConfigurationHandler.ApplySettingsFromJObject(ws, initObj);
                     }
 
-                    return Task.CompletedTask;
+                    if (roots.Count > 0)
+                    {
+                        await ws.SetWorkspaceRootsAsync(roots, token).ConfigureAwait(false);
+                    }
                 });
         }, cancellationToken);
     }

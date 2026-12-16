@@ -32,6 +32,7 @@ internal sealed class ConfigDependencies
 
     public void Link(string consumer, CatalogReads reads, InvalidationGraph changes)
     {
+        changes.ClearObservedInputs(consumer);
         foreach (string name in reads.Globals)
             if (_globals.TryGetValue(name, out var sources)) LinkSources(sources);
         if (reads.UsesFlags) LinkSources(_flags);
@@ -41,7 +42,7 @@ internal sealed class ConfigDependencies
         {
             foreach (string path in paths)
                 if (!path.Equals(consumer, StringComparison.OrdinalIgnoreCase))
-                    changes.AddDependent(path, consumer);
+                    changes.AddObservedInput(consumer, path);
         }
     }
 }

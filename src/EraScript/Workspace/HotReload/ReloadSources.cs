@@ -8,8 +8,10 @@ internal sealed class ReloadSources(Action<string> markChanged)
 {
     internal sealed class TrackedUnit(string path, string source)
     {
+        private string? _sourceHash;
+        public string Path { get; } = path;
         public string Source { get; } = source;
-        public string SourceHash { get; } = LuaOutputCache.SourceHash(path, source);
+        public string SourceHash => _sourceHash ??= LuaOutputCache.SourceHash(Path, Source);
         public ParsedSource? Parsed { get; set; }
         public CatalogReads? Reads { get; set; }
         public EraCompileResult? Compiled { get; set; }
@@ -31,7 +33,7 @@ internal sealed class ReloadSources(Action<string> markChanged)
         string path = SourcePaths.Normalize(virtualPath);
         if (_units.TryGetValue(path, out var existing) && existing.Source == source) return;
         _removed.Remove(path);
-        _units[path] = new(path, source);
+        _units[path] = new(existing?.Path ?? path, source);
         markChanged(path);
     }
 

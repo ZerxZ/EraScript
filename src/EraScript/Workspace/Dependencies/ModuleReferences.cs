@@ -9,7 +9,8 @@ internal readonly record struct SourceDependency(string Consumer, string Depende
 /// <summary>解析项目内的文件引用。前序批次的导出可绑定，但不参与本批次排序。</summary>
 internal sealed class ModuleReferences
 {
-    private readonly Dictionary<ImportDecl, string> _imports = new(ReferenceEqualityComparer.Instance);
+    // 正文编辑会创建新的 ImportDecl。解析目标由使用方路径和原始模块名决定。
+    private readonly Dictionary<(string Consumer, string Specifier), string> _imports = [];
     private readonly List<SourceDependency> _dependencies = [];
     public IReadOnlyList<SourceDependency> Dependencies => _dependencies;
 
@@ -33,17 +34,12 @@ internal sealed class ModuleReferences
 
             foreach (var declaration in ast.Declarations)
             {
-                string? specifier = declaration switch
-                {
-                    ImportDecl import => import.ModulePath,
-                    IncludeDecl include => include.Path,
-                    _ => null,
-                };
+                string? specifier = Specifier(declaration);
                 if (specifier is null) continue;
                 string? resolved = SourcePaths.Resolve(file.Path, specifier, known);
                 if (resolved is null) continue;
 
-                if (declaration is ImportDecl binding) references._imports[binding] = resolved;
+                if (declaration is ImportDecl) references._imports[(ast.FilePath, specifier)] = resolved;
                 if (batchPaths.Contains(resolved))
                     references._dependencies.Add(new(file.Path, resolved, declaration.Span));
             }
@@ -51,6 +47,13 @@ internal sealed class ModuleReferences
 
         return references;
     }
+
+    internal static string? Specifier(EraDecl declaration) => declaration switch
+    {
+        ImportDecl import => import.ModulePath,
+        IncludeDecl include => include.Path,
+        _ => null,
+    };
 
     /// <summary>导入绑定沿用建立依赖边时选中的路径。仅在工作台中允许从挂载点补充外部模块。</summary>
     public Dictionary<string, EraModuleExports> BindImports(EraScriptFile file,
@@ -60,7 +63,7 @@ internal sealed class ModuleReferences
         var imports = new Dictionary<string, EraModuleExports>(StringComparer.OrdinalIgnoreCase);
         foreach (var import in file.Declarations.OfType<ImportDecl>())
         {
-            if (_imports.TryGetValue(import, out var path) && findExports(path) is { } exports)
+            if (_imports.TryGetValue((file.FilePath, import.ModulePath), out var path) && findExports(path) is { } exports)
             {
                 imports[import.ModulePath] = exports;
                 imports[path] = exports;

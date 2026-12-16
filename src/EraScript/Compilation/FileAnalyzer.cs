@@ -49,9 +49,16 @@ internal sealed class FileAnalyzer(HostTypeCatalog catalog, EraDiagnosticOptions
         var (entries, localizationDiagnostics) = ParaTranzExtractor.Extract(file, types, catalog);
         reported.AddRange(types.Diagnostics);
         reported.AddRange(localizationDiagnostics);
-        config ??= new ResolvedConfig([], EraConfigInheritance.ResolveFile(file, reported.Add));
+        if (config is null)
+        {
+            var inheritance = new EraConfigInheritance();
+            config = new ResolvedConfig([], inheritance.ResolveFile(file, reported.Add), inheritance.BaseTags);
+        }
         if (file.FileKind == EraFileKind.Config)
+        {
+            file = ConfigContentTags.Apply(file, config.Defaults, config.BaseTags);
             EraConfigValidation.ValidateFile(file, catalog.ConfigDesugarCatalog, config.Defaults, config.Bases, reported.Add);
+        }
 
         return new(file, types, diagnostics.Filter(reported), entries, config);
     }

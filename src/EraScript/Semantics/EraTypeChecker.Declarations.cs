@@ -108,175 +108,133 @@ public sealed partial class EraTypeChecker
             {
                 case InterfaceDecl iface:
                 {
-                    var tps = PushTypeParams(iface.TypeParameters);
-                    try
+                    using var typeScope = EnterTypeParameters(iface.TypeParameters);
+                    var methods = new Dictionary<string, FunctionType>(StringComparer.Ordinal);
+                    foreach (var m in iface.Methods)
                     {
-                        var methods = new Dictionary<string, FunctionType>(StringComparer.Ordinal);
-                        foreach (var m in iface.Methods)
-                        {
-                            var mtps = PushTypeParams(m.TypeParameters);
-                            try
-                            {
-                                var ps = m.Parameters.Select(p => (p.Name, ResolveParamType(p, globalScope), p.DefaultValue is not null || p.IsParams)).ToArray();
-                                var varElem = ExtractVariadicElementType(m.Parameters, ps, validatePosition: true);
-                                methods[m.Name] = new FunctionType(ps, ResolveTypeRef(m.ReturnType, EraType.Void), mtps, VariadicElementType: varElem);
-                            }
-                            finally
-                            {
-                                PopTypeParams(mtps);
-                            }
-                        }
+                        using var methodTypes = EnterTypeParameters(m.TypeParameters);
+                        var ps = m.Parameters.Select(p => (p.Name, ResolveParamType(p, globalScope), p.DefaultValue is not null || p.IsParams)).ToArray();
+                        var varElem = ExtractVariadicElementType(m.Parameters, ps, validatePosition: true);
+                        methods[m.Name] = new FunctionType(ps, ResolveTypeRef(m.ReturnType, EraType.Void), methodTypes?.Parameters, VariadicElementType: varElem);
+                    }
 
-                        _interfaces[iface.Name] = new InterfaceType(iface.Name, methods, tps);
-                    }
-                    finally
-                    {
-                        PopTypeParams(tps);
-                    }
+                    _interfaces[iface.Name] = new InterfaceType(iface.Name, methods, typeScope?.Parameters);
 
                     break;
                 }
                 case RecordDecl rec:
                 {
-                    var tps = PushTypeParams(rec.TypeParameters);
-                    try
+                    using var typeScope = EnterTypeParameters(rec.TypeParameters);
+                    var fields = new Dictionary<string, EraType>(StringComparer.Ordinal);
+                    var ctorParams = new List<(string, EraType, bool)>();
+                    foreach (var f in rec.Fields)
                     {
-                        var fields = new Dictionary<string, EraType>(StringComparer.Ordinal);
-                        var ctorParams = new List<(string, EraType, bool)>();
-                        foreach (var f in rec.Fields)
+                        var ft = ResolveParamType(f, globalScope);
+                        fields[f.Name] = ft;
+                        ctorParams.Add((f.Name, ft, f.DefaultValue is not null));
+                        if (f.Type is null && ft != EraType.Any)
                         {
-                            var ft = ResolveParamType(f, globalScope);
-                            fields[f.Name] = ft;
-                            ctorParams.Add((f.Name, ft, f.DefaultValue is not null));
-                            if (f.Type is null && ft != EraType.Any)
-                            {
-                                RecordHint($"{rec.Name}.{f.Name}", ft, TypeHintKind.Field, f.Span);
-                            }
+                            RecordHint($"{rec.Name}.{f.Name}", ft, TypeHintKind.Field, f.Span);
                         }
+                    }
 
-                        var recType = new RecordType(rec.Name, fields, tps);
-                        _records[rec.Name] = recType;
-                        globalScope.Define(rec.Name, new FunctionType(ctorParams, recType, tps), isConst: true);
-                    }
-                    finally
-                    {
-                        PopTypeParams(tps);
-                    }
+                    var recType = new RecordType(rec.Name, fields, typeScope?.Parameters);
+                    _records[rec.Name] = recType;
+                    globalScope.Define(rec.Name, new FunctionType(ctorParams, recType, typeScope?.Parameters), isConst: true);
 
                     break;
                 }
                 case ClassDecl cls:
                 {
-                    var tps = PushTypeParams(cls.TypeParameters);
-                    try
+                    using var typeScope = EnterTypeParameters(cls.TypeParameters);
+                    var members = new Dictionary<string, ClassMemberInfo>(StringComparer.Ordinal);
+                    foreach (var p in cls.PrimaryCtorParams)
                     {
-                        var members = new Dictionary<string, ClassMemberInfo>(StringComparer.Ordinal);
-                        foreach (var p in cls.PrimaryCtorParams)
+                        var pt = ResolveParamType(p, globalScope);
+                        members[p.Name] = new ClassMemberInfo(p.Name, pt, false, false, p.IsReadOnly, p.AccessModifier == "private", false);
+                        if (p.Type is null && pt != EraType.Any)
                         {
-                            var pt = ResolveParamType(p, globalScope);
-                            members[p.Name] = new ClassMemberInfo(p.Name, pt, false, false, p.IsReadOnly, p.AccessModifier == "private", false);
-                            if (p.Type is null && pt != EraType.Any)
+                            RecordHint($"{cls.Name}.{p.Name}", pt, TypeHintKind.Field, p.Span);
+                        }
+                    }
+
+                    foreach (var m in cls.Members)
+                    {
+                        switch (m)
+                        {
+                            case ClassFieldMember f:
                             {
-                                RecordHint($"{cls.Name}.{p.Name}", pt, TypeHintKind.Field, p.Span);
+                                var ft = f.Type is not null
+                                    ? ResolveTypeRef(f.Type)
+                                    : (f.Initializer is not null ? InferSpeculativeExpr(f.Initializer, globalScope) : EraType.Any);
+                                members[f.Name] = new ClassMemberInfo(
+                                    f.Name,
+                                    ft,
+                                    false,
+                                    false,
+                                    f.IsReadOnly,
+                                    f.Access == "private",
+                                    f.IsStatic);
+                                break;
+                            }
+                            case ClassPropertyMember prop:
+                                members[prop.Name] = new ClassMemberInfo(
+                                    prop.Name,
+                                    ResolveTypeRef(prop.Type),
+                                    false,
+                                    true,
+                                    true,
+                                    prop.Access == "private",
+                                    prop.IsStatic);
+                                break;
+                            case ClassMethodMember method:
+                            {
+                                using var methodTypes = EnterTypeParameters(method.TypeParameters);
+                                var ps = method.Parameters.Select(p => (p.Name, ResolveParamType(p, globalScope), p.DefaultValue is not null || p.IsParams)).ToArray();
+                                var varElem = ExtractVariadicElementType(method.Parameters, ps, validatePosition: false);
+                                var ret = method.ReturnType is not null ? ResolveTypeRef(method.ReturnType) : EraType.Any;
+                                var fnType = new FunctionType(ps, ret, methodTypes?.Parameters, VariadicElementType: varElem);
+                                members[method.Name] = new ClassMemberInfo(
+                                    method.Name,
+                                    fnType,
+                                    true,
+                                    false,
+                                    true,
+                                    method.Access == "private",
+                                    method.IsStatic);
+
+                                break;
                             }
                         }
-
-                        foreach (var m in cls.Members)
-                        {
-                            switch (m)
-                            {
-                                case ClassFieldMember f:
-                                {
-                                    var ft = f.Type is not null
-                                        ? ResolveTypeRef(f.Type)
-                                        : (f.Initializer is not null ? InferSpeculativeExpr(f.Initializer, globalScope) : EraType.Any);
-                                    members[f.Name] = new ClassMemberInfo(
-                                        f.Name,
-                                        ft,
-                                        false,
-                                        false,
-                                        f.IsReadOnly,
-                                        f.Access == "private",
-                                        f.IsStatic);
-                                    break;
-                                }
-                                case ClassPropertyMember prop:
-                                    members[prop.Name] = new ClassMemberInfo(
-                                        prop.Name,
-                                        ResolveTypeRef(prop.Type),
-                                        false,
-                                        true,
-                                        true,
-                                        prop.Access == "private",
-                                        prop.IsStatic);
-                                    break;
-                                case ClassMethodMember method:
-                                {
-                                    var mtps = PushTypeParams(method.TypeParameters);
-                                    try
-                                    {
-                                        var ps = method.Parameters.Select(p => (p.Name, ResolveParamType(p, globalScope), p.DefaultValue is not null || p.IsParams)).ToArray();
-                                        var varElem = ExtractVariadicElementType(method.Parameters, ps, validatePosition: false);
-                                        var ret = method.ReturnType is not null ? ResolveTypeRef(method.ReturnType) : EraType.Any;
-                                        var fnType = new FunctionType(ps, ret, mtps, VariadicElementType: varElem);
-                                        members[method.Name] = new ClassMemberInfo(
-                                            method.Name,
-                                            fnType,
-                                            true,
-                                            false,
-                                            true,
-                                            method.Access == "private",
-                                            method.IsStatic);
-                                    }
-                                    finally
-                                    {
-                                        PopTypeParams(mtps);
-                                    }
-
-                                    break;
-                                }
-                            }
-                        }
-
-                        var clsType = new ClassType(cls.Name, cls.ImplementedInterfaces, members, tps);
-                        _classes[cls.Name] = clsType;
-                        globalScope.Define(cls.Name, clsType, isConst: true);
                     }
-                    finally
-                    {
-                        PopTypeParams(tps);
-                    }
+
+                    var clsType = new ClassType(cls.Name, cls.ImplementedInterfaces, members, typeScope?.Parameters);
+                    _classes[cls.Name] = clsType;
+                    globalScope.Define(cls.Name, clsType, isConst: true);
 
                     break;
                 }
                 case FunctionDecl fn:
                 {
-                    var tps = PushTypeParams(fn.TypeParameters);
-                    try
+                    using var typeScope = EnterTypeParameters(fn.TypeParameters);
+                    bool hasHookCtx = TryGetHookDefaultContextType(fn.Attributes, out var hookCtxType);
+                    var ps = fn.Parameters.Select(p =>
                     {
-                        bool hasHookCtx = TryGetHookDefaultContextType(fn.Attributes, out var hookCtxType);
-                        var ps = fn.Parameters.Select(p =>
+                        EraType pt = ResolveParamType(p, globalScope);
+                        if (p.Type is null && p.DefaultValue is null && hasHookCtx)
                         {
-                            EraType pt = ResolveParamType(p, globalScope);
-                            if (p.Type is null && p.DefaultValue is null && hasHookCtx)
-                            {
-                                pt = hookCtxType;
-                            }
+                            pt = hookCtxType;
+                        }
 
-                            return (p.Name, pt, p.DefaultValue is not null || p.IsParams);
-                        }).ToArray();
+                        return (p.Name, pt, p.DefaultValue is not null || p.IsParams);
+                    }).ToArray();
 
-                        var varElem = ExtractVariadicElementType(fn.Parameters, ps, validatePosition: false);
-                        var fnType = new FunctionType(ps, ResolveTypeRef(fn.ReturnType, EraType.Any), tps, VariadicElementType: varElem);
-                        _functions[fn.Name] = fnType;
-                        _functionDecls[fn.Name] = fn;
-                        globalScope.Define(fn.Name, fnType, isConst: true);
-                        _comptime.RegisterFunction(fn);
-                    }
-                    finally
-                    {
-                        PopTypeParams(tps);
-                    }
+                    var varElem = ExtractVariadicElementType(fn.Parameters, ps, validatePosition: false);
+                    var fnType = new FunctionType(ps, ResolveTypeRef(fn.ReturnType, EraType.Any), typeScope?.Parameters, VariadicElementType: varElem);
+                    _functions[fn.Name] = fnType;
+                    _functionDecls[fn.Name] = fn;
+                    globalScope.Define(fn.Name, fnType, isConst: true);
+                    _comptime.RegisterFunction(fn);
 
                     break;
                 }
@@ -510,49 +468,6 @@ public sealed partial class EraTypeChecker
         return elem;
     }
 
-    private IReadOnlyList<TypeParamType>? PushTypeParams(IReadOnlyList<EraTypeParam>? tps)
-    {
-        if (tps is not { Count: > 0 }) return null;
-
-        var scopeDict = new Dictionary<string, TypeParamType>(StringComparer.Ordinal);
-        _typeParamScopes.Push(scopeDict);
-
-        // 先登记名字，再解析约束（支持自约束或同列表交叉引用）
-        foreach (var tp in tps)
-        {
-            scopeDict[tp.Name] = new TypeParamType(tp.Name);
-        }
-
-        var result = new List<TypeParamType>(tps.Count);
-        foreach (var tp in tps)
-        {
-            EraType? constraint = tp.Constraint is not null ? ResolveTypeRef(tp.Constraint) : null;
-            var full = new TypeParamType(tp.Name, constraint);
-            scopeDict[tp.Name] = full;
-            result.Add(full);
-        }
-
-        return result;
-    }
-
-    private void PopTypeParams(IReadOnlyList<TypeParamType>? tps)
-    {
-        if (tps is { Count: > 0 } && _typeParamScopes.Count > 0)
-        {
-            _typeParamScopes.Pop();
-        }
-    }
-
-    private TypeParamType? LookupTypeParam(string name)
-    {
-        foreach (var dict in _typeParamScopes)
-        {
-            if (dict.TryGetValue(name, out var tp)) return tp;
-        }
-
-        return null;
-    }
-
     private void CheckDecl(EraDecl decl, Scope scope)
     {
         switch (decl)
@@ -578,273 +493,218 @@ public sealed partial class EraTypeChecker
                 scope.Define(state.Name, CheckExpr(state.Initializer, scope), isConst: false);
                 break;
             case TopLevelStmtDecl top:
-                CheckStmt(top.Statement, scope, expectedReturn: null);
+                CheckStmt(top.Statement, scope, default);
                 break;
         }
     }
 
     private void CheckFunction(FunctionDecl fn, Scope parentScope)
     {
-        var tps = PushTypeParams(fn.TypeParameters);
-        try
+        using var typeScope = EnterTypeParameters(fn.TypeParameters);
+        var fnScope = new Scope(parentScope);
+        bool hasHookCtx = TryGetHookDefaultContextType(fn.Attributes, out var hookCtxType);
+        var resolvedParams = new List<(string Name, EraType Type, bool Optional)>(fn.Parameters.Count);
+
+        foreach (var p in fn.Parameters)
         {
-            var fnScope = new Scope(parentScope);
-            bool hasHookCtx = TryGetHookDefaultContextType(fn.Attributes, out var hookCtxType);
-            var resolvedParams = new List<(string Name, EraType Type, bool Optional)>(fn.Parameters.Count);
+            EraType pt = p.Type is not null
+                ? ResolveTypeRef(p.Type)
+                : (hasHookCtx ? hookCtxType : EraType.Any);
 
-            foreach (var p in fn.Parameters)
+            if (p.DefaultValue is not null)
             {
-                EraType pt = p.Type is not null
-                    ? ResolveTypeRef(p.Type)
-                    : (hasHookCtx ? hookCtxType : EraType.Any);
-
-                if (p.DefaultValue is not null)
+                var defType = CheckExpr(p.DefaultValue, parentScope);
+                if (p.Type is null)
                 {
-                    var defType = CheckExpr(p.DefaultValue, parentScope);
-                    if (p.Type is null)
-                    {
-                        pt = defType;
-                        RecordHint(p.Name, pt, TypeHintKind.Parameter, p.Span);
-                    }
-                    else if (!defType.IsAssignableTo(pt))
-                    {
-                        Report("ERA204", DiagnosticSeverity.Error, $"默认参数类型 '{defType}' 与声明类型 '{pt}' 不匹配。", p.Span);
-                    }
-                }
-                else if (p.Type is null && pt != EraType.Any)
-                {
+                    pt = defType;
                     RecordHint(p.Name, pt, TypeHintKind.Parameter, p.Span);
                 }
-
-                fnScope.Define(p.Name, pt, isConst: false);
-                resolvedParams.Add((p.Name, pt, p.DefaultValue is not null || p.IsParams));
-            }
-
-            var fnVarElem = ExtractVariadicElementType(fn.Parameters, resolvedParams, validatePosition: true);
-
-            foreach (var attr in fn.Attributes)
-            {
-                foreach (var arg in attr.Arguments)
+                else if (!defType.IsAssignableTo(pt))
                 {
-                    CheckExpr(arg.Value, parentScope);
+                    Report("ERA204", DiagnosticSeverity.Error, $"默认参数类型 '{defType}' 与声明类型 '{pt}' 不匹配。", p.Span);
                 }
             }
-
-            var expectedReturn = fn.ReturnType is not null ? ResolveTypeRef(fn.ReturnType) : null;
-            var collectedReturns = new List<EraType>();
-            _returnTypeCollectors.Push(collectedReturns);
-            try
+            else if (p.Type is null && pt != EraType.Any)
             {
-                CheckBlock(fn.Body, fnScope, expectedReturn);
-            }
-            finally
-            {
-                _returnTypeCollectors.Pop();
+                RecordHint(p.Name, pt, TypeHintKind.Parameter, p.Span);
             }
 
-            // 未显式写返回类型时，根据函数体内全部 return 自动推导返回类型并回填符号表！
-            EraType finalReturn = expectedReturn ?? MergeReturnTypes(collectedReturns);
-            if (fn.ReturnType is null)
-            {
-                RecordHint(fn.Name, finalReturn, TypeHintKind.FunctionReturn, fn.Span);
-            }
-
-            var updatedFnType = new FunctionType(resolvedParams, finalReturn, tps, VariadicElementType: fnVarElem);
-            _functions[fn.Name] = updatedFnType;
-            parentScope.Define(fn.Name, updatedFnType, isConst: true);
+            fnScope.Define(p.Name, pt, isConst: false);
+            resolvedParams.Add((p.Name, pt, p.DefaultValue is not null || p.IsParams));
         }
-        finally
+
+        var fnVarElem = ExtractVariadicElementType(fn.Parameters, resolvedParams, validatePosition: true);
+
+        foreach (var attr in fn.Attributes)
         {
-            PopTypeParams(tps);
+            foreach (var arg in attr.Arguments)
+            {
+                CheckExpr(arg.Value, parentScope);
+            }
         }
+
+        var expectedReturn = fn.ReturnType is not null ? ResolveTypeRef(fn.ReturnType) : null;
+        var finalReturn = CheckFunctionBody(fn.Body, fnScope, expectedReturn);
+        if (fn.ReturnType is null)
+        {
+            RecordHint(fn.Name, finalReturn, TypeHintKind.FunctionReturn, fn.Span);
+        }
+
+        var updatedFnType = new FunctionType(resolvedParams, finalReturn, typeScope?.Parameters, VariadicElementType: fnVarElem);
+        _functions[fn.Name] = updatedFnType;
+        parentScope.Define(fn.Name, updatedFnType, isConst: true);
     }
 
     private void CheckClass(ClassDecl cls, Scope parentScope)
     {
-        var tps = PushTypeParams(cls.TypeParameters);
+        using var typeScope = EnterTypeParameters(cls.TypeParameters);
+        var clsType = _classes[cls.Name];
+        var mutableMembers = new Dictionary<string, ClassMemberInfo>(clsType.Members, StringComparer.Ordinal);
+
+        // 校验接口实现完整性（支持普通接口与泛型接口如 IRepository<DuelCard>）
+        IReadOnlyList<EraTypeRef> ifaceRefs = cls.ImplementedInterfaceRefs is { Count: > 0 }
+            ? cls.ImplementedInterfaceRefs
+            : cls.ImplementedInterfaces.Select(n => (EraTypeRef)new SimpleTypeRef(n, cls.Span)).ToArray();
+
+        foreach (var ifaceRef in ifaceRefs)
+        {
+            string ifaceName = ifaceRef switch
+            {
+                SimpleTypeRef s => s.Name,
+                GenericTypeRef g => g.Name,
+                _ => ifaceRef.ToString(),
+            };
+
+            if (!_interfaces.TryGetValue(ifaceName, out var rawIface))
+            {
+                Report("ERA205", DiagnosticSeverity.Error, $"未找到接口 '{ifaceName}'。", ifaceRef.Span);
+                continue;
+            }
+
+            var resolvedIface = ResolveTypeRef(ifaceRef) as InterfaceType ?? rawIface;
+            foreach (var (mName, _) in resolvedIface.Methods)
+            {
+                if (!mutableMembers.TryGetValue(mName, out var mem) || !mem.IsMethod || mem.IsPrivate)
+                {
+                    Report("ERA205", DiagnosticSeverity.Error, $"类 '{cls.Name}' 未实现接口 '{resolvedIface}' 的公开方法 '{mName}'。", cls.Span);
+                }
+            }
+        }
+
+        var prevClass = _currentClass;
+        _currentClass = clsType;
         try
         {
-            var clsType = _classes[cls.Name];
-            var mutableMembers = new Dictionary<string, ClassMemberInfo>(clsType.Members, StringComparer.Ordinal);
-
-            // 校验接口实现完整性（支持普通接口与泛型接口如 IRepository<DuelCard>）
-            IReadOnlyList<EraTypeRef> ifaceRefs = cls.ImplementedInterfaceRefs is { Count: > 0 }
-                ? cls.ImplementedInterfaceRefs
-                : cls.ImplementedInterfaces.Select(n => (EraTypeRef)new SimpleTypeRef(n, cls.Span)).ToArray();
-
-            foreach (var ifaceRef in ifaceRefs)
+            var classScope = new Scope(parentScope);
+            classScope.Define("this", clsType, isConst: true);
+            foreach (var p in cls.PrimaryCtorParams)
             {
-                string ifaceName = ifaceRef switch
+                if (p.DefaultValue is not null)
                 {
-                    SimpleTypeRef s => s.Name,
-                    GenericTypeRef g => g.Name,
-                    _ => ifaceRef.ToString(),
-                };
-
-                if (!_interfaces.TryGetValue(ifaceName, out var rawIface))
-                {
-                    Report("ERA205", DiagnosticSeverity.Error, $"未找到接口 '{ifaceName}'。", ifaceRef.Span);
-                    continue;
+                    CheckExpr(p.DefaultValue, parentScope);
                 }
 
-                var resolvedIface = ResolveTypeRef(ifaceRef) as InterfaceType ?? rawIface;
-                foreach (var (mName, _) in resolvedIface.Methods)
+                if (mutableMembers.TryGetValue(p.Name, out var pm))
                 {
-                    if (!mutableMembers.TryGetValue(mName, out var mem) || !mem.IsMethod || mem.IsPrivate)
+                    classScope.Define(p.Name, pm.Type, isConst: pm.IsReadOnly);
+                }
+            }
+
+            // 第 1 步：检查字段与 getter 并自动推导未标注类型
+            foreach (var m in cls.Members)
+            {
+                switch (m)
+                {
+                    case ClassFieldMember f when f.Initializer is not null:
                     {
-                        Report("ERA205", DiagnosticSeverity.Error, $"类 '{cls.Name}' 未实现接口 '{resolvedIface}' 的公开方法 '{mName}'。", cls.Span);
+                        var initType = CheckExpr(f.Initializer, classScope);
+                        if (f.Type is null)
+                        {
+                            mutableMembers[f.Name] = mutableMembers[f.Name] with { Type = initType };
+                            RecordHint($"{cls.Name}.{f.Name}", initType, TypeHintKind.Field, f.Span);
+                        }
+                        else
+                        {
+                            var declared = ResolveTypeRef(f.Type);
+                            if (!initType.IsAssignableTo(declared))
+                            {
+                                Report("ERA204", DiagnosticSeverity.Error, $"无法将类型 '{initType}' 赋值给字段 '{cls.Name}.{f.Name}'（期望 '{declared}'）。", f.Span);
+                            }
+                        }
+
+                        break;
+                    }
+                    case ClassPropertyMember prop:
+                    {
+                        EraType? inferredProp = null;
+                        if (prop.GetterExpr is not null)
+                        {
+                            inferredProp = CheckExpr(prop.GetterExpr, classScope);
+                        }
+                        else if (prop.GetterBlock is not null)
+                        {
+                            var expected = prop.Type is not null ? ResolveTypeRef(prop.Type) : null;
+                            inferredProp = CheckFunctionBody(prop.GetterBlock, new Scope(classScope), expected);
+                        }
+
+                        if (prop.Type is null && inferredProp is not null)
+                        {
+                            mutableMembers[prop.Name] = mutableMembers[prop.Name] with { Type = inferredProp };
+                            RecordHint($"{cls.Name}.{prop.Name}", inferredProp, TypeHintKind.Property, prop.Span);
+                        }
+
+                        break;
                     }
                 }
             }
 
-            var prevClass = _currentClass;
+            // 刷新当前类类型（使方法体立刻看到刚推导出的字段/属性类型！）
+            clsType = new ClassType(cls.Name, cls.ImplementedInterfaces, mutableMembers, typeScope?.Parameters);
+            _classes[cls.Name] = clsType;
             _currentClass = clsType;
-            try
+            classScope.Define("this", clsType, isConst: true);
+
+            // 第 2 步：检查方法并自动推导未标注的返回值类型
+            foreach (var method in cls.Members.OfType<ClassMethodMember>())
             {
-                var classScope = new Scope(parentScope);
-                classScope.Define("this", clsType, isConst: true);
-                foreach (var p in cls.PrimaryCtorParams)
+                using var methodTypes = EnterTypeParameters(method.TypeParameters);
+                var mScope = new Scope(classScope);
+                var mParams = new List<(string Name, EraType Type, bool Optional)>(method.Parameters.Count);
+                foreach (var p in method.Parameters)
                 {
+                    var pt = ResolveParamType(p, classScope);
                     if (p.DefaultValue is not null)
                     {
-                        CheckExpr(p.DefaultValue, parentScope);
+                        var defType = CheckExpr(p.DefaultValue, classScope);
+                        if (p.Type is null) pt = defType;
                     }
 
-                    if (mutableMembers.TryGetValue(p.Name, out var pm))
-                    {
-                        classScope.Define(p.Name, pm.Type, isConst: pm.IsReadOnly);
-                    }
+                    mScope.Define(p.Name, pt);
+                    mParams.Add((p.Name, pt, p.DefaultValue is not null || p.IsParams));
                 }
 
-                // 第 1 步：检查字段与 getter 并自动推导未标注类型
-                foreach (var m in cls.Members)
+                var mVarElem = ExtractVariadicElementType(method.Parameters, mParams, validatePosition: true);
+
+                var expectedRet = method.ReturnType is not null ? ResolveTypeRef(method.ReturnType) : null;
+                var finalRet = CheckFunctionBody(method.Body, mScope, expectedRet);
+                if (method.ReturnType is null && method.Name != "constructor")
                 {
-                    switch (m)
-                    {
-                        case ClassFieldMember f when f.Initializer is not null:
-                        {
-                            var initType = CheckExpr(f.Initializer, classScope);
-                            if (f.Type is null)
-                            {
-                                mutableMembers[f.Name] = mutableMembers[f.Name] with { Type = initType };
-                                RecordHint($"{cls.Name}.{f.Name}", initType, TypeHintKind.Field, f.Span);
-                            }
-                            else
-                            {
-                                var declared = ResolveTypeRef(f.Type);
-                                if (!initType.IsAssignableTo(declared))
-                                {
-                                    Report("ERA204", DiagnosticSeverity.Error, $"无法将类型 '{initType}' 赋值给字段 '{cls.Name}.{f.Name}'（期望 '{declared}'）。", f.Span);
-                                }
-                            }
-
-                            break;
-                        }
-                        case ClassPropertyMember prop:
-                        {
-                            EraType? inferredProp = null;
-                            if (prop.GetterExpr is not null)
-                            {
-                                inferredProp = CheckExpr(prop.GetterExpr, classScope);
-                            }
-                            else if (prop.GetterBlock is not null)
-                            {
-                                var propReturns = new List<EraType>();
-                                _returnTypeCollectors.Push(propReturns);
-                                try
-                                {
-                                    var expected = prop.Type is not null ? ResolveTypeRef(prop.Type) : null;
-                                    CheckBlock(prop.GetterBlock, new Scope(classScope), expected);
-                                }
-                                finally
-                                {
-                                    _returnTypeCollectors.Pop();
-                                }
-
-                                inferredProp = MergeReturnTypes(propReturns);
-                            }
-
-                            if (prop.Type is null && inferredProp is not null)
-                            {
-                                mutableMembers[prop.Name] = mutableMembers[prop.Name] with { Type = inferredProp };
-                                RecordHint($"{cls.Name}.{prop.Name}", inferredProp, TypeHintKind.Property, prop.Span);
-                            }
-
-                            break;
-                        }
-                    }
+                    RecordHint($"{cls.Name}.{method.Name}", finalRet, TypeHintKind.MethodReturn, method.Span);
                 }
 
-                // 刷新当前类类型（使方法体立刻看到刚推导出的字段/属性类型！）
-                clsType = new ClassType(cls.Name, cls.ImplementedInterfaces, mutableMembers, tps);
-                _classes[cls.Name] = clsType;
-                _currentClass = clsType;
-                classScope.Define("this", clsType, isConst: true);
-
-                // 第 2 步：检查方法并自动推导未标注的返回值类型
-                foreach (var method in cls.Members.OfType<ClassMethodMember>())
+                mutableMembers[method.Name] = mutableMembers[method.Name] with
                 {
-                    var mtps = PushTypeParams(method.TypeParameters);
-                    try
-                    {
-                        var mScope = new Scope(classScope);
-                        var mParams = new List<(string Name, EraType Type, bool Optional)>(method.Parameters.Count);
-                        foreach (var p in method.Parameters)
-                        {
-                            var pt = ResolveParamType(p, classScope);
-                            if (p.DefaultValue is not null)
-                            {
-                                var defType = CheckExpr(p.DefaultValue, classScope);
-                                if (p.Type is null) pt = defType;
-                            }
-
-                            mScope.Define(p.Name, pt);
-                            mParams.Add((p.Name, pt, p.DefaultValue is not null || p.IsParams));
-                        }
-
-                        var mVarElem = ExtractVariadicElementType(method.Parameters, mParams, validatePosition: true);
-
-                        var expectedRet = method.ReturnType is not null ? ResolveTypeRef(method.ReturnType) : null;
-                        var mReturns = new List<EraType>();
-                        _returnTypeCollectors.Push(mReturns);
-                        try
-                        {
-                            CheckBlock(method.Body, mScope, expectedRet);
-                        }
-                        finally
-                        {
-                            _returnTypeCollectors.Pop();
-                        }
-
-                        var finalRet = expectedRet ?? MergeReturnTypes(mReturns);
-                        if (method.ReturnType is null && method.Name != "constructor")
-                        {
-                            RecordHint($"{cls.Name}.{method.Name}", finalRet, TypeHintKind.MethodReturn, method.Span);
-                        }
-
-                        mutableMembers[method.Name] = mutableMembers[method.Name] with
-                        {
-                            Type = new FunctionType(mParams, finalRet, mtps, VariadicElementType: mVarElem),
-                        };
-                    }
-                    finally
-                    {
-                        PopTypeParams(mtps);
-                    }
-                }
-
-                clsType = new ClassType(cls.Name, cls.ImplementedInterfaces, mutableMembers, tps);
-                _classes[cls.Name] = clsType;
-                parentScope.Define(cls.Name, clsType, isConst: true);
+                    Type = new FunctionType(mParams, finalRet, methodTypes?.Parameters, VariadicElementType: mVarElem),
+                };
             }
-            finally
-            {
-                _currentClass = prevClass;
-            }
+
+            clsType = new ClassType(cls.Name, cls.ImplementedInterfaces, mutableMembers, typeScope?.Parameters);
+            _classes[cls.Name] = clsType;
+            parentScope.Define(cls.Name, clsType, isConst: true);
         }
         finally
         {
-            PopTypeParams(tps);
+            _currentClass = prevClass;
         }
     }
 

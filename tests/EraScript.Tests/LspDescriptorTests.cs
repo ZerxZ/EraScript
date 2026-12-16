@@ -353,6 +353,24 @@ public sealed class LspDescriptorTests : IDisposable
     }
 
     [Fact]
+    public void ScriptConfigAndManifestExplainTheirOwnContentFilters()
+    {
+        var script = Open("game.ers", "@FILE_TAGS(\"日常\")\n@TAGS(\"NTR\")\nfunction visit() { return true }");
+        Assert.Contains("FILE_TAGS(", Completion(script, 0, 3, "@FILE_TAGS").InsertText);
+        Assert.Contains("TAGS(", Completion(script, 1, 3, "@TAGS").InsertText);
+        Assert.Contains("脚本", _features.GetHover(script, new(1, 2))!.Contents.Value);
+        var query = Open("check.ers", "tags_enabled(");
+        Assert.Contains("string", Signature(query, 0).Signatures[0].Label);
+        var config = Open("shop.erc", "set_file_tags(\"日常\")\nitem(\"tea\")\n    set_event_tags(");
+        Assert.Contains("set_file_tags(", Completion(config, 0, 0, "set_file_tags").InsertText);
+        Assert.Contains("set_event_tags(", Completion(config, 2, 4, "set_event_tags").InsertText);
+        Assert.Contains("string", Signature(config, 2).Signatures[0].Label);
+        var manifest = Open("mod.erc", "mod(\"letters\")\n    set_event_tags(\"NTR\")");
+        Assert.Contains("Mod", Completion(manifest, 1, 4, "set_event_tags").Documentation!.Value);
+        Assert.Contains("Mod", _features.GetHover(manifest, new(1, 9))!.Contents.Value);
+    }
+
+    [Fact]
     public void EventAndRandomCaseOfferTagMetadataOnlyWhereApplicable()
     {
         var file = Open("chapter.erk", "@FILE_TAGS(\"NTR\")\n@KOJO main\n    你好。");

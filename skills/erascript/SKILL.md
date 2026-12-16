@@ -83,6 +83,12 @@ rt.Compiler.Catalog.RegisterGlobal("profile", rt.Compiler.Catalog.NamedTypes["Pl
 
 ### 2. Hooks and dialogue
 
+Both `EraRuntime` and `EraEngine` preserve registration order within each priority. Cancelling before the handler runs preserves `ONCE`. Executing a precompiled script uses `ExecuteCompiledAsync(compiled, path)`. Publish its export table via `RegisterModule`. For hot reload, unregister hooks by file, call `InvalidateModule(path)` and reinstall affected importers. Bundle imports resolve from the calling file before consulting short aliases.
+
+Use the same player preferences in all three languages. An `.ers` file can start with `@FILE_TAGS("daily")` before imports. Place `@TAGS("festival")` above a top-level function or `@Event("visit")` handler. A skipped direct call returns `false`. For a typed fallback use `tags_enabled("festival")` inside the function. Scripts can query preferences, while the host owns the settings.
+
+Start an `.erc` file with `set_file_tags("daily")` or put `set_event_tags("festival")` inside an individual entity or `mod(...)`. Keep `set_tags` for ordinary categories. Use `result.GetVisibleConfigs(vm.EventFilter)` when reading compiled declarations. Pass `vm.EventFilter` to `EraModLoadOptions.EventFilter` before mounting packages. Rebuild the session after changing installed data, skipped modules or mounted packages. Use `result.EventTags` for the combined inventory and `result.FileTags` for a whole-file check.
+
 When every scene in a file needs the same preference, start with `@FILE_TAGS("romance")` before imports, state and text declarations. A section can add stricter requirements. An imported fragment retains its own file tags. Use `result.GetVisibleKojoTexts(vm.EventFilter)` or `entry.GetVisibleKojoTexts(vm.EventFilter)` for player-facing static text. Keep the complete `KojoTexts` for translation.
 
 Write `@TAGS("romance", "daily")` on its own line above `@KOJO`, before or after the optional `@EVENT("visit", PRIORITY: 100)`. It applies only to the next section, including local sections reached by `@CALL`. Supply a lower-priority untagged handler for the same ID when you need a fallback. Use `[TAGS: "romance"]` on `@CHOICE` or `@CASE` under `@RANDOM` to hide the entry before evaluating its expressions. Tag the entry itself even if its target section already has tags. Every tag must be enabled. Untagged entries remain eligible.

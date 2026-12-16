@@ -209,13 +209,27 @@ public sealed class LspModuleTests : IDisposable
         Assert.Equal(FileInProject(nested), Analyze(main).ResolvedImportPaths["./sub/lib"]);
     }
 
-    [Fact]
-    public async Task ServerPublishesAndClearsDiagnosticsForTheUneditedImporter()
+    [Theory]
+    [InlineData("main.ers", "library.ers", "import { score } from \"./library\"\nexport const total = score",
+        "export const score = 1", "export const other = 1", "ERA221")]
+    [InlineData("order.erc", "warehouse.erc", "shipment(order)\n    set_origin(north)",
+        "depot(north)", "depot(south)", "ERA229")]
+    [InlineData("cast.erc", "places.erc", "chara(\"guest\")\n    set_schedule_slot(morning, counter)",
+        "", "location(\"terrace\")", "ERA229")]
+    public async Task ServerPublishesAndClearsDiagnosticsForTheUneditedReader(
+        string readerFile, string sourceFile, string readerText, string valid, string missingKey, string code)
     {
+        bool config = readerFile.EndsWith(".erc", StringComparison.Ordinal);
+        if (config)
+            _workspace.ConfigureCatalog = catalog =>
+            {
+                DepotConfig.RegisterToCatalog(catalog);
+                ShipmentConfig.RegisterToCatalog(catalog);
+            };
         var requests = new Pipe();
         var responses = new Pipe();
-        var importer = DocumentUri.FromFileSystemPath(FileInProject("main.ers"));
-        var library = DocumentUri.FromFileSystemPath(FileInProject("library.ers"));
+        var importer = DocumentUri.FromFileSystemPath(FileInProject(readerFile));
+        var library = DocumentUri.FromFileSystemPath(FileInProject(sourceFile));
         var notifications = Channel.CreateUnbounded<PublishDiagnosticsParams>();
         var serverTask = EraLspServer.StartAsync(requests.Reader.AsStream(), responses.Writer.AsStream(), workspace: _workspace);
         var clientTask = LanguageClient.From(options => options
@@ -231,38 +245,44 @@ public sealed class LspModuleTests : IDisposable
 
         void Open(DocumentUri uri, string text) => client.TextDocument.DidOpenTextDocument(new DidOpenTextDocumentParams
         {
-            TextDocument = new TextDocumentItem { Uri = uri, Text = text, LanguageId = "erascript", Version = 1 },
+            TextDocument = new TextDocumentItem { Uri = uri, Text = text, LanguageId = config ? "eraconfig" : "erascript", Version = 1 },
+        });
+        void Change(string text, int version) => client.TextDocument.DidChangeTextDocument(new DidChangeTextDocumentParams
+        {
+            TextDocument = new OptionalVersionedTextDocumentIdentifier { Uri = library, Version = version },
+            ContentChanges = new Container<TextDocumentContentChangeEvent>(new TextDocumentContentChangeEvent { Text = text }),
         });
         Task<PublishDiagnosticsParams> Next() =>
             notifications.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
 
-        File.WriteAllText(FileInProject("library.ers"), "export const score = 1");
-        Open(importer, "import { score } from \"./library\"\nexport const total = score");
+        File.WriteAllText(FileInProject(sourceFile), valid);
+        Open(importer, readerText);
         var initial = await Next();
         Assert.Equal(1, initial.Version);
         Assert.Empty(initial.Diagnostics);
 
-        Open(library, "export const other = 1");
+        Open(library, missingKey);
         var missing = await Next();
         Assert.Null(missing.Version);
-        Assert.Contains(missing.Diagnostics, d => d.Code?.String == "ERA221");
+        Assert.Contains(missing.Diagnostics, d => d.Code?.String == code);
 
-        client.TextDocument.DidChangeTextDocument(new DidChangeTextDocumentParams
-        {
-            TextDocument = new OptionalVersionedTextDocumentIdentifier { Uri = library, Version = 2 },
-            ContentChanges = new Container<TextDocumentContentChangeEvent>(
-                new TextDocumentContentChangeEvent { Text = "export const score = 2" }),
-        });
+        var previous = Analyze(readerFile);
+        Change(valid, 2);
+        Assert.Empty((await Next()).Diagnostics);
+        if (config) Assert.Same(previous, Analyze(readerFile));
+        Change(missingKey, 3);
+        Assert.Contains((await Next()).Diagnostics, d => d.Code?.String == code);
+        Change(valid, 4);
         Assert.Empty((await Next()).Diagnostics);
 
-        File.WriteAllText(FileInProject("library.ers"), "export const renamed = 3");
+        File.WriteAllText(FileInProject(sourceFile), missingKey);
         client.TextDocument.DidCloseTextDocument(new DidCloseTextDocumentParams
         {
             TextDocument = new TextDocumentIdentifier(library),
         });
-        Assert.Contains((await Next()).Diagnostics, d => d.Code?.String == "ERA221");
+        Assert.Contains((await Next()).Diagnostics, d => d.Code?.String == code);
 
-        File.WriteAllText(FileInProject("library.ers"), "export const score = 4");
+        File.WriteAllText(FileInProject(sourceFile), valid);
         client.Workspace.DidChangeWatchedFiles(new DidChangeWatchedFilesParams
         {
             Changes = new Container<FileEvent>(new FileEvent { Uri = library, Type = FileChangeType.Changed }),

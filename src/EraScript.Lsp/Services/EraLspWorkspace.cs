@@ -3,7 +3,6 @@ using EraScript.Ast;
 using EraScript.Config;
 using EraScript.Diagnostics;
 using EraScript.FileSystem;
-using EraScript.Lsp.Services.Compatibility;
 using EraScript.Lsp.Services.Configuration;
 using EraScript.Lsp.Services.Modules;
 using EraScript.LuaInterop;
@@ -49,13 +48,11 @@ public sealed record AnalyzedDocument(
 public sealed partial class EraLspWorkspace
 {
     private readonly object _sync = new();
-    private readonly List<string> _rootFolders = [];
+    private volatile LspProjectIndex _project = new([], [], null);
     private readonly ConcurrentDictionary<string, string> _openDocuments = new(StringComparer.OrdinalIgnoreCase);
     private LspDocumentCache _cache = new();
 
-    internal ConfigEntityIndex Entities { get; private set; } = new();
-    private readonly List<string> _workspaceMetaLuaFiles = [];
-    private CSharpHostIndex _hostIndex = new();
+    internal ConfigEntityIndex Entities => _project.Entities;
     private readonly Dictionary<string, string> _externalModules = new(StringComparer.OrdinalIgnoreCase);
 
     public bool EnableInfoHints
@@ -96,6 +93,7 @@ public sealed partial class EraLspWorkspace
     {
         lock (_sync)
         {
+            RecordChange(affectsProject: true);
             _externalModules.Clear();
             _stageManifests.Clear();
             foreach (var (alias, dir) in mounts)
@@ -127,44 +125,12 @@ public sealed partial class EraLspWorkspace
         }
     }
 
-    private void ConfigureHostCatalog(HostTypeCatalog catalog, IReadOnlyList<EraConfigKindDescriptor>? schema)
-    {
-        ConfigureCatalog?.Invoke(catalog);
-        if (schema is not null)
-            foreach (var descriptor in schema)
-                catalog.RegisterConfigDescriptor(descriptor);
-        foreach (var kind in _actorConfigKinds)
-            if (!catalog.ConfigDesugarCatalog.IsConfigKind(kind)) catalog.RegisterConfigKind(kind);
-    }
-
     public IReadOnlyDictionary<string, ErcEntityInfo> Characters => Entities.Actors;
     public IReadOnlyDictionary<string, ErcEntityInfo> Talents => Entities.OfKind("talent");
     public IReadOnlyDictionary<string, ErcEntityInfo> Flags => Entities.OfKind("flag");
     public IReadOnlyDictionary<string, ErcEntityInfo> Items => Entities.OfKind("item");
     public IReadOnlyDictionary<string, ErcEntityInfo> Locations => Entities.OfKind("location");
     public IReadOnlyDictionary<string, ErcEntityInfo> Games => Entities.OfKind("game");
-
-    public void SetWorkspaceRoots(IEnumerable<string> rootUrisOrPaths)
-    {
-        lock (_sync)
-        {
-            _rootFolders.Clear();
-            foreach (string raw in rootUrisOrPaths)
-            {
-                string path = UriToFilePath(raw);
-                if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
-                {
-                    string full = Path.GetFullPath(path);
-                    if (!_rootFolders.Contains(full, StringComparer.OrdinalIgnoreCase))
-                    {
-                        _rootFolders.Add(full);
-                    }
-                }
-            }
-
-            RebuildWorkspaceIndexUnsafe();
-        }
-    }
 
     public void OpenDocument(string uri, string text) => ApplyDocumentChange(uri, text);
     public void UpdateDocument(string uri, string text) => ApplyDocumentChange(uri, text);
@@ -176,48 +142,41 @@ public sealed partial class EraLspWorkspace
         lock (_sync)
         {
             string path = UriToFilePath(uri);
+            RecordChange(AffectsProjectIndex(path));
             if (text is null)
                 _openDocuments.TryRemove(path, out _);
             else
             {
+                bool editing = _openDocuments.ContainsKey(path);
                 _openDocuments[path] = text;
                 if (EnsureImplicitRootForFile(path)) return OpenEraFiles();
+                // Mod 清单会改变挂载关系，仍按整个项目重新发现文件。
+                if (path.EndsWith(".erc", StringComparison.OrdinalIgnoreCase) &&
+                    (editing || _project.Config(path) is not null) &&
+                    !Path.GetFileName(path).Equals("mod.erc", StringComparison.OrdinalIgnoreCase))
+                {
+                    _references?.Invalidate(path, membershipMayChange: false);
+                    return UpdateConfig(path, text);
+                }
             }
 
-            return Invalidate([path]);
+            return Invalidate([path], membershipMayChange: text is null);
         }
     }
 
     internal string[] ApplyDiskChanges(IEnumerable<string> uris)
     {
+        var paths = uris.Select(UriToFilePath).ToArray();
         lock (_sync)
-            return Invalidate(uris.Select(UriToFilePath).ToArray());
+        {
+            RecordChange(paths.Any(AffectsProjectIndex));
+            return Invalidate(paths, membershipMayChange: true);
+        }
     }
 
     internal string[] OpenEraFiles() => _openDocuments.Keys.Where(IsEraSourceFile).ToArray();
 
-    public string? GetDocumentText(string filePath)
-    {
-        string normalized = Path.GetFullPath(filePath);
-        if (_openDocuments.TryGetValue(normalized, out var open))
-        {
-            return open;
-        }
-
-        if (File.Exists(normalized))
-        {
-            try
-            {
-                return File.ReadAllText(normalized);
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        return null;
-    }
+    public string? GetDocumentText(string filePath) => LspProjectIndex.ReadDocument(filePath, _openDocuments);
 
     public AnalyzedDocument? AnalyzeDocument(string uri)
     {
@@ -231,6 +190,8 @@ public sealed partial class EraLspWorkspace
             if (_cache.Documents.TryGetValue(path, out var cached))
             {
                 if (cached.Text == text) return cached;
+                RecordChange(AffectsProjectIndex(path));
+                if (IsEraSourceFile(path)) _references?.Invalidate(path, membershipMayChange: true);
                 _cache.Invalidate([path]);
             }
 
@@ -263,7 +224,7 @@ public sealed partial class EraLspWorkspace
         }
     }
 
-    private LspProjectFiles ProjectFiles(string path) => new(path, _rootFolders, _externalModules, _openDocuments);
+    private LspProjectFiles ProjectFiles(string path) => new(path, _project.Roots, _externalModules, _openDocuments);
 
     private LspModuleAnalyzer Analyzer(LspProjectFiles files) =>
         new(files, _cache, BuildCatalogForFile, new EraDiagnosticOptions { EnableInfoHints = EnableInfoHints });
@@ -341,24 +302,27 @@ public sealed partial class EraLspWorkspace
     }
 
     public bool TryGetCSharpHostLocation(string symbolName, out (string FilePath, int Line) location) =>
-        _hostIndex.TryGetLocation(symbolName, out location);
+        _project.Host.TryGetLocation(symbolName, out location);
 
     public IReadOnlyList<string> GetWorkspaceRoots()
     {
         lock (_sync)
         {
-            return _rootFolders.ToArray();
+            return _project.Roots.ToArray();
         }
     }
 
     /// <summary>枚举当前工作区全部已打开及磁盘上的 <c>.ers</c> / <c>.erc</c> / <c>.erk</c> 文件完整路径。</summary>
     public IReadOnlyList<string> GetAllEraDocumentPaths() =>
-        LspWorkspaceScanner.Files(GetWorkspaceRoots())
-            .Concat(_openDocuments.Keys)
-            .Where(IsEraSourceFile)
+        AllEraFiles(CancellationToken.None)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Order(StringComparer.OrdinalIgnoreCase)
             .ToArray();
+
+    private IEnumerable<string> AllEraFiles(CancellationToken cancellationToken) =>
+        LspWorkspaceScanner.Files(GetWorkspaceRoots(), cancellationToken)
+            .Concat(_openDocuments.Keys)
+            .Where(IsEraSourceFile);
 
     private static bool IsEraSourceFile(string path) =>
         path.EndsWith(".ers", StringComparison.OrdinalIgnoreCase) ||
@@ -367,7 +331,7 @@ public sealed partial class EraLspWorkspace
 
     private bool EnsureImplicitRootForFile(string filePath)
     {
-        if (_rootFolders.Count > 0) return false;
+        if (_project.Roots.Count > 0) return false;
 
         string? dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
         if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return false;
@@ -388,16 +352,18 @@ public sealed partial class EraLspWorkspace
             probe = Path.GetDirectoryName(probe);
         }
 
-        _rootFolders.Add(best ?? dir);
-        RebuildWorkspaceIndexUnsafe();
+        RebuildWorkspaceIndexUnsafe([best ?? dir]);
         return true;
     }
 
-    private string[] Invalidate(string[] paths)
+    private string[] Invalidate(string[] paths, bool membershipMayChange)
     {
         foreach (string path in paths)
+        {
+            if (IsEraSourceFile(path)) _references?.Invalidate(path, membershipMayChange);
             if (Path.GetFileName(path).Equals(StageManifestName, StringComparison.OrdinalIgnoreCase))
                 _stageManifests.Remove(path);
+        }
 
         if (paths.Any(AffectsProjectIndex))
         {

@@ -2,7 +2,9 @@
 
 本文记录 v0.1 至 v1.0 的里程碑、当前实现和下一步方向。版本号取自 [Directory.Build.props](../Directory.Build.props)，各项验证范围以[仓库 CI](../.github/workflows/ci.yml) 和测试为准。
 
-[重构计划与兼容性验收](REFACTORING.md)记录当前实现、后续改造顺序和下游验证范围。下文保留 v0.1 至 v1.0 的历史记录。
+[重构计划与兼容性验收](REFACTORING.md)记录五个阶段的实现、模块职责和下游验证范围。修改语法、类型推导或生成器时，可直接查看[第五阶段的代码导航](REFACTORING.md#5-解析语义与生成器内部)。下文保留 v0.1 至 v1.0 的历史记录。
+
+五阶段重构后的首轮性能优化已覆盖热重载编译顺序、LSP 配置索引和按组生成的注册表。第二轮已覆盖配置编辑后的语义缓存失效、编译缓存键分配和大型剧本解析。第三轮已覆盖大型配置集的批量登记与增量更新、LSP 首次索引和[单文件缓存容量](ERASCRIPT_SPEC.md#单文件编译缓存)。第四轮已加入[后台索引与取消](LSP_AND_DEBUGGER.md#后台索引与取消)、跨文件引用索引与编译缓存字节预算。见[增量编辑性能](REFACTORING.md#增量编辑性能)中的复现命令和缓存失效条件。
 
 > **核心原则**：`EraScript` 始终保持 **100% 引擎无关、零 Lua 标准库沙箱、零反射单点真源、`.erc`/`.erk`/`.ers` 纯文本唯一真源、动态书写体验与静态类型提示并重**，绝不向核心库渗入任何特定游戏或引擎（Godot/Unity）的业务逻辑。
 
@@ -181,8 +183,8 @@ VS Code 和其他 LSP 客户端可直接使用源码补全、悬停、引用和�
 
 | 领域 | 维护入口 | 可验证行为 |
 | --- | --- | --- |
-| 配置扩展 | [EraConfigGenerator](../src/EraScript.Generators/Config/EraConfigGenerator.cs) 与 [内置配置](../src/EraScript/Config/EraBuiltInConfigs.cs) | [XmakeDslTests](../tests/EraScript.Tests/XmakeDslTests.cs) 覆盖配方别名、集合合并、工作台注册表、可视化与 LSP |
-| 口上扩展 | [EraKojoGenerator](../src/EraScript.Generators/Kojo/EraKojoGenerator.cs) 与 [内置口上](../src/EraScript/Kojo/EraBuiltInKojo.cs) | [ErkKojoTests](../tests/EraScript.Tests/ErkKojoTests.cs) 覆盖钩子参数、命令安装、本地化、舞台快照、格式化与 LSP |
+| 配置扩展 | [配置生成器](../src/EraScript.Generators/Config/) 与 [内置配置](../src/EraScript/Config/EraBuiltInConfigs.cs) | [XmakeDslTests](../tests/EraScript.Tests/XmakeDslTests.cs) 覆盖配方别名、集合合并、工作台注册表、可视化与 LSP |
+| 口上扩展 | [剧本生成器](../src/EraScript.Generators/Kojo/) 与 [内置口上](../src/EraScript/Kojo/EraBuiltInKojo.cs) | [ErkKojoTests](../tests/EraScript.Tests/ErkKojoTests.cs) 覆盖钩子参数、命令安装、本地化、舞台快照、格式化与 LSP |
 | 剧本演出 | [人物、字幕、节奏与声音](../src/EraScript/Kojo/Stage/)由宿主按需安装，支持整行正文与空白分隔的名称 | [段落收尾](../tests/EraScript.Tests/KojoSectionTests.cs)和[组件测试](../tests/EraScript.Tests/KojoStageTests.cs)覆盖提前退出、分发、跨后端执行与预览 |
 | 连续对白 | [角色发言块](ERASCRIPT_SPEC.md)与[可选的逐段播放](CSHARP_INTEROP.md) | [控制台示例](../example/CafeDialogue.cs)演示配音键和停顿，四种后端共同验证翻译、顺序与取消 |
 | 合说、复用与回看 | [合说与条件分支](ERASCRIPT_SPEC.md)、[宿主回看](CSHARP_INTEROP.md) | [场景测试](../tests/EraScript.Tests/KojoScenarioTests.cs)覆盖前向调用、无可选分支、锁定项拦截和回看容量 |
@@ -216,8 +218,8 @@ VS Code 和其他 LSP 客户端可直接使用源码补全、悬停、引用和�
 | P2 生成器 | 已实现。[字段规则](GENERATORS_AND_LOCALIZATION.md#跨实体引用与配置手册)驱动取值与引用校验、LSP 和 `ers schema` 导出 |
 | P3 ERK 创作 | 已实现。[跨章节状态](ERASCRIPT_SPEC.md#跨章节状态)支持四种 VM 和试走快照，预设可组合，[流程诊断](ERASCRIPT_SPEC.md#流程诊断)覆盖无条件调用环、标签跳转环和不可达正文 |
 | P4 编辑器 | 已实现。[剧本导航与快速修复](LSP_AND_DEBUGGER.md#剧本导航与快速修复)覆盖显式导入、别名、角色和演出资源。验证[编辑行为](../tests/EraScript.Tests/LspStoryEditingTests.cs)与真实客户端协议 |
-| P5 运行时 | 计划验证增量缓存、热重载与存档兼容边界 |
-| P6 宿主与 Mod | 计划验证独立打包和依赖管理，由下游验收日程与地图事件 |
+| P5 运行时 | [共享运行时](REFACTORING.md#4-运行时与后端)已覆盖钩子、模块缓存、热重载与错误映射。后续验收旧版存档与新版本的兼容边界 |
+| P6 宿主与 Mod | [脚本、配置和 Mod](ERASCRIPT_SPEC.md#脚本配置和-mod-的内容标签)与剧本共用标签开关，[茶会示例](../example/README.md#试用事件开关)验证依赖过滤、道具注册和事件触发。后续验证独立打包，由下游验收日程与地图事件 |
 
 ### 后续生态扩展方向（v1.x）
 

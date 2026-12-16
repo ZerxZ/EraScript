@@ -59,10 +59,10 @@ internal sealed class KojoSectionSymbols(EraLspWorkspace workspace)
         return new(new("plaintext", $"{header}\n{Path.GetFileName(binding.Path)} · 第 {line + 1} 行"), Range(site));
     }
 
-    internal IReadOnlyList<LspLocation> References(Binding binding, bool includeDeclaration)
+    internal IReadOnlyList<LspLocation> References(Binding binding, bool includeDeclaration, CancellationToken cancellationToken)
     {
         var result = new List<LspLocation>();
-        foreach (var (path, file) in BoundFiles(binding))
+        foreach (var (path, file) in BoundFiles(binding, cancellationToken))
         {
             string uri = EraLspWorkspace.FilePathToUri(path);
             foreach (var site in file.KojoSections)
@@ -72,11 +72,11 @@ internal sealed class KojoSectionSymbols(EraLspWorkspace workspace)
         return result;
     }
 
-    internal bool CanRename(Binding binding, string replacement)
+    internal bool CanRename(Binding binding, string replacement, CancellationToken cancellationToken)
     {
         if (replacement.StartsWith("__", StringComparison.Ordinal) ||
             !workspace.GetWorkspaceRoots().Any(root => WithinRoot(root, binding.Path))) return false;
-        foreach (var (_, file) in BoundFiles(binding))
+        foreach (var (_, file) in BoundFiles(binding, cancellationToken))
         {
             if (file.KojoLocals.Any(v => v.Name == replacement) ||
                 file.Declarations.OfType<FunctionDecl>().Any(f => f.Name == replacement || f.Parameters.Any(p => p.Name == replacement)) ||
@@ -91,13 +91,14 @@ internal sealed class KojoSectionSymbols(EraLspWorkspace workspace)
         return !Path.IsPathRooted(relative) && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
-    private IEnumerable<(string Path, EraScriptFile File)> BoundFiles(Binding binding)
+    private IEnumerable<(string Path, EraScriptFile File)> BoundFiles(Binding binding, CancellationToken cancellationToken)
     {
         yield return (binding.Path, binding.File);
         if (!binding.File.IsFragmentLibrary) yield break;
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        foreach (string path in workspace.GetAllEraDocumentPaths())
+        foreach (string path in workspace.ReferenceCandidates(binding.Declaration.Name, cancellationToken))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!path.EndsWith(".erk", StringComparison.OrdinalIgnoreCase) || path.Equals(binding.Path, comparison) ||
                 workspace.GetParsedAst(path) is not { } file) continue;
             if (file.KojoSections.Any(s => s.Name == binding.Declaration.Name && s.ModulePath is { } module &&

@@ -364,7 +364,7 @@ public static partial class ErkKojoParser
                     {
                         if (tags != null)
                             state.Diagnostics.Add(new("ERA100", DiagnosticSeverity.Error, "同一选项只能声明一次 TAGS。", e.Span));
-                        tags = ReadEventTags(e.Value, state.Diagnostics);
+                        tags = ContentTagSyntax.ReadEventTags(e.Value, state.Diagnostics);
                     }
                     else if (normKey == "id" && e.Value is StringLiteralExpr idStr)
                     {
@@ -537,7 +537,7 @@ public static partial class ErkKojoParser
         var mapped = new List<EraAttribute>(attrs.Count);
         foreach (var a in attrs)
         {
-            if (IsTagDirective(rules, a.Name))
+            if (ContentTagSyntax.IsTagDirective(rules, a.Name))
             {
                 mapped.Add(a);
                 continue;

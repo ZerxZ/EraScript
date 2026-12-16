@@ -82,6 +82,11 @@ public sealed partial class LuaEmitter
 
     private void EmitConfigDecl(ConfigDecl cfg)
     {
+        if (cfg.EventTags.Count > 0)
+        {
+            WriteLine($"if {EmitEventTagCheck(cfg.EventTags)} then", cfg.Span);
+            _indent++;
+        }
         var merged = EraConfigValues.Merge(cfg, _fileDefaults, _baseConfigEntries);
         string keyExpr = cfg.Key is not null ? Quote(cfg.Key) : "nil";
         WriteLine($"__era_register_config({Quote(cfg.Kind)}, {keyExpr}, {{", cfg.Span);
@@ -103,6 +108,11 @@ public sealed partial class LuaEmitter
 
         _indent--;
         WriteLine("})");
+        if (cfg.EventTags.Count > 0)
+        {
+            _indent--;
+            WriteLine("end");
+        }
     }
 
     private void EmitEnumDecl(EnumDecl en)

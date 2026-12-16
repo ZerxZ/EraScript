@@ -37,13 +37,14 @@ internal sealed class EraTextDocumentSyncHandler(
         return Unit.Task;
     }
 
-    public override Task<Unit> Handle(DidSaveTextDocumentParams request, CancellationToken cancellationToken)
+    public override async Task<Unit> Handle(DidSaveTextDocumentParams request, CancellationToken cancellationToken)
     {
         if (request.Text is { } text)
             Change(request.TextDocument.Uri, text, null);
         else
-            diagnostics.Refresh(workspace.ApplyDiskChanges([request.TextDocument.Uri.ToNormalizedUriString()]));
-        return Unit.Task;
+            diagnostics.Refresh(await workspace.ApplyDiskChangesAsync(
+                [request.TextDocument.Uri.ToNormalizedUriString()], cancellationToken).ConfigureAwait(false));
+        return Unit.Value;
     }
 
     public override Task<Unit> Handle(DidCloseTextDocumentParams request, CancellationToken cancellationToken)

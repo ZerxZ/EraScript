@@ -61,7 +61,7 @@ public sealed class EraDiagnosticsGenerator : IIncrementalGenerator
                         attr.ApplicationSyntaxReference?.GetSyntax().GetLocation() ?? p.Locations.FirstOrDefault(),
                         p.Name, reason)));
                 if (kind == "Config" && FindAttribute(p, "ConfigKey") is not null) continue;
-                string name = FirstString(FindAttribute(p, "Name")) ?? ToSnakeCase(p.Name);
+                string name = FieldName(p);
                 if (!names.Add(name)) Report(kind == "Config" ? Field : Duplicate, p, name);
                 if (kind == "Config")
                     foreach (var alias in Aliases(FindAttribute(p, "ConfigField")))
@@ -89,10 +89,10 @@ public sealed class EraDiagnosticsGenerator : IIncrementalGenerator
                     continue;
                 }
                 var cmd = kind == "KojoLibrary" ? FindAttribute(method, "KojoCommand") : null;
-                string name = NamedString(cmd, "FunctionName") ?? FirstString(FindAttribute(method, "Name")) ?? ToEraMethodName(method.Name);
-                if (!names.Add(name)) Report(Duplicate, method, name);
-                if (kind != "KojoLibrary" || cmd?.NamedArguments.Any(k => k.Key == "ExposeDirective" && k.Value.Value is false) == true) continue;
-                foreach (var directive in Aliases(cmd).Prepend(FirstString(cmd) ?? name.ToUpperInvariant()))
+                var export = CommandExport(method, cmd);
+                if (!names.Add(export.Function)) Report(Duplicate, method, export.Function);
+                if (kind != "KojoLibrary" || export.Directive is null) continue;
+                foreach (var directive in Aliases(cmd).Prepend(export.Directive))
                     if (!directives.Add(directive)) Report(Directive, method, directive);
             }
         }

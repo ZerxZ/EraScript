@@ -268,7 +268,7 @@
       "patterns": [
         {
           "name": "support.function.dsl.erascript",
-          "match": "\\b(?:suppress_diagnostic|add_build_string|set_description|add_generators|on_file_parsed|set_target_lua|generator_end|on_diagnostic|before_build|build_target|remove_files|add_defines|add_lua_lib|after_build|on_generate|set_default|set_project|set_version|get_config|has_config|on_message|option_end|set_config|set_outdir|set_values|target_end|add_files|add_rules|build_all|generator|use_luarc|add_i18n|includes|rule_end|option|target|rule|Err|Ok)\\b(?=\\s*\\()"
+          "match": "\\b(?:suppress_diagnostic|add_build_string|set_description|add_generators|on_file_parsed|set_target_lua|generator_end|on_diagnostic|before_build|build_target|remove_files|tags_enabled|add_defines|add_lua_lib|after_build|on_generate|set_default|set_project|set_version|get_config|has_config|on_message|option_end|set_config|set_outdir|set_values|target_end|add_files|add_rules|build_all|generator|use_luarc|add_i18n|includes|rule_end|option|target|rule|Err|Ok)\\b(?=\\s*\\()"
         }
       ]
     },

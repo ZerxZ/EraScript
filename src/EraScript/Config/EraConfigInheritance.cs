@@ -7,6 +7,7 @@ namespace EraScript.Config;
 internal sealed class EraConfigInheritance
 {
     private readonly Dictionary<(string Kind, string Key), ConfigDecl> _entities = [];
+    internal Dictionary<(string Kind, string Key), IReadOnlyList<string>> BaseTags { get; } = [];
 
     public void Add(ConfigDecl declaration)
     {
@@ -18,6 +19,7 @@ internal sealed class EraConfigInheritance
         Action<EraDiagnostic> report, bool requireKnownBase, Action<string, string>? onDependency = null)
     {
         var resolved = new Dictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>();
+        BaseTags.Clear();
         foreach (var (target, declaration) in _entities)
         {
             var parent = Parent(declaration);
@@ -48,6 +50,8 @@ internal sealed class EraConfigInheritance
             }
 
             var entries = new List<ConfigEntry>();
+            var inheritedTags = ancestors.SelectMany(a => a.EventTags).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (inheritedTags.Length > 0) BaseTags[target] = inheritedTags;
             foreach (var ancestor in ancestors)
                 foreach (var entry in ancestor.Entries)
                     if (entry.Key != "extends") entries.Add(entry);
@@ -60,14 +64,13 @@ internal sealed class EraConfigInheritance
     private static ConfigEntry? Parent(ConfigDecl cfg) =>
         cfg.Entries.LastOrDefault(e => e.Key == "extends" && e.Value is StringLiteralExpr);
 
-    public static IReadOnlyDictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>? ResolveFile(
+    public IReadOnlyDictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>? ResolveFile(
         EraScriptFile file, Action<EraDiagnostic> report)
     {
         if (file.FileKind != EraFileKind.Config ||
             !file.Declarations.Any(d => d is ConfigDecl cfg && Parent(cfg) is not null)) return null;
 
-        var index = new EraConfigInheritance();
-        foreach (var declaration in file.Declarations.OfType<ConfigDecl>()) index.Add(declaration);
-        return index.Resolve(report, requireKnownBase: false);
+        foreach (var declaration in file.Declarations.OfType<ConfigDecl>()) Add(declaration);
+        return Resolve(report, requireKnownBase: false);
     }
 }

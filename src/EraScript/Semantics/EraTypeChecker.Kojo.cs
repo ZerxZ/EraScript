@@ -1,5 +1,6 @@
 using EraScript.Ast;
 using EraScript.Diagnostics;
+using EraScript.Kojo;
 
 namespace EraScript.Semantics;
 
@@ -48,5 +49,69 @@ public sealed partial class EraTypeChecker
         ArrayLiteralExpr array => array.Elements.Any(item => HasAssignment(item.Expression)),
         ObjectLiteralExpr obj => obj.Entries.Any(entry => HasAssignment(entry.Value)),
         _ => false
+    };
+
+    private void CheckSpeakerGroup(CallExpr call, Scope scope)
+    {
+        if (call.Callee is MemberExpr voice && call.Arguments.Count == 2 &&
+            call.Arguments[1].Value is ObjectLiteralExpr options && KojoSpeakerGroup.Read(options) is { } group)
+        {
+            // 首位角色走普通成员调用检查，其他已登记角色也必须支持同一个表情。
+            foreach (string name in group.Split(',').Skip(1))
+            {
+                if (!_catalog.Globals.TryGetValue(name, out var type)) continue;
+                if (type is HostObjectType { IsCharacter: true })
+                    ResolveMemberType(type, voice.MemberName, false, call.Span, emitErrors: true);
+                else Report("ERA206", DiagnosticSeverity.Error, $"'{name}' 不是可发言的角色。", call.Span);
+            }
+        }
+    }
+
+    private void CheckChoiceArguments(CallExpr call)
+    {
+        // 实参已经过普通调用检查，避免重复检查条件及其嵌套调用。
+        if (_suppressDiagnostics) return;
+        if (call.Callee is IdentExpr { Name: "ask" } &&
+            call.Arguments.Count > 0 &&
+            call.Arguments[0].Value is ArrayLiteralExpr askArr)
+        {
+            foreach (var elem in askArr.Elements)
+            {
+                if (elem.Expression is not ObjectLiteralExpr optObj) continue;
+                foreach (var entry in optObj.Entries)
+                {
+                    if (entry.IsSpread || entry.Key is null) continue;
+                    if (!_exprTypes.TryGetValue(entry.Value, out var valType)) continue;
+                    if (call.IsKojoChoice && entry.Key is "when" or "lock")
+                    {
+                        // 保留选项元数据原有的 ERA204，仅在一处检查布尔类型。
+                        var condition = new KojoCondition($"@CHOICE {entry.Key.ToUpperInvariant()}", entry.Value, optObj.Span);
+                        CheckCondition(condition, entry.Value, "ERA204");
+                        continue;
+                    }
+                    if (valType == EraType.Any) continue;
+                    if (entry.Key is "when" or "lock" && valType != EraType.Bool)
+                    {
+                        Report("ERA204", DiagnosticSeverity.Error,
+                            $"选项条件 '{entry.Key.ToUpperInvariant()}' 期望 bool，实际为 '{valType}'。",
+                            entry.Value.Span);
+                    }
+                    else if (entry.Key is "reason" or "label" or "id" && valType != EraType.String)
+                    {
+                        Report("ERA204", DiagnosticSeverity.Error,
+                            $"选项字段 '{entry.Key.ToUpperInvariant()}' 期望 string，实际为 '{valType}'。",
+                            entry.Value.Span);
+                    }
+                }
+            }
+        }
+    }
+
+    private bool IsDialogueCall(EraExpr callee) => callee switch
+    {
+        IdentExpr { Name: var name } when name is "nar" or "say" || _catalog.LocalizationFunctions.Contains(name) => true,
+        IdentExpr id when _usingBindings.TryGetValue(id, out var ub) && ub.IsCharacterExpression => true,
+        MemberExpr mem when _exprTypes.TryGetValue(mem.Target, out var t) && t is HostObjectType { IsCharacter: true } => true,
+        _ => false,
     };
 }

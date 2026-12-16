@@ -1,0 +1,8 @@
+set_file_tags("日常")
+
+item("menu")
+    set_name("菜单")
+
+item("invitation")
+    set_event_tags("庆典", "茶艺")
+    set_name("茶会请柬")

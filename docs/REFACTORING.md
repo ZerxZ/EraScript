@@ -33,7 +33,9 @@
 
 第三阶段已拆开配置、口上和脚本查询。编辑器从当前文档的目录选择描述符，保留用户输入的别名和钩子参数说明。自定义配置实体按类型和键索引，跳转和重命名使用去糖前的键位置。影响全局目录的变更仍会重建索引。
 
-下一阶段先为 `EraRuntime` 和 `EraEngine` 编写相同行为用例，明确模块安装、挂起恢复、取消和卸载的边界，再提取共享的运行时逻辑。
+第四阶段已统一钩子分发、按文件卸载、导入缓存、预编译包加载、错误映射和嵌套执行配额。[运行时契约测试](../tests/EraScript.Tests/RuntimeContractTests.cs)用同一组输入覆盖 `EraRuntime` 和 `EraEngine`。热重载保留显式的宿主回调，见[卸载与安装](MODDING_AND_SECURITY.md#卸载与安装)。
+
+第五阶段已拆分解析器、类型检查器、配置生成器和剧本生成器。五个阶段的主要改造均已落地。下文记录各模块的修改入口和回归测试。后续根据具体的脚本行为或重复转换决定是否继续拆分。
 
 ### 代码导航
 
@@ -49,17 +51,20 @@
 | 引用解析与绑定 | [SourcePaths](../src/EraScript/Workspace/Dependencies/SourcePaths.cs)、[ModuleReferences](../src/EraScript/Workspace/Dependencies/ModuleReferences.cs) | 排序和导入绑定共享同一次路径选择 |
 | 编译顺序 | [CompilationOrder](../src/EraScript/Workspace/Dependencies/CompilationOrder.cs) | 层次优先级、循环位置、同优先级的稳定顺序 |
 | 重编范围 | [InvalidationGraph](../src/EraScript/Workspace/Dependencies/InvalidationGraph.cs)、[ReloadPlanner](../src/EraScript/Workspace/HotReload/ReloadPlanner.cs) | 沿新旧关系传播变化，分部声明可以双向关联，失败路径留待重试 |
+| 批次复用 | [ReloadLayout](../src/EraScript/Workspace/HotReload/ReloadLayout.cs) | 比较合并前的语法树和导入路径。整批改动都满足条件后替换有变化的文件，保留编译顺序 |
 | 默认值与目录登记 | [ConfigDefaults](../src/EraScript/Workspace/Configuration/ConfigDefaults.cs)、[ConfigIndex](../src/EraScript/Workspace/Configuration/ConfigIndex.cs) | 目录继承、显式 includes、基类字段，单独处理声明顺序 |
 | 完整性校验 | [ConfigIntegrityValidator](../src/EraScript/Workspace/Configuration/ConfigIntegrityValidator.cs) | 只读目录，重复键、重复 ID 和悬空引用按原始位置报告 |
 | 字段规则 | [生成器](../src/EraScript.Generators/Config/EraConfigGenerator.Rules.cs)、[字段校验](../src/EraScript/Config/EraConfigValidation.cs)、[引用](../src/EraScript/Config/EraConfigReferences.cs) | 生成器检查声明。编译器和工作台检查合并值。编辑器另行索引原始键跨度 |
 | 配置手册 | [动词](../src/EraScript/Config/EraConfigVerbs.cs)、[导出](../src/EraScript/Config/EraConfigDocumentation.cs) | 字段与动词的说明、Markdown 和 JSON 使用同一批已注册的描述符 |
 | 剧本状态 | [声明](../src/EraScript/Parsing/ErkKojoParser.State.cs)、[运行时](../src/EraScript/Runtime/EraStoryState.cs)、[快照格式](../src/EraScript/Runtime/EraStorySnapshot.cs) | 工作台比较同名初值。每个 VM 隔离进度。静态试走复制标量，文件读写归宿主和 CLI |
-| 剧本流程 | [语义分析](../src/EraScript/Semantics/EraTypeChecker.StoryFlow.cs)、[语句块](../src/EraScript/Parsing/ErkKojoParser.cs) | 名称绑定后检查预设目标与调用环。标签降级前检查跳转环和不可达语句。两种循环复用[流程图](../src/EraScript/Kojo/KojoFlowGraph.cs)。预览与 LSP 直接复用编译诊断 |
+| 剧本流程 | [语义分析](../src/EraScript/Semantics/EraTypeChecker.StoryFlow.cs)、[语句块](../src/EraScript/Parsing/ErkKojoParser.Statements.cs) | 名称绑定后检查预设目标与调用环。标签降级前检查跳转环和不可达语句。两种循环复用[流程图](../src/EraScript/Kojo/KojoFlowGraph.cs)。预览与 LSP 直接复用编译诊断 |
 | 热重载源码 | [ReloadSources](../src/EraScript/Workspace/HotReload/ReloadSources.cs) | 维护当前路径、解析结果和待撤销的已发布路径。管理器在宿主回调成功后确认交付 |
 | 项目符号 | [HostTypeCatalog.Symbols](../src/EraScript/Semantics/HostTypeCatalog.Symbols.cs) | 以宿主声明为起点重建项目视图。空配置集也能撤销旧声明 |
 | 隐式配置依赖 | [CatalogReads](../src/EraScript/Semantics/CatalogReads.cs)、[ConfigDependencies](../src/EraScript/Workspace/HotReload/ConfigDependencies.cs) | 类型检查时记录查找的全局名和访问的标志、素質集合。只将这些引用用于失效传播和缓存键 |
 | 磁盘缓存 | [LuaOutputCache](../src/EraScript/Workspace/HotReload/LuaOutputCache.cs) | 只读写 Lua 和源码映射，输入文件集合由依赖图计算 |
 | 工作区扫描 | [LspWorkspaceScanner](../src/EraScript.Lsp/Services/LspWorkspaceScanner.cs) | 索引与查找引用共享目录过滤，跳过目录链接，保留 `dist/meta/*.meta.lua` 声明 |
+| 项目索引 | [LspProjectIndex](../src/EraScript.Lsp/Services/LspProjectIndex.cs) 和[工作区调度](../src/EraScript.Lsp/Services/EraLspWorkspace.Indexing.cs) | 由扫描器准备配置、宿主与元数据。工作区检查请求及输入版本后发布，取消保留原结果 |
+| 引用查询 | [LspReferenceIndex](../src/EraScript.Lsp/Services/LspReferenceIndex.cs) 和[工作区查询](../src/EraScript.Lsp/Services/EraLspWorkspace.References.cs) | 维护名称与文件的双向关系。具体作用域、导入路径和编辑位置由各语言查询确定 |
 | 编辑器文件访问 | [LspProjectFiles](../src/EraScript.Lsp/Services/Modules/LspProjectFiles.cs) | 同一个根目录及挂载表用于整条导入链。物理路径标识缓冲区，虚拟路径决定相对导入位置 |
 | 编辑器模块分析 | [LspModuleAnalyzer](../src/EraScript.Lsp/Services/Modules/LspModuleAnalyzer.cs) | 用同一棵语法树收集导入并调用 `FileAnalyzer`。导入的脚本只做分析，直接请求的文档才发射 Lua |
 | 文档失效与通知 | [LspDocumentCache](../src/EraScript.Lsp/Services/Modules/LspDocumentCache.cs)、[EraDiagnosticPublisher](../src/EraScript.Lsp/Handlers/EraDiagnosticPublisher.cs) | 根据依赖图清理缓存，只向受影响且打开的文档推送诊断，关闭时清除原文档的诊断 |
@@ -68,9 +73,30 @@
 
 [模块测试](../tests/EraScript.Tests/WorkspaceModuleTests.cs)验证排序、循环位置、生成输入去重、配置诊断和导入目标变更。
 
-[入口对照测试](../tests/EraScript.Tests/CompilationPipelineTests.cs)用同一脚本比较单文件、工作台与热重载。热重载仍会重建批次依赖图，只有受影响的文件重新做语义分析和发射。宿主注册或诊断策略变化会重新检查全部单元。
+[入口对照测试](../tests/EraScript.Tests/CompilationPipelineTests.cs)用同一脚本比较单文件、工作台与热重载。热重载只对受影响的文件重新做语义分析和发射。宿主注册或诊断策略变化会重新检查全部单元。
 
 [热重载对照测试](../tests/EraScript.Tests/ReloadConsistencyTests.cs)用同一组当前源码启动新的管理器，逐文件比较成功状态、诊断、导出值类型、Lua 和源码映射。另有用例检查未修改单元复用、注册表缓存、同名宿主值恢复、取消和卸载重试。运行时状态的清理仍由宿主处理。
+
+### 增量编辑性能
+
+在仓库根执行 `dotnet run -c Release --project tests/EraScript.Performance`。这个[独立测量程序](../tests/EraScript.Performance/Program.cs)为每个场景预热 4 次，再分别报告 21 次操作的耗时中位数和当前线程分配字节数中位数。样本不计测试数据写入和清理。只有新建工作区场景计入项目索引和打开文档。首次引用查询另用一份已打开的工作区，计入创建引用索引的耗时。语言服务场景直接调用工作区 API，排除进程启动、客户端通信和界面渲染。操作系统可能已缓存测试文件。使用相同机器和构建配置比较结果，耗时不作为 CI 通过条件。
+
+| 场景 | 复用范围 | 验证方式 |
+|---|---|---|
+| 1,000 个脚本导入同一个模块，编辑其中一个脚本 | 文件集、路径以及导入和包含关系不变时复用排序与依赖图。改动文件涉及类、接口、枚举、`@STATE` 或解析失败时重新准备批次。上次有批次诊断时也会重建 | 测量程序检查重编清单。[热重载对照测试](../tests/EraScript.Tests/ReloadConsistencyTests.cs)检查六种 Lua 目标、导入改向、改名和诊断恢复 |
+| 热重载 1,000 份 `.erc` 中一件道具的名称和价格 | [ConfigValueEdits](../src/EraScript/Workspace/HotReload/ConfigValueEdits.cs) 比较声明及标量字段的类型。涉及跨文件约束时重建索引。[SchemaBatch](../src/EraScript/Semantics/HostTypeCatalog.Symbols.cs)在批次结束时为每个有改动的注册表生成一次快照 | 检查重编范围与输出值。对照全量构建验证越界值、继承、跨实体引用与旧快照 |
+| 新建含 1,000 份配置的工作区并首次分析一份 `.erc` | [项目索引](../src/EraScript.Lsp/Services/LspProjectIndex.cs)在一次扫描中按目录复用清单查询。打开已索引的文件时直接接入编辑器文本 | 检查实体总数和首份文档的分析结果。[索引测试](../tests/EraScript.Tests/LspConfigInferenceTests.cs)还覆盖新出现的局部清单和关闭文档后的恢复 |
+| 250 或 1,000 份配置中编辑一份已打开的 `.erc` | [ConfigFileIndex](../src/EraScript.Lsp/Services/Configuration/ConfigFileIndex.cs) 保存单文件结果。普通字段改动若保留键、引用位置和推断类型，[ConfigEntitySet](../src/EraScript.Lsp/Services/Configuration/ConfigEntitySet.cs)只替换生效的实体，保留原枚举顺序和旧查询结果 | 检查名称更新、同名覆盖和撤销覆盖。引用移动时恢复按路径汇总 |
+| 修改道具价格，再请求这份配置和 48 个已打开的独立脚本 | 沿文件依赖图清理分析和导出。角色或素质改变全局目录时全部刷新。配置键的增删另行通知引用该类别的文件 | [协议测试](../tests/EraScript.Tests/LspModuleTests.cs)连续移除、恢复配置键，检查未编辑文档收到的 `ERA229` 及其清除 |
+| 500 个脚本中定位声明、导入及使用共三处引用 | 分别测量第一次查找、重复查找和移动引用行后的查找。已建索引的普通编辑只更新改动文件的词条，再核对候选文件中的精确位置 | 检查命中总数和最后一处的位置。[引用测试](../tests/EraScript.Tests/LspReferenceIndexTests.cs)另查磁盘增删、编辑器覆盖、跨章冲突、取消及并发编辑 |
+| 解析 2,000 行含发言人别名和旁白的 `.erk` | [逐行扫描](../src/EraScript/Parsing/ErkKojoParser.Scanning.cs)保留原始缩进。普通正文跳过指令匹配。单人发言直接查别名 | 检查段落和语句数量。[解析测试](../tests/EraScript.Tests/ParserContractTests.cs)覆盖混合换行、空格和不可达位置。[编辑测试](../tests/EraScript.Tests/LspStoryEditingTests.cs)检查别名重命名范围 |
+| 再次编译同一份 2,000 行剧本 | [内存缓存](../src/EraScript/EraCompiler.cs)直接计算 UTF-16 码元的 SHA-256，避免分配整份转码文本。磁盘缓存格式保持不变 | 检查命中时复用同一结果。[编译测试](../tests/EraScript.Tests/CompilationPipelineTests.cs)区分未完成的代理对与替换字符，并验证路径、选项和清空缓存 |
+
+[注册表生成器](../src/EraScript.Generators/Registry/EraRegistryGenerator.cs)的缓存用 Roslyn 的输出步骤单独验证。运行 `dotnet test tests/EraScript.Tests/EraScript.Tests.csproj --filter FullyQualifiedName~GeneratorDriverTests`，检查受影响组重新生成、无关组命中缓存和冲突位置更新。
+
+[后台扫描测试](../tests/EraScript.Tests/LspIndexingTests.cs)用宿主注册回调暂停扫描，验证取消、覆盖请求、异常和连续输入。扫描期间普通 `.ers` 与 `.erk` 编辑只影响文档和引用。配置、挂载或宿主目录变更会使未发布的项目索引过期。嵌入方式见[后台索引与取消](LSP_AND_DEBUGGER.md#后台索引与取消)。
+
+[CompilationCache](../src/EraScript/Compilation/CompilationCache.cs) 按最近访问顺序管理成功的单文件结果。默认上限为 256 条和估算 64 MiB，同时受两个上限约束。超大结果绕过缓存。测量时分别记录 `CacheEntryCount` 和 `EstimatedCacheBytes`，估值与进程内存分开解读。见[计量规则](ERASCRIPT_SPEC.md#单文件编译缓存)和[并发、缩容和绕过缓存测试](../tests/EraScript.Tests/CompilationCacheTests.cs)。
 
 ## 顺序与验收
 
@@ -117,9 +143,16 @@
 
 ### 4. 运行时与后端
 
-先写 `EraRuntime` 和 `EraEngine` 的相同行为用例，再逐项共用加载、钩子生命周期、错误映射与卸载。LuaCSharp 的强类型对象保留在专用适配层。裸机状态、显式模块安装和后端能力边界保持不变。
+两套入口保留原生对象、宿主绑定和公开异常类型。以下模块位于核心程序集，`EraScript.Runtime` 通过内部可见性复用它们。每个实例单独持有偏好、缓存和执行状态。
 
-验收覆盖脚本挂起、恢复、按标签取消、重复加载、宿主异常、空值、零基数组及沙箱。每个改动在支持的真实后端执行。
+| 修改目标 | 负责模块 | 验收行为 |
+| --- | --- | --- |
+| 注册顺序与触发资格 | [HookDispatcher](../src/EraScript/Runtime/HookDispatcher.cs) | 优先级降序，同级按注册顺序。每轮复制候选列表，每次调用前重查开关。已取消的调用不消耗 `ONCE` |
+| 模块路径与导出 | [RuntimeModules](../src/EraScript/Runtime/RuntimeModules.cs) | 导入成功才缓存，包含文件每次执行。包内按导入方目录找到同名脚本。失效时只移除目标导出和仍指向它的别名 |
+| 错误与控制流 | [RuntimeExecution](../src/EraScript/Runtime/RuntimeExecution.cs) | 入口选择原生调用与异常类型。嵌套导入共用外层步数和时间配额。控制流跳转与沙箱异常保持可辨识 |
+| 文件与行号 | [RuntimeSources](../src/EraScript/Runtime/RuntimeSources.cs) | 执行结束或抛错时恢复调用方。先按文件名映射，缺少文件名时才回退到当前源码 |
+
+运行 `dotnet test tests/EraScript.Tests/EraScript.Tests.csproj --filter FullyQualifiedName~RuntimeContractTests` 验证脚本挂起、恢复、按标签取消、重复加载、宿主异常、空值、零基数组及沙箱。异步宿主回调只在声明 `SupportsAsyncHostCalls` 的后端上验证，所有后端都检查调度器的取消与释放。
 
 #### 对白的编译与播放边界
 
@@ -155,9 +188,16 @@
 
 ### 5. 解析、语义与生成器内部
 
-按一项语法从解析到执行逐条迁移。先分离表达式优先级、声明与错误恢复，再分离类型作用域、调用约束和控制流。生成器保留已有增量模型，将配置及口上中的特性读取、模型校验、代码输出分开。只有在多目标发射持续重复同一段转换时才引入专门的中间表示。
+| 修改目标 | 主要入口 | 需要保持的行为 |
+| --- | --- | --- |
+| 解析表达式 | [组合顺序](../src/EraScript/Parsing/EraParser.cs)、[基本表达式](../src/EraScript/Parsing/EraParser.Expressions.cs)、[后缀](../src/EraScript/Parsing/EraParser.Postfix.cs)、[优先级](../src/EraScript/Parsing/EraParser.Operators.cs) | 先构造主表达式，再应用后缀和运算符。模式与普通表达式共享标量字面量。泛型调用与小于号的区分留在后缀解析 |
+| 声明和恢复 | [函数签名](../src/EraScript/Parsing/EraParser.Declarations.cs)、[类型声明](../src/EraScript/Parsing/EraParser.TypeDeclarations.cs)、[恢复](../src/EraScript/Parsing/EraParser.Recovery.cs)、[片段](../src/EraScript/Parsing/EraParser.Snippets.cs) | 函数体出错时用原始签名和恢复后的正文调用 `FunctionSignature.Bind`。保留函数范围、属性、标签和后续声明。剧本片段保留诊断行列 |
+| 名称与调用 | [词法作用域](../src/EraScript/Semantics/EraTypeChecker.Scope.cs)、[类型引用](../src/EraScript/Semantics/EraTypeChecker.Types.cs)、[调用分发](../src/EraScript/Semantics/EraTypeChecker.Calls.cs)、[实参约束](../src/EraScript/Semantics/EraTypeChecker.Arguments.cs) | 全局查找记录工作台依赖。每层成员调用只检查一次接收对象。先推导普通实参，再向回调传递参数类型。选项检查复用已推导的类型 |
+| 控制流与返回值 | [分支与窄化](../src/EraScript/Semantics/EraTypeChecker.ControlFlow.cs)、[返回类型](../src/EraScript/Semantics/EraTypeChecker.Returns.cs)、[模式覆盖](../src/EraScript/Semantics/EraTypeChecker.Patterns.cs) | 分支和循环共享返回上下文。函数、回调和块表达式独立收集返回类型，禁止从嵌套函数用 `#through` 穿透外层 `switch` |
+| 配置生成 | [特性读取](../src/EraScript.Generators/Config/EraConfigGenerator.Extraction.cs)、[类型分类](../src/EraScript.Generators/Config/EraConfigGenerator.FieldTypes.cs)、[规则](../src/EraScript.Generators/Config/EraConfigGenerator.Rules.cs)、[描述符](../src/EraScript.Generators/Config/EraConfigGenerator.Descriptors.cs)、[赋值](../src/EraScript.Generators/Config/EraConfigGenerator.Hydration.cs) | 类型分类驱动约束校验和读取器选择。新增模型字段时核对相等性和增量失效 |
+| 剧本生成 | [钩子读取](../src/EraScript.Generators/Kojo/EraKojoGenerator.Hooks.cs)、[指令读取](../src/EraScript.Generators/Kojo/EraKojoGenerator.Libraries.cs)、[钩子输出](../src/EraScript.Generators/Kojo/EraKojoGenerator.HookEmission.cs)、[库输出](../src/EraScript.Generators/Kojo/EraKojoGenerator.LibraryEmission.cs) | [特性与命名规则](../src/EraScript.Generators/Common/GeneratorSymbols.Attributes.cs)供描述符、源码诊断和注册表共用。空白名称按默认顺序回退 |
 
-验收覆盖错误恢复后的后续声明、原始 SourceSpan、各 Lua 方言、生成器诊断定位和无关编辑的缓存命中。删除被替代的分支后再进入下一项。
+[解析契约](../tests/EraScript.Tests/ParserContractTests.cs)检查结合顺序和恢复后的源码位置。[语义作用域](../tests/EraScript.Tests/SemanticScopeTests.cs)检查闭包隔离、回调提示和诊断次数。[生成器驱动测试](../tests/EraScript.Tests/GeneratorDriverTests.cs)检查源码定位和无关编辑的缓存命中。[下游契约](../tests/EraScript.Tests/GeneratedContractsTests.cs)检查生成代码的实际安装和执行。六个 Lua 目标继续共用现有 AST，待多目标发射持续重复同一段转换时再评估专门的中间表示。
 
 ## 每次合入的约束
 

@@ -29,7 +29,7 @@ public static partial class ErkKojoParser
                     if (key.CanonicalKey == "when" && when is null) { when = entry.Value; continue; }
                     if (key.CanonicalKey == "tags" && tags is null)
                     {
-                        tags = ReadEventTags(entry.Value, diagnostics);
+                        tags = ContentTagSyntax.ReadEventTags(entry.Value, diagnostics);
                         continue;
                     }
                 }

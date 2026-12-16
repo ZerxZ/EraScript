@@ -72,6 +72,8 @@ public sealed class EraSandboxGuard
         }
     }
 
+    internal void SwitchSource(string file) => _activeFile = file;
+
     public void Tick(int sourceLine)
     {
         if (_activeCt.IsCancellationRequested)

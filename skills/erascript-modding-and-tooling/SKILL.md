@@ -19,6 +19,7 @@ for EraScript authors) or a **`mod.json`**:
 #### Option A: `mod.erc` (Xmake-Style Declarative Manifest)
 ```erc
 mod("festival_event")
+    set_event_tags("庆典")
     set_name("星夜祭特别企划")
     set_version("1.0.0")
     set_author("LunaWorks")
@@ -34,6 +35,7 @@ mod("festival_event")
 ```json
 {
   "id": "starlight_tea_pack",
+  "eventTags": ["茶艺"],
   "name": "星光茶饮扩展包",
   "version": "1.2.0",
   "author": "Atelier Starlight",
@@ -50,6 +52,10 @@ mod("festival_event")
 ```
 
 ### Resolve and mount packages
+
+Apply player choices before mounting. For example, call `rt.EventFilter.SetEnabled("茶艺", false)` and pass the same filter to the load options below. Use `set_event_tags` on `mod(...)` or JSON `eventTags` for package requirements. Keep `tags` for search categories. Every required tag must be enabled. `resolution.FilteredMods` includes excluded packages and their transitive required dependents. Optional dependents stay eligible. Rebuild the workspace, mounts and runtime when changing the package set.
+
+For partial restrictions, tag the relevant `.ers` or `.erk` file with `@FILE_TAGS` or a single function or section with `@TAGS`. Data files use `set_file_tags` at the top or `set_event_tags` inside the entity. Test with `dotnet run --project example -- --filters`.
 
 - Use one manifest per directory. `mod.json` takes precedence if both exist. `EraModManifest.FromErc` registers the `[EraConfig("mod")]` descriptor and reads the first `mod(...)` declaration. Pass bare IDs to `add_dependencies`. JSON dependency entries can include `{ "modId": "starlight_tea_pack", "minVersion": "1.1.0", "optional": false }`.
 - Inspect `resolution.Diagnostics` for missing or outdated dependencies (`ERA230`), cycles (`ERA231`), conflicts (`ERA232`), game version mismatch (`ERA233`), duplicate IDs (`ERA234`) and invalid IDs (`ERA235`). Dependency edges take precedence over `loadOrder`. Lower numbers load earlier among available packages.
@@ -73,6 +79,7 @@ var (ws, resolution, files) = EraModManager.CreateWorkspaceWithMods(
     "game", new EraPhysicalFileSystem("./content", readOnly: true), packages,
     new EraModLoadOptions
     {
+        EventFilter = rt.EventFilter,
         CurrentGameVersion = "0.2.0",
         AllowModOverrides = false,
         BaseFileFilter = path => path.StartsWith("data/") ||
@@ -106,7 +113,7 @@ For the upstream cafe example, use the actual paths under `example/`, allow the 
 ### Batch reload and cleanup
 
 - Stage `RemoveFile`, `RenameFile` and `SetFile` calls, including any updated import strings, then await `ApplyChangesAsync()`. These operations only affect tracked source paths. The host owns disk changes. Call the same method after changing host registrations or diagnostic options.
-- Use `OnUnitRemovedAsync` to unload previously published paths and `OnUnitReloadedAsync` to replace successful units. Cancel tagged continuations with `rt.Coroutines.CancelAll(path)` and unregister old hooks with `rt.Hooks.UnregisterBySourceFile(path)`. Clean up module exports and preserve game state explicitly.
+- Use `OnUnitRemovedAsync` to unload previously published paths and `OnUnitReloadedAsync` to replace successful units. Cancel tagged continuations with `rt.Coroutines.CancelAll(path)`. Remove old hooks through `rt.Hooks.UnregisterBySourceFile(path)` or `engine.UnregisterHooksBySourceFile(path)`. Call `InvalidateModule(path)` on the same VM, then reload callers that captured previous exports. Register the first returned export table with `RegisterModule(path, values[0])` to avoid running initialization twice.
 - Review `RemovedFiles` and `UpdatedUnits`. Unloads precede installation. Failed units and incomplete removals stay pending. Completed callbacks have no batch rollback. See `docs/MODDING_AND_SECURITY.md` for a complete example.
 - Project schemas are rebuilt from host registrations and currently valid configs. Registry and bag reads can invalidate scripts without imports. A cache hit reuses Lua and mappings after semantic analysis. Keep independent projects on separate compilers and separate cache directories.
 
@@ -173,6 +180,7 @@ ers dap --port 4711
 - The editor uses unsaved Era documents for import analysis, symbol completion and navigation. Changing an export refreshes diagnostics in open importers. Closing a document restores the disk version. VS Code watches saved Lua modules. Embedded clients can also send Lua buffers through `OpenDocument`, `UpdateDocument` and `CloseDocument`, and report disk events through `OnFileChangedOnDisk`.
 - Check `erascript.externalModules` for explicit mounts. Relative imports inside `@alias/api.ers` resolve within the mount. To verify the active root, test a local module and a mounted module with the same filename. Check `docs/LSP_AND_DEBUGGER.md` for the two-file example.
 
+- For background indexing, await `workspace.SetWorkspaceRootsAsync(roots, token)`. A newer root request supersedes an earlier scan and the earlier call returns `false`. Caller cancellation raises `OperationCanceledException`. Keep descriptor registration safe for concurrent calls. Notify the workspace of both paths after a disk rename. Pass the request token to `GetReferences` and `RenameSymbol`. Reanalyze the document if edits invalidate a rename.
 - `EraLspWorkspace.ConfigureCatalog` accepts a registration callback for custom game descriptors. The language server registers `mod.erc` automatically. Static grammars use built-in metadata. A game process does not configure a separate LSP process.
 - For custom configuration keys, use navigation and rename on the declaration or on a direct `extends` / `inherit` reference. Other strings may carry game-specific references. Check them separately. In `.erk`, compare signature help for an action with and without parentheses. Named hook arguments should display the documentation of the selected hook.
 - `ers dap` uses stdio by default, or a single loopback TCP session with `--port`. To debug a game, share an `EraDebugger` with `EraDapSession` and feed it `RegisterSourceMap`, `PushFrame`, `OnLineAsync` and `PopFrame` from execution. Supply `ConditionEvaluator` for conditional expressions. `DetachClient()` resumes a paused execution.

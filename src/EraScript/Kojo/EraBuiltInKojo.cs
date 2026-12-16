@@ -176,15 +176,15 @@ public sealed partial class EraKojoAttrHook : EraTaggedHook
     "FILE_TAGS",
     EraKojoDirectiveKind.FileTags,
     IsTopLevel = true,
-    Detail = "声明整份剧本共用的事件标签",
-    Documentation = "`@FILE_TAGS(\"NTR\")` 写在文件首个非注释行。适用于开场、全部段落和片段。段落的 `@TAGS` 可以追加条件，不能取消文件标签。",
+    Detail = "声明整个文件共用的内容标签",
+    Documentation = "`@FILE_TAGS(\"NTR\")` 写在文件首个非注释行。剧本会检查开场和所有段落。脚本模块在加载前检查，关闭时跳过导入和初始化。`@TAGS` 可以追加条件。",
     SnippetWithoutAt = "FILE_TAGS(\"${1:日常}\")")]
 [EraKojoControlDirective(
     "TAGS",
     EraKojoDirectiveKind.EventTags,
     IsTopLevel = true,
-    Detail = "声明下一个 @KOJO 段落的事件标签",
-    Documentation = "`@TAGS(\"纯爱\", \"NTL\", \"后宫\")` 与钩子放在同一段头。所有标签都开启时才能进入该段落。可用于没有钩子的本地段落。",
+    Detail = "为下一个剧本段落或脚本函数声明内容标签",
+    Documentation = "`@TAGS(\"纯爱\", \"NTL\", \"后宫\")` 放在 `@KOJO` 或脚本函数上方。所有标签都开启时才进入正文。被过滤的调用返回 false。",
     SnippetWithoutAt = "TAGS(\"${1:纯爱}\")")]
 [EraKojoControlDirective(
     "STATE",

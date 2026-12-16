@@ -9,7 +9,8 @@ namespace EraScript.Compilation;
 /// <summary>校验与发射必须使用同一份文件默认值及实体继承链。</summary>
 internal sealed record ResolvedConfig(
     IReadOnlyList<ConfigEntry> Defaults,
-    IReadOnlyDictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>? Bases);
+    IReadOnlyDictionary<(string Kind, string Key), IReadOnlyList<ConfigEntry>>? Bases,
+    IReadOnlyDictionary<(string Kind, string Key), IReadOnlyList<string>>? BaseTags = null);
 
 /// <summary>已完成语义检查的单元。工作台可在发射前发布诊断和导出符号。</summary>
 internal sealed record FileAnalysis(

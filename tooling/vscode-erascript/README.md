@@ -5,6 +5,7 @@ Official VS Code extension for **EraScript (`.ers`)**, **EraConfig (`.erc`)**, a
 ## Features
 
 - **Event tags in `.erk`**. Start a file with `@FILE_TAGS("romance")` to cover the whole chapter. Place `@TAGS("daily")` above `@KOJO` for extra conditions on one section. Add `[TAGS: "daily"]` to individual `@CHOICE` and random `@CASE` entries. Press **Ctrl+Space** for metadata keys. Preview the route with `ers preview story.erk --disable-tag romance`.
+- **Content preferences in scripts and configs**. In `.ers`, use `@FILE_TAGS("daily")` before imports, `@TAGS("festival")` above a function, and `tags_enabled("festival")` in expressions. In `.erc`, complete `set_file_tags` at the top or `set_event_tags` inside a block, including `mod(...)`. Existing `set_tags` categories remain independent.
 
 - **TextMate Syntax Highlighting** for `.ers`, `.erc`, and `.erk`:
   - `.ers`: template strings with `${...}` expression highlighting, `#assert`/`#run`/`#complete`/`#through` directives, `@Decorator` attributes, `partial class`/`record`/`interface`/`enum`, `StringBuilder`/`Map`/`Result`/`Chara`/`World`, Xmake-style `build.ers` DSL, and Lua-superset syntax.

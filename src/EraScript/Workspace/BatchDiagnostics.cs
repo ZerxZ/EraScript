@@ -7,6 +7,8 @@ internal sealed class BatchDiagnostics
 {
     private readonly Dictionary<string, List<EraDiagnostic>> _byPath = new(StringComparer.OrdinalIgnoreCase);
 
+    public bool IsEmpty => _byPath.Count == 0;
+
     public IReadOnlyList<EraDiagnostic> For(string path) =>
         _byPath.TryGetValue(path, out var diagnostics) ? diagnostics : [];
 

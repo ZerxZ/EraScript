@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using EraScript.CodeGen;
 using EraScript.Diagnostics;
+using EraScript.FileSystem;
 using EraScript.Kojo;
 using EraScript.Semantics;
 
@@ -11,7 +12,7 @@ public sealed record EraEngineSayRecord(object? Speaker, string Expression, stri
 
 public sealed record EraEngineConfigRecord(string Kind, string? Key, object Data);
 
-public sealed class EraEngineHookRecord
+public sealed class EraEngineHookRecord : IRuntimeHook
 {
     public required string AttributeName { get; init; }
     public required string FunctionName { get; init; }
@@ -20,7 +21,9 @@ public sealed class EraEngineHookRecord
     public required object Handler { get; init; }
     public string? EventId { get; init; }
     public IReadOnlyList<string> Tags { get; init; } = [];
+    public string? SourceFile { get; init; }
     public bool HasFired { get; internal set; }
+    void IRuntimeHook.MarkFired() => HasFired = true;
 }
 
 public sealed class EraEngineCompilationException(IReadOnlyList<EraDiagnostic> diagnostics)
@@ -45,32 +48,31 @@ public sealed class EraEngine : IDisposable
 {
     private readonly IEraLuaBackend _backend;
     private readonly EraCompiler _compiler;
-    private readonly Dictionary<string, EraSourceMap> _sourceMaps = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, object?> _moduleCache = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<EraEngineHookRecord>> _hooks = new(StringComparer.Ordinal);
+    private readonly RuntimeExecution<object?> _execution;
+    private readonly RuntimeModules<object?> _modules;
+    private readonly HookDispatcher<EraEngineHookRecord> _hooks = new();
     private readonly List<EraEngineConfigRecord> _configs = [];
     private readonly Dictionary<string, object> _configRegistries = new(StringComparer.Ordinal);
-    private readonly EraSandboxGuard _sandboxGuard = new();
-    private EraFlowController? _flow;
-    private (Packaging.EraBundle Bundle, string From)? _loadingEntry;
-    private Func<string, string?>? _moduleResolver;
     private Func<EraEngineSayRecord, CancellationToken, ValueTask>? _sayHandler;
     private bool _bootstrapped;
 
     public IEraLuaBackend Backend => _backend;
     public EraStoryState StoryState { get; }
-    public EraEventFilter EventFilter { get; } = new();
+    public EraEventFilter EventFilter => _hooks.EventFilter;
     public EraCompiler Compiler => _compiler;
-    public LuaTarget TargetLua { get; set; }
+    public LuaTarget TargetLua { get => _modules.Target; set => _modules.Target = value; }
     public List<EraEngineSayRecord> SayHistory { get; } = [];
     public IReadOnlyList<EraEngineConfigRecord> Configs => _configs;
 
     public EraEngine(IEraLuaBackend backend, HostTypeCatalog? catalog = null)
     {
         _backend = backend;
+        _execution = new(backend, backend.ExecuteLuaAsync,
+            static (file, message, raw, ex) => new EraEngineRuntimeException(file, message, raw, ex));
         StoryState = new EraStoryState(backend);
         _compiler = new EraCompiler(catalog ?? HostTypeCatalog.CreateDefault());
-        TargetLua = backend.TargetLua;
+        _modules = new(_execution, _compiler, () => backend.CreateTable(),
+            static diagnostics => new EraEngineCompilationException(diagnostics)) { Target = backend.TargetLua };
         InstallHostBridgeFunctions();
         EventFilter.Install(backend);
     }
@@ -146,14 +148,14 @@ public sealed class EraEngine : IDisposable
     /// <summary>
     /// 配置编译器提示与非阻塞告警开关（如关闭 <c>ERA401</c> Lua 兼容写法提示、<c>ERA214</c> 属性拼写提示等）。
     /// </summary>
-    public EraFlowController? Flow => _flow;
+    public EraFlowController? Flow => _execution.Flow;
 
     /// <summary>
     /// 启用后端无关的一等交互挂起与阶段切换原语（暴露强类型 <c>Flow.suspend</c> / <c>Flow.transition</c> / <c>Flow.current_stage</c>）。
     /// </summary>
     public EraEngine UseFlow(EraFlowController? controller = null)
     {
-        _flow = controller ?? new EraFlowController();
+        _execution.Flow = controller ?? new EraFlowController();
         var flowTbl = _backend.CreateTable();
         _backend.SetTableField(flowTbl, "suspend", (Func<object?[], CancellationToken, ValueTask<object?>>)(async (args, ct) =>
         {
@@ -162,17 +164,17 @@ public sealed class EraEngine : IDisposable
             var choices = args.Length > 2 && args[2] is not null
                 ? _backend.ReadArray(args[2]!).Select(FormatValue).ToArray()
                 : Array.Empty<string>();
-            var resp = await _flow.SuspendAsync(new EraInteractionRequest(kind, prompt, choices), ct);
+            var resp = await _execution.Flow.SuspendAsync(new EraInteractionRequest(kind, prompt, choices), ct);
             return resp.Value;
         }));
         _backend.SetTableField(flowTbl, "transition", WrapSync(args =>
         {
             string stage = ToStr(args, 0);
             object? payload = args.Length > 1 ? args[1] : null;
-            _flow.RequestTransition(stage, payload);
+            _execution.Flow.RequestTransition(stage, payload);
             return null;
         }));
-        _backend.SetTableField(flowTbl, "current_stage", WrapSync(_ => _flow.CurrentStage));
+        _backend.SetTableField(flowTbl, "current_stage", WrapSync(_ => _execution.Flow.CurrentStage));
         _backend.SetGlobal("Flow", flowTbl);
         EraFlowController.RegisterFlowCatalog(_compiler.Catalog);
         return this;
@@ -185,8 +187,8 @@ public sealed class EraEngine : IDisposable
         int maxTransitions = 10_000,
         CancellationToken ct = default)
     {
-        if (_flow is null) UseFlow();
-        return _flow!.RunStageLoopAsync(initialStage, stageExecutor, initialPayload, maxTransitions, ct);
+        if (_execution.Flow is null) UseFlow();
+        return _execution.Flow!.RunStageLoopAsync(initialStage, stageExecutor, initialPayload, maxTransitions, ct);
     }
 
     public EraEngine ConfigureDiagnostics(Action<EraDiagnosticOptions> configure)
@@ -205,11 +207,28 @@ public sealed class EraEngine : IDisposable
         return this;
     }
 
-    public EraEngine UseModuleResolver(Func<string, string?> resolver)
+    /// <summary>编译时和运行时共用 VFS 的导入路径及访问边界。</summary>
+    public EraEngine UseFileSystem(IEraFileSystem fileSystem)
     {
-        _moduleResolver = resolver;
+        _modules.FileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
         return this;
     }
+
+    public EraEngine UseModuleResolver(Func<string, string?> resolver)
+    {
+        _modules.Resolver = resolver;
+        return this;
+    }
+
+    /// <summary>登记当前后端执行模块后返回的原生导出，后续导入无需再执行初始化。</summary>
+    public EraEngine RegisterModule(string modulePath, object? exports)
+    {
+        _modules.Register(modulePath, exports);
+        return this;
+    }
+
+    /// <summary>移除指定模块及其包内别名的导出缓存。已捕获旧导出的调用方需要重新加载。</summary>
+    public bool InvalidateModule(string modulePath) => _modules.Invalidate(modulePath);
 
     public EraEngine UseSayHandler(Func<EraEngineSayRecord, CancellationToken, ValueTask> handler)
     {
@@ -222,7 +241,7 @@ public sealed class EraEngine : IDisposable
     /// </summary>
     public EraEngine UseSandboxLimits(EraSandboxLimits limits)
     {
-        _sandboxGuard.Configure(limits);
+        _execution.Sandbox.Configure(limits);
         return this;
     }
 
@@ -259,79 +278,40 @@ public sealed class EraEngine : IDisposable
         CancellationToken ct = default) =>
         ExecuteAsync(kojoSource, EraRuntimeHelpers.EnsureExtension(filePath, ".erk"), throwOnCompileErrors, ct);
 
-    public ValueTask<(EraCompileResult CompileResult, object?[] ReturnValues)> ExecuteAsync(
+    public async ValueTask<(EraCompileResult CompileResult, object?[] ReturnValues)> ExecuteAsync(
         string eraSource,
         string filePath = "<eval>.ers",
         bool throwOnCompileErrors = true,
         CancellationToken ct = default,
         bool strictFileSeparation = false)
-        => ExecuteSourceAsync(eraSource, filePath, throwOnCompileErrors, ct, strictFileSeparation, importing: false);
-
-    private async ValueTask<(EraCompileResult CompileResult, object?[] ReturnValues)> ExecuteSourceAsync(
-        string eraSource, string filePath, bool throwOnCompileErrors, CancellationToken ct,
-        bool strictFileSeparation, bool importing)
     {
         await EnsureBootstrappedAsync(ct);
-
-        var compiled = _compiler.Compile(
-            eraSource,
-            filePath,
-            emitOptions: EraEmitOptions.ForTarget(TargetLua, emitSandboxGuard: _sandboxGuard.IsEnabled),
-            fragmentResolver: _moduleResolver,
-            strictFileSeparation: strictFileSeparation);
-        if (importing && compiled.FileKind == EraScript.Ast.EraFileKind.Kojo && compiled.Ast is not { IsFragmentLibrary: true })
-            throw new InvalidOperationException($"只能导入独立的 @FRAGMENT 库：{filePath}");
-        if (!compiled.Success)
-        {
-            if (throwOnCompileErrors) throw new EraEngineCompilationException(compiled.Diagnostics);
-            return (compiled, []);
-        }
-
-        _sourceMaps[filePath] = compiled.SourceMap;
-        _sandboxGuard.BeginExecution(filePath, ct);
-
-        try
-        {
-            var results = await _backend.ExecuteLuaAsync(compiled.LuaCode, filePath, ct);
-            return (compiled, results);
-        }
-        catch (EraStageTransitionException)
-        {
-            throw;
-        }
-        catch (Exception ex) when (_flow?.TryConsumeTransition(ex) is { } transition)
-        {
-            throw new EraStageTransitionException(transition);
-        }
-        catch (EraSandboxLimitException)
-        {
-            throw;
-        }
-        catch (Exception ex) when (_sandboxGuard.LastViolation is { } violation)
-        {
-            throw new EraSandboxLimitException(violation.Kind, violation.SourceFile, violation.SourceLine, violation.StepsExecuted, violation.Message, ex);
-        }
-        catch (Exception ex) when (_backend.TryExtractRuntimeError(ex) is { } rawMsg)
-        {
-            throw RemapRuntimeException(filePath, rawMsg, ex);
-        }
+        return await _modules.ExecuteSourceAsync(eraSource, filePath, ct, throwOnCompileErrors, strictFileSeparation);
     }
 
-    public IReadOnlyList<EraEngineHookRecord> GetHooks(string attributeName) =>
-        _hooks.TryGetValue(attributeName, out var list) ? list : [];
+    /// <summary>执行与当前后端目标一致的工作台编译结果，保留虚拟路径和错误映射。</summary>
+    public async ValueTask<object?[]> ExecuteCompiledAsync(
+        EraCompileResult compiled, string filePath = "<compiled>.ers", CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(compiled);
+        if (!compiled.Success) throw new EraEngineCompilationException(compiled.Diagnostics);
+        await EnsureBootstrappedAsync(ct);
+        return await _execution.RunAsync(compiled.LuaCode, filePath, compiled.SourceMap, ct);
+    }
 
-    private bool Eligible(EraEngineHookRecord entry) =>
-        !(entry.Once && entry.HasFired) && EventFilter.Allows(entry.Tags);
+    public IReadOnlyList<EraEngineHookRecord> GetHooks(string attributeName) => _hooks.GetHooks(attributeName);
 
-    public IReadOnlyList<EraEngineHookRecord> GetEligibleHooks(string attributeName) =>
-        GetHooks(attributeName).Where(Eligible).ToArray();
+    public IReadOnlyList<EraEngineHookRecord> GetEligibleHooks(string attributeName) => _hooks.GetEligibleHooks(attributeName);
+
+    /// <summary>热重载时按源文件移除钩子，不影响同名事件的其他来源。</summary>
+    public int UnregisterHooksBySourceFile(string sourceFile) => _hooks.UnregisterBySourceFile(sourceFile);
 
     /// <summary>按事件标识分发。过滤或已消耗的候选会让位给同一事件的下一个段落。</summary>
     public ValueTask<int> InvokeEventAsync(string eventId, object?[]? args = null,
         bool stopOnHandled = true, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(eventId);
-        return DispatchHooksAsync("Event", eventId, args, stopOnHandled, ct);
+        return DispatchHooksAsync("Event", entry => entry.EventId == eventId, args, stopOnHandled, ct);
     }
 
     public ValueTask<int> InvokeHooksAsync(
@@ -341,25 +321,17 @@ public sealed class EraEngine : IDisposable
         CancellationToken ct = default) =>
         DispatchHooksAsync(attributeName, null, args, stopOnHandled, ct);
 
-    private async ValueTask<int> DispatchHooksAsync(string attributeName, string? eventId,
+    private ValueTask<int> DispatchHooksAsync(string attributeName, Func<EraEngineHookRecord, bool>? predicate,
         object?[]? args, bool stopOnHandled, CancellationToken ct)
     {
-        if (!_hooks.TryGetValue(attributeName, out var list) || list.Count == 0) return 0;
-
-        int invoked = 0;
         var callArgs = args ?? [];
-        foreach (var entry in list.ToArray())
+        return _hooks.DispatchAsync(attributeName, predicate, InvokeHandler, stopOnHandled, ct);
+
+        async ValueTask<bool> InvokeHandler(EraEngineHookRecord entry, CancellationToken token)
         {
-            if (eventId != null && entry.EventId != eventId) continue;
-            if (!Eligible(entry)) continue;
-            entry.HasFired = true;
-            invoked++;
-
-            var res = await _backend.CallAsync(entry.Handler, callArgs, ct);
-            if (stopOnHandled && res.Length > 0 && res[0] is bool b && b) break;
+            var results = await _backend.CallAsync(entry.Handler, callArgs, token);
+            return results.Length > 0 && results[0] is true;
         }
-
-        return invoked;
     }
 
     public EraEngineConfigRecord? FindConfig(string kind, string key) =>
@@ -368,8 +340,8 @@ public sealed class EraEngine : IDisposable
     private async ValueTask EnsureBootstrappedAsync(CancellationToken ct)
     {
         if (_bootstrapped) return;
-        _bootstrapped = true;
         await _backend.ExecuteLuaAsync(EraRuntimeBootstrap.PureLuaIntrinsicsChunk, "<era_bootstrap>.lua", ct);
+        _bootstrapped = true;
     }
 
     private void InstallHostBridgeFunctions()
@@ -377,7 +349,7 @@ public sealed class EraEngine : IDisposable
         _backend.RegisterFunction("__era_tick", WrapSync(args =>
         {
             int line = args.Length > 0 && args[0] is not null ? (int)ToDouble(args, 0) : 1;
-            _sandboxGuard.Tick(line);
+            _execution.Sandbox.Tick(line);
             return null;
         }));
 
@@ -436,14 +408,9 @@ public sealed class EraEngine : IDisposable
                     tags = _backend.ReadArray(values).OfType<string>().ToList().AsReadOnly();
             }
 
-            if (!_hooks.TryGetValue(attrName, out var list))
+            _hooks.Register(new EraEngineHookRecord
             {
-                list = [];
-                _hooks[attrName] = list;
-            }
-
-            list.Add(new EraEngineHookRecord
-            {
+                SourceFile = _execution.Sources.CurrentFile,
                 AttributeName = attrName,
                 FunctionName = fnName,
                 Priority = priority,
@@ -452,7 +419,6 @@ public sealed class EraEngine : IDisposable
                 Tags = tags,
                 Handler = handler,
             });
-            list.Sort((a, b) => b.Priority.CompareTo(a.Priority));
             return null;
         }));
 
@@ -466,58 +432,12 @@ public sealed class EraEngine : IDisposable
             return null;
         }));
 
-        _backend.RegisterFunction("__era_import", async (args, ct) =>
-        {
-            string modulePath = ToStr(args, 0);
-            if (_loadingEntry is { } entry && entry.Bundle.ResolveFragment(modulePath, entry.From) is { } library)
-            {
-                if (!_moduleCache.TryGetValue(library, out var fragments))
-                    throw new InvalidDataException($"片段库 {library} 必须在 {entry.From} 之前加载。");
-                return fragments;
-            }
-            if (_moduleCache.TryGetValue(modulePath, out var cached)) return cached;
-            if (_moduleResolver is null) throw new InvalidOperationException($"无法解析模块 '{modulePath}'：未配置 ModuleResolver。");
-            string? src = _moduleResolver(modulePath) ?? throw new FileNotFoundException($"找不到 EraScript 模块 '{modulePath}'。");
-            object? exported;
-            if (modulePath.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
-            {
-                var rawLuaResults = await _backend.ExecuteLuaAsync(src, modulePath, ct);
-                exported = rawLuaResults.Length > 0 ? rawLuaResults[0] : _backend.CreateTable();
-            }
-            else
-            {
-                var (_, results) = await ExecuteSourceAsync(src, modulePath, true, ct, strictFileSeparation: false, importing: true);
-                exported = results.Length > 0 ? results[0] : _backend.CreateTable();
-            }
-
-            _moduleCache[modulePath] = exported;
-            return exported;
-        });
-
+        _backend.RegisterFunction("__era_import", (args, ct) => _modules.ImportAsync(ToStr(args, 0), ct));
         _backend.RegisterFunction("__era_include", async (args, ct) =>
         {
-            string path = ToStr(args, 0);
-            if (_moduleResolver is null) throw new InvalidOperationException($"无法解析 include '{path}'：未配置 ModuleResolver。");
-            string? src = _moduleResolver(path) ?? throw new FileNotFoundException($"找不到 EraScript 文件 '{path}'。");
-            await ExecuteAsync(src, path, throwOnCompileErrors: true, ct);
+            await _modules.IncludeAsync(ToStr(args, 0), ct);
             return null;
         });
-    }
-
-    private EraEngineRuntimeException RemapRuntimeException(string defaultFile, string raw, Exception inner)
-    {
-        string mapped = raw;
-        foreach (var (_, map) in _sourceMaps)
-        {
-            mapped = map.RewriteErrorMessage(mapped, allowGenericChunk: false);
-        }
-
-        if (mapped == raw && _sourceMaps.TryGetValue(defaultFile, out var activeMap))
-        {
-            mapped = activeMap.RewriteErrorMessage(mapped, allowGenericChunk: true);
-        }
-
-        return new EraEngineRuntimeException(defaultFile, mapped, raw, inner);
     }
 
     private static void RegisterCoreStdCatalog(HostTypeCatalog catalog)
@@ -619,29 +539,7 @@ public sealed class EraEngine : IDisposable
     {
         ArgumentNullException.ThrowIfNull(bundle);
         await EnsureBootstrappedAsync(ct);
-        foreach (var entry in bundle.Entries)
-        {
-            _sourceMaps[entry.VirtualPath] = entry.SourceMap;
-            var previous = _loadingEntry;
-            _loadingEntry = (bundle, entry.VirtualPath);
-            try
-            {
-                var retVals = await _backend.ExecuteLuaAsync(entry.LuaCode, entry.VirtualPath, ct);
-                if (entry.IsFragmentLibrary && retVals.Length > 0)
-                    _moduleCache[entry.VirtualPath] = retVals[0]!;
-                if (entry.FileKind == Ast.EraFileKind.Script && retVals.Length > 0 && retVals[0] is not null)
-                {
-                    _moduleCache[entry.VirtualPath] = retVals[0]!;
-                    _moduleCache["./" + entry.VirtualPath] = retVals[0]!;
-                    _moduleCache["./" + Path.GetFileName(entry.VirtualPath)] = retVals[0]!;
-                }
-            }
-            catch (Exception ex) when (_backend.TryExtractRuntimeError(ex) is { } rawMsg)
-            {
-                throw RemapRuntimeException(entry.VirtualPath, rawMsg, ex);
-            }
-            finally { _loadingEntry = previous; }
-        }
+        await _modules.LoadBundleAsync(bundle, ct);
     }
 
     public void Dispose()

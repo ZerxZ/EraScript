@@ -439,6 +439,40 @@ flag("vip_guest")
 - 偏好在下次进入段落、生成菜单或抽签时生效。已开始的段落不会被中途打断。静态 `@TEXT`、语言包、资源清单和已生成的演出数据仍保留全部内容。打包、导出翻译和类型检查覆盖所有路线。
 
 
+#### 脚本、配置和 Mod 的内容标签
+
+三个文件类型共用宿主的 `EventFilter`。标签是项目自定的稳定键，默认开启，任一必需标签关闭就跳过该内容。文件标签和局部标签取并集。
+
+```ers
+@FILE_TAGS("日常")
+
+@TAGS("NTR")
+@Event("visit", once: true)
+function visit() {
+    return true
+}
+
+return tags_enabled("日常", "纯爱")
+```
+
+- `.ers` 的 `@FILE_TAGS` 独占第一行有效代码。加载时检查失败就返回空导出表，跳过导入、初始化和钩子注册。调用可选模块的导出前也要检查开关。
+- `@TAGS` 放在顶层函数的装饰器列表中。已经加载的函数每次进入时都检查标签，关闭时直接调用返回 `false`，事件分发跳过该函数并保留 `once`。需要数值、字符串等返回值时，建议在函数体内用 `tags_enabled(...)` 选择符合返回类型的兜底值。脚本只能查询偏好。
+
+```erc
+set_file_tags("日常")
+
+item("letter")
+    set_event_tags("NTR", "庆典")
+    set_name("来信")
+
+item("tea")
+    set_name("茶")
+```
+
+- `set_file_tags` 只能出现在文件首个声明处。`set_event_tags` 在每个实体块中最多写一次，不能放进 `defaults(...)`。两者允许逗号分隔的字符串字面量或一个非空字符串数组。`set_tags`、`add_tags` 仍然操作原有数据字段。
+- 关闭「日常」会跳过整份配置。只关闭 NTR 会保留茶。派生配置继承 `extends` 祖先以及适用的默认模板文件的内容限制。在工作台中构建跨文件继承时，读取编译结果中的标签。
+- [Mod 清单](MODDING_AND_SECURITY.md#按玩家偏好筛选-mod)可限制整个包。已安装的配置、已初始化的脚本和已挂载的 Mod 不会因改动偏好自动卸载。需要更改加载结果时，用新偏好重新建立会话。完整示例见[茶会](../example/README.md#试用事件开关)。
+
 #### 台词 ID、配音与句内节奏
 
 ```erk
@@ -806,9 +840,26 @@ flowchart LR
 
 ### 4.1 解析、去糖和类型检查
 
-[EraParser](../src/EraScript/Parsing/EraParser.cs) 在带源码位置的 `EraToken` 上使用 Pidgin 解析表达式和声明。`.erc` 的作用域、字段操作和别名由 [ErcXmakeDesugarer](../src/EraScript/Parsing/ErcXmakeDesugarer.cs) 识别。`.erk` 使用 [ErkKojoParser](../src/EraScript/Parsing/ErkKojoParser.cs) 处理缩进、台词和指令。两条路径都读取编译器目录中的描述符。
+[EraParser](../src/EraScript/Parsing/EraParser.cs) 用 Pidgin 组合[表达式优先级](../src/EraScript/Parsing/EraParser.Operators.cs)、[语句](../src/EraScript/Parsing/EraParser.Statements.cs)和[声明](../src/EraScript/Parsing/EraParser.Declarations.cs)。语法错误恢复和正常解析共享函数签名与源码范围计算。`.erc` 的作用域、字段操作和别名由 [ErcXmakeDesugarer](../src/EraScript/Parsing/ErcXmakeDesugarer.cs) 识别。`.erk` 由 [ErkKojoParser](../src/EraScript/Parsing/ErkKojoParser.cs) 组织段落。[语句块](../src/EraScript/Parsing/ErkKojoParser.Statements.cs)处理缩进、控制流和指令，[台词解析](../src/EraScript/Parsing/ErkKojoParser.Dialogue.cs)处理旁白、发言人别名和多人合说。行内表达式通过[片段解析](../src/EraScript/Parsing/EraParser.Snippets.cs)复用脚本语法和原始诊断位置。
+
+[类型检查器](../src/EraScript/Semantics/EraTypeChecker.cs)按函数体收集返回类型。普通分支和循环把返回值交给所在函数，嵌套回调独立推导。`#through` 只对当前函数体内的 `switch` 或 `match` 语句分支有效，在回调内跨函数穿透会报告 `ERA213`。连续调用数组或 `Result` 的 `map` 时，每层只检查一次接收对象，编辑器按每个回调自己的形参位置提供类型提示。
 
 新增一种配置或演出动作时，先用 [Roslyn 生成器](GENERATORS_AND_LOCALIZATION.md) 声明其参数和别名，再向每个消费它的 `HostTypeCatalog` 注册。处理新语法结构时才需要扩展解析器。`EraWorkspace` 汇总配置，供类型检查器校验角色、表情和跨文件引用。
+
+#### 单文件编译缓存
+
+每个 `EraCompiler` 实例同时限制成功结果的数量和估算字节数。不同源码版本占用不同条目。命中时更新访问顺序，超出任一上限就淘汰最近最少使用的结果。
+
+| 限制 | 默认值 | 当前用量 |
+| --- | --- | --- |
+| `CacheCapacity` | 256 条 | `CacheEntryCount` |
+| `CacheByteCapacity` | 64 MiB | `EstimatedCacheBytes` |
+
+两个上限均可在运行期间调整。缩容立即生效，任一上限设为 0 会清空并停用缓存，负数抛出 `ArgumentOutOfRangeException`。`ClearCache()` 保留两个上限。单次调用可用 `Compile(source, path, useCache: false)` 跳过读写。单条结果超过整个字节预算时直接返回，保留已有条目。
+
+`EstimatedCacheBytes` 使用[固定权重](../src/EraScript/Compilation/CompilationCache.cs)估算。源码长度代表语法树规模，源码、输出 Lua、路径及键中的字符串按每个 UTF-16 码元 2 字节计入，另计条目、源码映射、诊断和翻译项的开销。宿主可用此值调节淘汰频率。实际托管堆占用还受共享对象和调用方持有的结果影响。
+
+热重载的磁盘缓存独立管理，详见[配置、宿主与缓存](MODDING_AND_SECURITY.md#配置宿主与缓存)。
 
 ### 4.2 宿主运行时与调试
 
@@ -967,7 +1018,7 @@ C# 宿主通过 `UseWorkspace(contentRoot)` 和 `RunBuildScriptAsync` 运行脚�
 
 ## 9. 核心语言与运行时增强特性（大规模工程底座）
 
-1. **`match` 上下文语法与 O(1) 常量跳表优化**（[EraParser.cs](../src/EraScript/Parsing/EraParser.cs)、[LuaEmitter.cs](../src/EraScript/CodeGen/LuaEmitter.cs)）：
+1. **`match` 上下文语法与 O(1) 常量跳表优化**（[模式解析](../src/EraScript/Parsing/EraParser.Patterns.cs)、[表达式发射](../src/EraScript/CodeGen/LuaEmitter.Expressions.cs)、[语句发射](../src/EraScript/CodeGen/LuaEmitter.Statements.cs)）
    - 支持 `match (#complete)? (x) { pat => expr, ... }` 表达式与 `match (#complete)? (x) { case pat: ... }` 语句（上下文敏感，`match` 仍可作为变量/函数名使用）。
    - 对 4 个及以上纯常量键且无守卫/`#through` 的 `switch`/`match`，编译器自动降级为 O(1) Lua 常量查表/跳表，替代线性 `elseif` 链。
 2. **原生可变参数（`...args: T[]`）与函数级静态局部变量（`static let`）**：

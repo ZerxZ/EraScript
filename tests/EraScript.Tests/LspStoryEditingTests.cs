@@ -98,6 +98,15 @@ public sealed class LspStoryEditingTests : IDisposable
     }
 
     [Fact]
+    public void AliasRangesUseSourceColumnsWithTabsAndRepeatedNamesInTheDialogue()
+    {
+        var story = Open("alias.erk", "@ALIAS 店长 = mei.smile\r\n@KOJO begin\r\n\t店长：店长好。\r\n\t> 店长");
+        var edits = Assert.Single(_features.RenameSymbol(story, new(2, 1), "店员")!.Changes);
+        Assert.Equal([new LspRange(new(2, 1), new(2, 3)), new LspRange(new(0, 7), new(0, 9))],
+            edits.Value.Select(edit => edit.Range));
+    }
+
+    [Fact]
     public void ProjectActorKindsAreOptInAndPreferBuiltInCharacters()
     {
         var guest = Open("guest.erc", "guest(\"lin\")\n    set_name(\"林飒\")\n    set_portrait(\"lin\")");

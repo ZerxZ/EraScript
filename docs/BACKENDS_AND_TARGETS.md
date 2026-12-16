@@ -73,6 +73,12 @@ var luau  = compiler.Compile(source, "combat.ers", emitOptions: EraEmitOptions.F
 
 ---
 
+### 共用的执行行为
+
+`EraRuntime` 与 `EraEngine` 都支持 `UseFileSystem`、`UseModuleResolver`、`ExecuteCompiledAsync` 和 `LoadBundleAsync`。执行工作台输出时，编译目标要和 VM 支持的 Lua 方言一致。用 `unit.VirtualPath` 作为文件名，既能让相对导入找到正确目录，也能在热重载时按文件清理钩子。包内的 `./lib.ers` 优先匹配当前目录。普通 `import` 首次成功后缓存，`include` 每次执行。
+
+开启配额后，嵌套导入、包含文件和调用方共享本次执行的步数与时间。新一次顶层执行重新计数。预编译包需要在编译时开启插桩。详见[运行时契约测试](../tests/EraScript.Tests/RuntimeContractTests.cs)和[热重载指南](MODDING_AND_SECURITY.md#卸载与安装)。
+
 ## 3. 为不同后端安装同一套绑定
 
 给 `EraEngine` 传入所选后端，调用生成的 `RegisterToCatalog(engine.Compiler.Catalog)`。`[EraModule]`、`[EraGlobal]` 与含实现的 `[EraKojoLibrary]` 用 `InstallToBackend(engine.Backend)`，`[EraHostType]` 实例用 `ToBackendTable(engine.Backend)`。`[EraConfig]` 和 `[EraKojoHook]` 只需要为编译器注册描述符，实际触发钩子时使用规范名。

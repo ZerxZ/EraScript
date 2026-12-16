@@ -2,6 +2,8 @@
 
 由 `ers schema` 从配置描述符生成。`...` 表示可传多个值，`?` 标记可选参数。
 
+`set_file_tags(...tag: string)` 写在文件最前面，标签必须全部开启，才会加载这份配置。
+
 ## `chara`
 
 声明角色实体配置块（推荐每角色一文件放在 data/chara/*.erc）。
@@ -37,6 +39,7 @@
 | `set_call_name(call_name: string)` | 【.erc chara】设置角色日常称呼 |
 | `set_color(color: string)` | 【.erc chara】设置角色主题色（Hex） |
 | `set_energy(energy: int)` | 【.erc chara】设置初始精力上限 |
+| `set_event_tags(...tag: string)` | 每个实体块中最多声明一次。关闭任一标签时会跳过此配置或 Mod。 |
 | `set_expressions(...expressions: string)` | 【.erc chara】覆写角色允许的表情白名单（免引号） |
 | `set_favor(favor: int)` | 【.erc chara】设置初始好感度 |
 | `set_id(id: int)` | 【.erc chara】设置角色唯一数值 ID |
@@ -72,6 +75,7 @@
 | `flag_end()` | 【.erc】显式闭合当前 `flag(...)` 作用域块。 |
 | `set_default(default: any)` | 【.erc flag】设置默认值 |
 | `set_desc(desc: string)` | 【.erc flag】设置标志说明 |
+| `set_event_tags(...tag: string)` | 每个实体块中最多声明一次。关闭任一标签时会跳过此配置或 Mod。 |
 | `set_name(name: string)` | 【.erc flag】设置标志显示名称 |
 | `set_scope(scope: string)` | 【.erc flag】设置标志作用域 允许 global / chara / session（忽略大小写） |
 | `set_type(type: string)` | 【.erc flag】设置标志类型 允许 bool / int / float / string（忽略大小写） |
@@ -92,6 +96,7 @@
 | 动词 | 说明 |
 |---|---|
 | `game_end()` | 【.erc】显式闭合当前 `game(...)` 作用域块。 |
+| `set_event_tags(...tag: string)` | 每个实体块中最多声明一次。关闭任一标签时会跳过此配置或 Mod。 |
 | `set_min_save_version(min_save_version: string)` | 【.erc game】设置兼容的最低存档版本 |
 | `set_name(name: string)` | 【.erc game】设置游戏标题 |
 | `set_starting_coins(starting_coins: int)` | 【.erc game】设置新游戏初始资金 |
@@ -122,6 +127,7 @@
 | `set_category(category: string)` | 【.erc item】设置道具分类（免引号） |
 | `set_consumable(consumable: bool)` | 【.erc item】是否为消耗品 |
 | `set_desc(desc: string)` | 【.erc item】设置道具说明 |
+| `set_event_tags(...tag: string)` | 每个实体块中最多声明一次。关闭任一标签时会跳过此配置或 Mod。 |
 | `set_max_stack(max_stack: int)` | 【.erc item】最大堆叠上限 范围 [1, 2147483647] |
 | `set_name(name: string)` | 【.erc item】设置道具名称 |
 | `set_price(price: int)` | 【.erc item】设置价格 范围 [0, 2147483647] |
@@ -150,6 +156,7 @@
 | `remove_tags(...tags: string)` | 【.erc location】移除继承的 tags 列表项 |
 | `set_connections(...connections: string)` | 【.erc location】覆写相邻可通行地点列表（免引号） 列表元素引用 location（目标目录为空时跳过） |
 | `set_desc(desc: string)` | 【.erc location】设置地点说明 |
+| `set_event_tags(...tag: string)` | 每个实体块中最多声明一次。关闭任一标签时会跳过此配置或 Mod。 |
 | `set_name(name: string)` | 【.erc location】设置地点名称 |
 | `set_tags(...tags: string)` | 【.erc location】设置地点场景标签（免引号） |
 
@@ -189,6 +196,7 @@
 | `set_dependencies(...dependencies: string)` | 【.erc mod】声明强依赖的前置 Mod ID 列表 |
 | `set_desc(desc: string)` | 【.erc mod】设置 Mod 简介说明 |
 | `set_description(desc: string)` | 【.erc mod】设置 Mod 简介说明 |
+| `set_event_tags(...tag: string)` | 每个实体块中最多声明一次。关闭任一标签时会跳过此配置或 Mod。 |
 | `set_incompatible_with(...incompatible_with: string)` | 【.erc mod】声明互斥冲突的 Mod ID 列表 |
 | `set_load_after(...load_after: string)` | 【.erc mod】声明软性后置加载约束 |
 | `set_load_before(...load_before: string)` | 【.erc mod】声明软性前置加载约束 |
@@ -226,6 +234,7 @@
 | `set_category(category: string)` | 【.erc talent】设置素質分类（免引号） |
 | `set_default(default: any)` | 【.erc talent】设置默认值 |
 | `set_desc(desc: string)` | 【.erc talent】设置素質描述 |
+| `set_event_tags(...tag: string)` | 每个实体块中最多声明一次。关闭任一标签时会跳过此配置或 Mod。 |
 | `set_hidden(hidden: bool)` | 【.erc talent】是否对玩家界面隐藏 |
 | `set_kind(kind: string)` | 【.erc talent】设置素質形态（int 兼容 graded） 允许 bool / graded / enum / int（忽略大小写） |
 | `set_labels(labels: Map<string, string>)` | 【.erc talent】设置分级/枚举值对应的显示文案映射 |

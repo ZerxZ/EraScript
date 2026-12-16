@@ -22,6 +22,10 @@ dotnet run --project src/EraScript.Cli -- check example/content/data --json
 
 `check`、`pack` 和 `i18n extract` 直接收集目录里的 `.erc`、`.ers` 和 `.erk`。这些命令不会执行 `build.ers` 的文件筛选或注册游戏宿主。对星光咖啡馆示例，用 `example/content/data` 做目录检查，用[示例程序](../example/README.md)验证完整项目。
 
+### 脚本与配置的事件标签
+
+`.ers` 在文件开头补全 `@FILE_TAGS`，在函数前补全 `@TAGS`，脚本内用 `tags_enabled("日常")` 查询偏好。`.erc` 文件根提供 `set_file_tags`，实体块和 `mod(...)` 内提供 `set_event_tags`。两者都可悬停查看说明。编辑器检查所有内容，不依赖当前玩家的偏好。用 `dotnet run --project example -- --filters` 验证加载行为。
+
 ### 静态试走剧情分支
 
 输入 `@FILE_TAGS("NTR")` 可为整个文件设置标签。运行 `ers preview example/story/letters.erk --disable-tag NTR` 会直接报告跳过该文件。`@TAGS` 只影响下一个段落。
@@ -177,6 +181,14 @@ File.WriteAllText(Path.Combine(contentRoot, EraConfigSchema.FileName), json);
 
 把文件与内容一同分发。编辑器从当前文件向上查找到工作区根，选取最近的一份目录。保存、替换或删除目录后会重新索引。声明发生变化时重新导出即可。用 `Ctrl+Space` 查看当前作用域的字段，悬停查看参数类型和说明，输入左括号查看签名。编辑器按生成描述符检查字面量、范围和引用，游戏自己的跨字段规则仍由宿主执行。
 
+首次扫描时，同一目录的配置共享最近清单的查询结果。打开已索引的普通 `.erc` 会直接使用编辑器缓冲区。连续编辑时只重建当前文件的索引项。键、引用位置和推断类型均未改变的普通字段更新，可直接替换生效的实体，保留旧查询结果和原有顺序。同名声明仍按路径顺序覆盖。
+
+- 修改道具价格等字段会重新分析当前文件及通过 `includes` 等方式依赖它的文件。无关脚本和剧本继续复用分析结果与模块导出。
+- 增删或改名导致某类配置的可用键发生变化时，语言服务还会向引用该类别的已打开配置重新发布诊断。引用方可复用原有分析，`ERA229` 根据最新键集合产生或清除。允许空目录的引用也会在该类别出现首个键时重新检查。
+- 生效的 `chara` 或 `talent` 声明改变时，所有文档的全局补全或类型都可能变化，语义缓存会整体刷新。打开尚未索引的配置、关闭配置、编辑 `mod.erc`、收到配置或清单的磁盘变更通知时，工作区会重新扫描。关闭未保存的配置会恢复磁盘版本。嵌入式客户端应通过 `OnFileChangedOnDisk` 通知外部文件变化。
+
+回归用例见[索引与补全测试](../tests/EraScript.Tests/LspConfigInferenceTests.cs)和[客户端诊断测试](../tests/EraScript.Tests/LspModuleTests.cs)。
+
 `ConfigureCatalog` 显式提供的宿主目录优先。独立服务器找到有效目录后，未知块保留 `ERA217`，便于发现拼写错误。若仍显示 `value: any`，检查当前工作区是否包含目录文件以及描述符是否为最新。最近的文件损坏或版本未知时，编辑器不会套用上级同名文件。
 
 **没有可用目录时**，以下结构可在[当前文件中识别](../src/EraScript.Lsp/Services/Configuration/ConfigKindInference.cs)为自定义配置块。
@@ -247,6 +259,18 @@ dotnet run --project src/EraScript.Lsp/EraScript.Lsp.csproj -- --generate-gramma
 [目录扫描](../src/EraScript.Lsp/Services/LspWorkspaceScanner.cs)跳过重解析点和 `bin`、`obj`、`node_modules` 等输出或依赖目录。`dist` 下仅收集 `meta` 顶层的 `*.meta.lua` 声明。显式打开但尚未保存的 Era 文件也会参与查找引用。
 
 [OmniSharp 端到端用例](../tests/EraScript.Tests/LspServerTests.cs) 在示例项目的 `content/scripts` 下打开虚拟文件，并在 5 秒内等待首条诊断。新增用例时选择小型项目根目录，或使用独立的虚拟子目录，避免索引共享临时目录。若仍然超时，检查 `DidOpen`、工作区索引和 `PublishDiagnostics` 的执行顺序。
+
+#### 后台索引与取消
+
+语言服务器在初始化、切换工作区目录及收到需要重建项目的磁盘通知时，后台扫描配置、宿主声明和元数据。初始化会等待首份索引就绪。已有工作区在扫描期间继续提供上一份完整索引。新索引与分析缓存一起发布。扫描期间若配置、挂载或宿主契约变化，会用新输入重建。普通剧本和脚本编辑无需重启项目扫描。
+
+嵌入式宿主可保留同步调用 `SetWorkspaceRoots(roots)`，也可以等待 `await workspace.SetWorkspaceRootsAsync(roots, cancellationToken)`。成功发布返回 `true`，被更新的目录请求取代返回 `false`，调用方取消会抛出 `OperationCanceledException`。取消和失败都保留上一份索引。使用后台入口时，`ConfigureCatalog` 回调可能与前台分析并发执行，请只向传入的目录注册描述符。
+
+#### 查找引用与重命名
+
+第一次跨文件查询会读取可见文件并建立[名称到文件的索引](../src/EraScript.Lsp/Services/LspReferenceIndex.cs)。后续查询只核对候选文件中的具体位置。带标点的键保留全范围查找。片段按实际导入路径绑定，跨章 `@STATE` 改名还会检查只声明了新名称的章节。局部变量、标签和显式类型配置键继续使用各自的作用域规则。
+
+编辑未保存的文件后，下一次查询会更新其名称。关闭缓冲区或收到磁盘通知时重新核对文件范围。嵌入式宿主需要对外部新增、修改和删除的文件调用 `OnFileChangedOnDisk(path)`，改名时分别通知旧路径和新路径。可向 `GetReferences(doc, position, includeDeclaration, token)` 和 `RenameSymbol(doc, position, newName, token)` 传入取消令牌。取消会抛出 `OperationCanceledException`。重命名期间工作区版本变化时返回 `null`，请重新分析最新文档后再发起请求。
 
 ### 1.5 跨文件更新与路径解析
 
@@ -332,6 +356,6 @@ await runtime.LoadBundleAsync(bundle);
 | v1 | 编译产物和源码映射 |
 | v2 | `@TEXT` 的键、原文和位置，可在加载 VM 前读取 `EraBundleEntry.KojoTexts` |
 | v3 | `IsFragmentLibrary` 识别独立片段库，按导入方的虚拟路径区分同名库 |
-| v4 | `KojoFileTags` 保存 `@FILE_TAGS`，界面使用 `entry.GetVisibleKojoTexts(vm.EventFilter)` 读取玩家可见文案 |
+| v4 | `entry.FileTags` 读取 `.erk`、`.ers` 和 `.erc` 的文件标签，保留 `KojoFileTags` 别名。界面用 `entry.GetVisibleKojoTexts(vm.EventFilter)` 读取可见文案 |
 
 发布带文件标签的包之前先升级宿主读取器。只使用段落级 `@TAGS` 不会触发 v4。加载会跳过 EraScript 前端，VM 仍会执行 Lua。翻译、媒体和宿主函数需单独提供。详见 [EraBundle.cs](../src/EraScript/Packaging/EraBundle.cs)。

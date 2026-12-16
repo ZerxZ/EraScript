@@ -2,7 +2,7 @@
   "name": "erascript-vscode",
   "displayName": "EraScript (.ers / .erc / .erk)",
   "description": "Syntax highlighting, snippets, and full Language Server (IntelliSense, diagnostics, hover, go-to-definition, inlay hints, semantic tokens) for EraScript (.ers), EraConfig (.erc), and EraKojo (.erk).",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "publisher": "erascript",
   "license": "MIT",
   "repository": {

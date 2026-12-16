@@ -80,6 +80,7 @@ internal static class ErcXmakeDesugarer
         SourceSpan? rootDefaultEndSpan = null;
 
         string? openKind = null;
+        IReadOnlyList<string>? eventTags = null;
         string? openKey = null;
         SourceSpan? openKeySpan = null;
         SourceSpan? openStartSpan = null;
@@ -142,10 +143,12 @@ internal static class ErcXmakeDesugarer
             }
             else
             {
-                output.Add(new ConfigDecl(openKind, openKey, openEntries.ToArray(), [], span) { KeySpan = openKeySpan });
+                output.Add(new ConfigDecl(openKind, openKey, openEntries.ToArray(), [], span)
+                    { KeySpan = openKeySpan, EventTags = eventTags ?? [], DeclaredEventTags = eventTags ?? [] });
             }
 
             openKind = null;
+            eventTags = null;
             openKey = null;
             openKeySpan = null;
             openStartSpan = null;
@@ -174,6 +177,24 @@ internal static class ErcXmakeDesugarer
             if (DirectCall(decl) is { Callee: IdentExpr callee } call)
             {
                 string name = callee.Name;
+                if (name == ConfigTagVerbs.File.Name)
+                {
+                    diagnostics.Add(new("ERA100", DiagnosticSeverity.Error,
+                        "set_file_tags 只能在文件开头声明一次。", call.Span));
+                    continue;
+                }
+                if (name == ConfigTagVerbs.Entity.Name)
+                {
+                    if (openKind is null or "__defaults__" || eventTags != null)
+                        diagnostics.Add(new("ERA100", DiagnosticSeverity.Error,
+                            "set_event_tags 只能在每个实体块中声明一次。", call.Span));
+                    else
+                    {
+                        eventTags = ContentTagSyntax.ReadConfigTags(call, diagnostics);
+                        openEndSpan = call.Span;
+                    }
+                    continue;
+                }
 
                 // 1. includes("a.erc", "b.erc") -> IncludeDecl[]
                 if (name == "includes")

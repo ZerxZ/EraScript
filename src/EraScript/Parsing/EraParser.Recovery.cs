@@ -1,10 +1,7 @@
-using System.Globalization;
 using EraScript.Ast;
 using EraScript.Diagnostics;
 using EraScript.Lexing;
 using Pidgin;
-using static Pidgin.Parser;
-using static Pidgin.Parser<EraScript.Lexing.EraToken>;
 
 namespace EraScript.Parsing;
 
@@ -56,20 +53,12 @@ public static partial class EraParser
                         diagnostics,
                         seenLocations,
                         eofSpan,
-                        $"函数 '{h.Name.Text}' 缺少闭合花括号 '}}'。");
+                        $"函数 '{h.Signature.Name.Text}' 缺少闭合花括号 '}}'。");
                 }
 
                 var endSpan = closeBraceIdx >= 0 ? tokens[closeBraceIdx].Span : h.OpenBrace.Span;
                 var block = new BlockStmt(bodyStmts, h.OpenBrace.Span.Merge(endSpan));
-                decls.Add(new FunctionDecl(
-                    h.Attrs,
-                    h.IsExport,
-                    h.Name.Text,
-                    h.Params,
-                    h.ReturnType,
-                    block,
-                    h.Name.Span.Merge(endSpan),
-                    h.TypeParams));
+                decls.Add(h.Signature.Bind(h.Attributes, h.IsExport, block));
 
                 pos = closeBraceIdx >= 0 ? closeBraceIdx + 1 : tokens.Length;
                 continue;
@@ -313,192 +302,5 @@ public static partial class EraParser
         {
             diagnostics.Add(new EraDiagnostic("ERA100", DiagnosticSeverity.Error, message, span));
         }
-    }
-
-    internal static (EraExpr? Expr, IReadOnlyList<EraDiagnostic> Diagnostics) ParseExpressionSnippet(
-        string source,
-        string filePath,
-        int startLine = 1)
-    {
-        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine);
-        if (lexDiags.Count > 0) return (null, lexDiags);
-
-        var result = ExprParser.Before(End).Parse(tokens);
-        if (!result.Success)
-        {
-            var err = result.Error!;
-            var span = err.Unexpected.HasValue
-                ? err.Unexpected.Value.Span
-                : (tokens.Count > 0 ? tokens[^1].Span : new SourceSpan(filePath, startLine, 1, 0));
-            return (null, [new EraDiagnostic("ERA100", DiagnosticSeverity.Error, $"表达式语法错误: {err.RenderErrorMessage()}", span)]);
-        }
-
-        return (result.Value, []);
-    }
-
-    internal static (EraStmt? Stmt, IReadOnlyList<EraDiagnostic> Diagnostics) ParseStatementSnippet(
-        string source,
-        string filePath,
-        int startLine = 1)
-    {
-        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine);
-        if (lexDiags.Count > 0) return (null, lexDiags);
-
-        var result = StmtParser.Before(End).Parse(tokens);
-        if (!result.Success)
-        {
-            var err = result.Error!;
-            var span = err.Unexpected.HasValue
-                ? err.Unexpected.Value.Span
-                : (tokens.Count > 0 ? tokens[^1].Span : new SourceSpan(filePath, startLine, 1, 0));
-            return (null, [new EraDiagnostic("ERA100", DiagnosticSeverity.Error, $"语句语法错误: {err.RenderErrorMessage()}", span)]);
-        }
-
-        return (result.Value, []);
-    }
-
-    internal static (IReadOnlyList<EraAttribute>? Attributes, IReadOnlyList<EraDiagnostic> Diagnostics) ParseAttributesSnippet(
-        string source,
-        string filePath,
-        int startLine = 1)
-    {
-        var (tokens, lexDiags) = EraLexer.Tokenize(source, filePath, startLine);
-        if (lexDiags.Count > 0) return (null, lexDiags);
-
-        var result = AttributesParser.Before(End).Parse(tokens);
-        if (!result.Success)
-        {
-            var err = result.Error!;
-            var span = err.Unexpected.HasValue
-                ? err.Unexpected.Value.Span
-                : (tokens.Count > 0 ? tokens[^1].Span : new SourceSpan(filePath, startLine, 1, 0));
-            return (null, [new EraDiagnostic("ERA100", DiagnosticSeverity.Error, $"特性语法错误: {err.RenderErrorMessage()}", span)]);
-        }
-
-        return (result.Value, []);
-    }
-
-    private static Parser<EraToken, EraTypeRef> BuildTypeRefParser()
-    {
-        Parser<EraToken, EraTypeRef>? typeRef = null;
-        var lazyType = Rec(() => typeRef!);
-
-        // 函数类型参数：支持 (x: T, y: int) => R 或 (T, int) => R 或 () => void
-        var fnParamType = OneOf(
-            Try(Tok(EraTokenKind.Identifier).Before(Tok(EraTokenKind.Colon)).Then(lazyType)),
-            lazyType);
-
-        var fnType = Try(Map(
-            (open, ps, _, _, ret) => (EraTypeRef)new FunctionTypeRef(ps.ToArray(), ret, open.Span.Merge(ret.Span)),
-            Tok(EraTokenKind.LParen),
-            fnParamType.SeparatedAndOptionallyTerminated(Tok(EraTokenKind.Comma)),
-            Tok(EraTokenKind.RParen),
-            Tok(EraTokenKind.Arrow),
-            lazyType));
-
-        // 泛型或基础类型：Box<int> / Map<string, Pair<int, string>> / Chara
-        var genericArgs = Try(
-            lazyType.SeparatedAtLeastOnce(Tok(EraTokenKind.Comma))
-                .Between(Tok(EraTokenKind.Less), Tok(EraTokenKind.Greater)));
-
-        var namedType = Map(
-            (id, targs) => targs.HasValue
-                ? (EraTypeRef)new GenericTypeRef(id.Text, targs.Value.ToArray(), id.Span)
-                : new SimpleTypeRef(id.Text, id.Span),
-            Tok(EraTokenKind.Identifier),
-            genericArgs.Optional());
-
-        var baseType = OneOf(fnType, namedType);
-
-        var suffix = OneOf(
-            Tok(EraTokenKind.Question).Select(q => (Func<EraTypeRef, EraTypeRef>)(inner => new NullableTypeRef(inner, inner.Span.Merge(q.Span)))),
-            Try(Tok(EraTokenKind.LBracket).Then(Tok(EraTokenKind.RBracket)))
-                .Select(rb => (Func<EraTypeRef, EraTypeRef>)(inner => new ArrayTypeRef(inner, inner.Span.Merge(rb.Span)))));
-
-        typeRef = baseType.Then(suffix.Many(), (head, ops) =>
-        {
-            var cur = head;
-            foreach (var op in ops) cur = op(cur);
-            return cur;
-        });
-
-        return typeRef;
-    }
-
-    private static Parser<EraToken, EraParam> BuildParamParser(Parser<EraToken, EraExpr> lazyExpr, bool allowAccessModifier)
-    {
-        var access = allowAccessModifier
-            ? OneOf(Tok(EraTokenKind.Public), Tok(EraTokenKind.Private)).Optional()
-            : Return(Maybe.Nothing<EraToken>());
-
-        var ro = allowAccessModifier
-            ? Tok(EraTokenKind.ReadOnly).Optional()
-            : Return(Maybe.Nothing<EraToken>());
-
-        var spreadOpt = allowAccessModifier
-            ? Return(Maybe.Nothing<EraToken>())
-            : Tok(EraTokenKind.Spread).Optional();
-
-        // 统一参数与字段语法（对齐 function / record / class / interface）：
-        // [public|private] [readonly] [...]name[: Type] [= default]
-        return Map(
-            (acc, r, spread, name, typeOpt, defOpt) => new EraParam(
-                name.Text,
-                typeOpt.GetValueOrDefault(),
-                defOpt.GetValueOrDefault(),
-                acc.HasValue ? acc.Value.Text : null,
-                r.HasValue,
-                spread.HasValue ? spread.Value.Span.Merge(name.Span) : name.Span,
-                IsParams: spread.HasValue),
-            access,
-            ro,
-            spreadOpt,
-            ExprIdent,
-            Tok(EraTokenKind.Colon).Then(TypeRefParser).Optional(),
-            Tok(EraTokenKind.Assign).Then(lazyExpr).Optional());
-    }
-
-    private static long ParseInt(string text) =>
-        text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
-            ? Convert.ToInt64(text[2..], 16)
-            : long.Parse(text, CultureInfo.InvariantCulture);
-
-    private static EraExpr ParseTemplateString(EraToken token)
-    {
-        var parts = new List<TemplatePart>();
-        string raw = token.Text;
-        int pos = 0;
-
-        while (pos < raw.Length)
-        {
-            int idx = raw.IndexOf("${", pos, StringComparison.Ordinal);
-            if (idx < 0)
-            {
-                if (pos < raw.Length) parts.Add(new TemplatePart(false, raw[pos..], null));
-                break;
-            }
-
-            if (idx > pos)
-            {
-                parts.Add(new TemplatePart(false, raw[pos..idx], null));
-            }
-
-            int depth = 1;
-            int cursor = idx + 2;
-            while (cursor < raw.Length && depth > 0)
-            {
-                if (raw[cursor] == '{') depth++;
-                else if (raw[cursor] == '}') depth--;
-                cursor++;
-            }
-
-            string exprSrc = raw[(idx + 2)..(cursor - 1)];
-            var (exprTokens, _) = EraLexer.Tokenize(exprSrc, token.Span.FilePath);
-            var parsed = ExprParser.Before(End).Parse(exprTokens);
-            parts.Add(new TemplatePart(true, exprSrc, parsed.Success ? parsed.Value : new StringLiteralExpr($"${{{exprSrc}}}", token.Span)));
-            pos = cursor;
-        }
-
-        return new TemplateStringExpr(parts, token.Span);
     }
 }

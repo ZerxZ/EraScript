@@ -341,6 +341,7 @@ public sealed partial class HostTypeCatalog
             .RegisterType("string", EraType.String)
             .RegisterGlobal("Ok", okFn)
             .RegisterGlobal("Err", errFn)
+            .RegisterGlobal(Kojo.EraEventFilter.QueryName, Parsing.ContentTagSyntax.Signature with { ReturnType = EraType.Bool })
             .RegisterType("void", EraType.Void)
             .RegisterType("any", EraType.Any)
             .RegisterType("StringBuilder", sbType);
