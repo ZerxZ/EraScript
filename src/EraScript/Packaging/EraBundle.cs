@@ -147,59 +147,91 @@ public sealed class EraBundle
         using var ms = new MemoryStream(bytes.ToArray(), writable: false);
         using var br = new BinaryReader(ms, Encoding.UTF8);
 
-        _ = br.ReadBytes(4); // Magic
-        byte ver = br.ReadByte();
-        if (ver is < OriginalVersion or > FileTagVersion)
+        try
         {
-            throw new InvalidDataException($"不支持的 EraBundle 格式版本: {ver}（当前支持 {OriginalVersion} 到 {FileTagVersion}）。");
-        }
-
-        var target = (LuaTarget)br.ReadByte();
-        string wsName = br.ReadString();
-        int count = br.ReadInt32();
-
-        var entries = new List<EraBundleEntry>(count);
-        for (int i = 0; i < count; i++)
-        {
-            string vPath = br.ReadString();
-            var kind = (EraFileKind)br.ReadByte();
-            string luaCode = br.ReadString();
-
-            var map = new EraSourceMap(vPath);
-            int lineCount = br.ReadInt32();
-            for (int l = 0; l < lineCount; l++)
+            _ = br.ReadBytes(4); // Magic
+            byte ver = br.ReadByte();
+            if (ver is < OriginalVersion or > FileTagVersion)
             {
-                int luaLine = br.ReadInt32();
-                int srcLine = br.ReadInt32();
-                int srcCol = br.ReadInt32();
-                map.AddMapping(luaLine, new SourceSpan(vPath, srcLine, srcCol, 0));
+                throw new InvalidDataException($"不支持的 EraBundle 格式版本: {ver}（当前支持 {OriginalVersion} 到 {FileTagVersion}）。");
             }
 
-            int identCount = br.ReadInt32();
-            for (int m = 0; m < identCount; m++)
+            var target = (LuaTarget)br.ReadByte();
+            if (!Enum.IsDefined(target))
             {
-                string mangled = br.ReadString();
-                string orig = br.ReadString();
-                map.AddIdentifierMapping(mangled, orig);
+                throw new InvalidDataException($"无效的 EraBundle LuaTarget 值: {(byte)target}。");
             }
 
-            entries.Add(new EraBundleEntry(vPath, kind, luaCode, map)
-            {
-                KojoTexts = ver >= TextVersion ? ReadKojoTexts(br, vPath) : [],
-                IsFragmentLibrary = ver >= FragmentVersion && br.ReadBoolean(),
-                FileTags = ver >= FileTagVersion ? ReadFileTags(br, vPath) : []
-            });
-        }
+            string wsName = br.ReadString();
+            int count = ReadBoundedCount(br, ms, "条目数量");
 
-        return new EraBundle(wsName, target, entries);
+            var entries = new List<EraBundleEntry>(Math.Min(count, 256));
+            for (int i = 0; i < count; i++)
+            {
+                string vPath = br.ReadString();
+                var kind = (EraFileKind)br.ReadByte();
+                if (!Enum.IsDefined(kind))
+                {
+                    throw new InvalidDataException($"{vPath} 的文件类型无效: {(byte)kind}。");
+                }
+
+                string luaCode = br.ReadString();
+
+                var map = new EraSourceMap(vPath);
+                int lineCount = ReadBoundedCount(br, ms, $"{vPath} 的行号映射数量", minBytesPerItem: 12);
+                for (int l = 0; l < lineCount; l++)
+                {
+                    int luaLine = br.ReadInt32();
+                    int srcLine = br.ReadInt32();
+                    int srcCol = br.ReadInt32();
+                    map.AddMapping(luaLine, new SourceSpan(vPath, srcLine, srcCol, 0));
+                }
+
+                int identCount = ReadBoundedCount(br, ms, $"{vPath} 的标识符映射数量", minBytesPerItem: 2);
+                for (int m = 0; m < identCount; m++)
+                {
+                    string mangled = br.ReadString();
+                    string orig = br.ReadString();
+                    map.AddIdentifierMapping(mangled, orig);
+                }
+
+                entries.Add(new EraBundleEntry(vPath, kind, luaCode, map)
+                {
+                    KojoTexts = ver >= TextVersion ? ReadKojoTexts(br, ms, vPath) : [],
+                    IsFragmentLibrary = ver >= FragmentVersion && br.ReadBoolean(),
+                    FileTags = ver >= FileTagVersion ? ReadFileTags(br, ms, vPath) : []
+                });
+            }
+
+            if (ms.Position != ms.Length)
+            {
+                throw new InvalidDataException($"EraBundle 末尾存在 {ms.Length - ms.Position} 字节未解析的残留数据。");
+            }
+
+            return new EraBundle(wsName, target, entries);
+        }
+        catch (EndOfStreamException ex)
+        {
+            throw new InvalidDataException("EraBundle 二进制数据不完整或已截断。", ex);
+        }
     }
 
-    private static IReadOnlyList<string> ReadFileTags(BinaryReader reader, string path)
+    private static int ReadBoundedCount(BinaryReader reader, Stream stream, string label, int minBytesPerItem = 1)
     {
         int count = reader.ReadInt32();
-        if (count < 0) throw new InvalidDataException($"{path} 的 @FILE_TAGS 数量无效。");
+        long remaining = stream.Length - stream.Position;
+        if (count < 0 || (long)count * minBytesPerItem > remaining)
+        {
+            throw new InvalidDataException($"EraBundle 的{label}无效: {count}。");
+        }
+        return count;
+    }
+
+    private static IReadOnlyList<string> ReadFileTags(BinaryReader reader, Stream stream, string path)
+    {
+        int count = ReadBoundedCount(reader, stream, $"{path} 的 @FILE_TAGS 数量");
         if (count == 0) return [];
-        var tags = new List<string>();
+        var tags = new List<string>(Math.Min(count, 64));
         for (int i = 0; i < count; i++)
         {
             string tag = reader.ReadString();
@@ -223,13 +255,12 @@ public sealed class EraBundle
         }
     }
 
-    private static IReadOnlyList<KojoTextDecl> ReadKojoTexts(BinaryReader reader, string path)
+    private static IReadOnlyList<KojoTextDecl> ReadKojoTexts(BinaryReader reader, Stream stream, string path)
     {
-        int count = reader.ReadInt32();
-        if (count < 0) throw new InvalidDataException($"{path} 的 @TEXT 数量无效。");
+        int count = ReadBoundedCount(reader, stream, $"{path} 的 @TEXT 数量", minBytesPerItem: 14);
         if (count == 0) return [];
 
-        var texts = new List<KojoTextDecl>();
+        var texts = new List<KojoTextDecl>(Math.Min(count, 64));
         for (int i = 0; i < count; i++)
         {
             string key = reader.ReadString();

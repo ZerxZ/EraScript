@@ -125,7 +125,7 @@ public sealed class EraBuiltInFormatterResolver : IEraFormatterResolver
             return number > 9_007_199_254_740_991UL ? number.ToString(CultureInfo.InvariantCulture) : (double)number;
         }
         public T Deserialize(object? value, IEraLuaBackend backend, IEraFormatterResolver resolver) =>
-            T.CreateChecked(Convert.ToUInt64(value, CultureInfo.InvariantCulture));
+            value is null ? T.Zero : T.CreateChecked(Convert.ToUInt64(value, CultureInfo.InvariantCulture));
     }
 
     private sealed class LongFormatter : IEraFormatter<long>

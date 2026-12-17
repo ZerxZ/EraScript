@@ -82,6 +82,7 @@ public static class EraRuntimeBootstrap
           local value = __era_erk_state[key]
           if value ~= nil and type(value) ~= type(initial) then
             __era_panic("Incompatible @STATE value: " .. key)
+            return
           end
           __era_erk_defaults[key] = initial
           if value == nil then __era_erk_state[key] = initial end

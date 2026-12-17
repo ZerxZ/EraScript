@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Text;
 using System.Text.Json;
 
 namespace EraScript.Runtime.Abstractions;
@@ -29,8 +31,27 @@ public static class EraStorySnapshot
 
     public static string ToJson(IReadOnlyDictionary<string, object> snapshot)
     {
+        ArgumentNullException.ThrowIfNull(snapshot);
         var values = new SortedDictionary<string, object>(StringComparer.Ordinal);
         foreach (var (name, value) in snapshot) values.Add(name, EraStoryState.Scalar(name, value));
-        return JsonSerializer.Serialize(values);
+
+        // 直接用 Utf8JsonWriter 写入扁平标量，零反射且兼容 NativeAOT / IL Trimming。
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            foreach (var (name, value) in values)
+            {
+                switch (value)
+                {
+                    case bool b: writer.WriteBoolean(name, b); break;
+                    case long l: writer.WriteNumber(name, l); break;
+                    case double d: writer.WriteNumber(name, d); break;
+                    case string s: writer.WriteString(name, s); break;
+                }
+            }
+            writer.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
 }

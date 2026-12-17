@@ -152,7 +152,7 @@
 | 错误与控制流 | [RuntimeExecution](../src/EraScript/Runtime/RuntimeExecution.cs) | 入口选择原生调用与异常类型。嵌套导入共用外层步数和时间配额。控制流跳转与沙箱异常保持可辨识 |
 | 文件与行号 | [RuntimeSources](../src/EraScript/Runtime/RuntimeSources.cs) | 执行结束或抛错时恢复调用方。先按文件名映射，缺少文件名时才回退到当前源码 |
 
-运行 `dotnet test tests/EraScript.Tests/EraScript.Tests.csproj --filter FullyQualifiedName~RuntimeContractTests` 验证脚本挂起、恢复、按标签取消、重复加载、宿主异常、空值、零基数组及沙箱。异步宿主回调只在声明 `SupportsAsyncHostCalls` 的后端上验证，所有后端都检查调度器的取消与释放。
+运行 `dotnet test tests/EraScript.Tests/EraScript.Tests.csproj --filter FullyQualifiedName~RuntimeContractTests` 验证脚本挂起、恢复、按标签取消、重复加载、宿主异常、空值、零基数组及沙箱。异步宿主回调只在声明 `SupportsAsyncHostCalls` 的后端上验证，所有后端都检查调度器的取消与释放。跨版本存档、书签、ERAB v1–v4 离线包与 `[EraSerializable]` 字段演进见[兼容边界测试](../tests/EraScript.Tests/SaveCompatibilityTests.cs)；连续热重载故障恢复、大规模并发查询与全后端一致压测见[稳定性测试](../tests/EraScript.Tests/StabilityAndStressTests.cs)。
 
 #### 对白的编译与播放边界
 

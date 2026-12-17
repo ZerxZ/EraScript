@@ -1,0 +1,16 @@
+<Project>
+  <!-- 将 NuLua 自带 lua54 原生库隔离复制到 runtimes/<rid>/native/nulua/，避免与 NLua/KeraLua 同进程时的 lua54 同名覆盖冲突。
+       通过 buildTransitive 随 NuGet 包传递，确保 PackageReference 与 ProjectReference 消费者行为一致。 -->
+  <Target Name="StageNuLuaIsolatedNativeLibraries" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <_NuLuaLua54Native Remove="@(_NuLuaLua54Native)" />
+      <_NuLuaLua54Native Include="@(RuntimeTargetsCopyLocalItems)"
+                         Condition="$([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.NuGetPackageId)').StartsWith('NuLua.Runtime.Lua54'))" />
+      <ContentWithTargetPath Include="@(_NuLuaLua54Native)"
+                             CopyToOutputDirectory="PreserveNewest"
+                             CopyToPublishDirectory="PreserveNewest"
+                             Pack="false"
+                             TargetPath="runtimes/%(_NuLuaLua54Native.RuntimeIdentifier)/native/nulua/%(_NuLuaLua54Native.Filename)%(_NuLuaLua54Native.Extension)" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -408,7 +408,7 @@ if (EraStageBookmark.TryRead(json, scope, revision, lineCount, out var saved))
 }
 ```
 
-`NextLine` 是宿主序列的下一句下标，可等于总句数。播放中、首句提交前、`LOG: false` 或 `Seal()` 后均不可捕获。版本、范围、格式或大小校验失败时 `TryRead` 返回 `false`。存档含可见正文与资源键，宿主应重新核对资源。它不含撤销历史、动画进度或 VM。恢复只重绘静态画面，语音是否重播由宿主决定。句中续播另用 `EraDialogueCursor`。参见[书签与并行演出测试](../tests/EraScript.Tests/KojoSceneTests.cs)。
+`NextLine` 是宿主序列的下一句下标，可等于总句数。播放中、首句提交前、`LOG: false` 或 `Seal()` 后均不可捕获。版本、范围、格式或大小校验失败时 `TryRead` 返回 `false`；旧版 v1 存档省略 `Camera` 或 `Appearance` 时会自动补齐默认值，未知扩展字段会被忽略，显式写入非法 `null` 仍会被拒绝。存档含可见正文与资源键，宿主应重新核对资源。它不含撤销历史、动画进度或 VM。恢复只重绘静态画面，语音是否重播由宿主决定。句中续播另用 `EraDialogueCursor`。参见[书签与并行演出测试](../tests/EraScript.Tests/KojoSceneTests.cs)与[跨版本存档兼容测试](../tests/EraScript.Tests/SaveCompatibilityTests.cs)。
 
 ### 按组件安装演出能力
 

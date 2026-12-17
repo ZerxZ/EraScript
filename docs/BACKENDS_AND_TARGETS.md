@@ -83,7 +83,7 @@ var luau  = compiler.Compile(source, "combat.ers", emitOptions: EraEmitOptions.F
 
 给 `EraEngine` 传入所选后端，调用生成的 `RegisterToCatalog(engine.Compiler.Catalog)`。`[EraModule]`、`[EraGlobal]` 与含实现的 `[EraKojoLibrary]` 用 `InstallToBackend(engine.Backend)`，`[EraHostType]` 实例用 `ToBackendTable(engine.Backend)`。`[EraConfig]` 和 `[EraKojoHook]` 只需要为编译器注册描述符，实际触发钩子时使用规范名。
 
-[口上生成器测试](../tests/EraScript.Tests/ErkKojoTests.cs) 分别验证 LuaCSharp 的 `InstallToLua` 和 NLua 的 `InstallToBackend`。其他后端与目标组合见[多后端测试](../tests/EraScript.Tests/MultiBackendAndLuaTargetTests.cs)和 [NuLua 测试](../tests/EraScript.Tests/NuLuaBackendTests.cs)。NLua 和 NuLua 都需要随发布物保留相应平台的原生依赖。
+[口上生成器测试](../tests/EraScript.Tests/ErkKojoTests.cs) 分别验证 LuaCSharp 的 `InstallToLua` 和 NLua 的 `InstallToBackend`。其他后端与目标组合见[多后端测试](../tests/EraScript.Tests/MultiBackendAndLuaTargetTests.cs)和 [NuLua 测试](../tests/EraScript.Tests/NuLuaBackendTests.cs)。NLua 和 NuLua 都需要随发布物保留相应平台的原生依赖，两者的 NuGet 包已通过 `buildTransitive/*.targets` 自动将各自原生库隔离暂存至 `runtimes/<rid>/native/keralua/` 与 `runtimes/<rid>/native/nulua/`，同进程同时通过 `PackageReference` 引用时不会产生 `lua54` 符号冲突。
 
 ## 4. 编写自定义后端（如 Laylua / KeraLua 定制层）
 

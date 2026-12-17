@@ -65,6 +65,17 @@ jobs:
           dotnet pack src/EraScript.Runtime.NuLua/EraScript.Runtime.NuLua.csproj -c Release -o artifacts/nuget
           dotnet pack src/EraScript.Lsp/EraScript.Lsp.csproj -c Release -o artifacts/nuget
           dotnet pack src/EraScript.Cli/EraScript.Cli.csproj -c Release -o artifacts/nuget
+      - name: Verify Packed CLI Tool & NuGet Package Layouts
+        run: |
+          unzip -l artifacts/nuget/EraScript.Generators.1.0.0.nupkg | grep -q 'analyzers/dotnet/cs/EraScript.Generators.dll'
+          unzip -l artifacts/nuget/EraScript.Runtime.NLua.1.0.0.nupkg | grep -q 'buildTransitive/EraScript.Runtime.NLua.targets'
+          unzip -l artifacts/nuget/EraScript.Runtime.NuLua.1.0.0.nupkg | grep -q 'buildTransitive/EraScript.Runtime.NuLua.targets'
+          dotnet tool install --tool-path /tmp/era-tools --add-source artifacts/nuget --no-cache EraScript.Cli --version 1.0.0
+          /tmp/era-tools/ers check example/content/data
+          printf 'const answer = 21 * 2\n' > /tmp/era-probe.ers
+          for backend in luacsharp nlua moonsharp nulua-lua54 nulua-luau; do
+            /tmp/era-tools/ers run /tmp/era-probe.ers --backend "$backend"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: erascript-nuget-packages

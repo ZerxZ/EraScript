@@ -51,6 +51,7 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
         public bool IsNullableRef;
         public bool HasSetter;
         public bool Initialize;
+        public bool UseWithInit;
         public int CtorParamIndex = -1;
     }
 
@@ -121,6 +122,9 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
             if (shape is PropShapeKind.Array or PropShapeKind.List or PropShapeKind.Dictionary or PropShapeKind.NullableValue)
                 CollectNestedFormatters(ElementType(prop.Type), model.NestedFormatters);
 
+            bool isInitOnly = prop.SetMethod?.IsInitOnly == true;
+            // 对 record 的非 required init 属性使用条件 `with`，避免读取缺字段的旧存档时覆盖新版本的默认初始值。
+            bool useWithInit = !prop.IsRequired && isInitOnly && ctorIdx < 0 && typeSymbol.IsRecord;
             model.Properties.Add(new PropModel
             {
                 CsName = prop.Name,
@@ -131,7 +135,8 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
                 IsValueType = prop.Type.IsValueType,
                 IsNullableRef = !prop.Type.IsValueType && prop.Type.NullableAnnotation == NullableAnnotation.Annotated,
                 HasSetter = hasSetter,
-                Initialize = prop.IsRequired || (prop.SetMethod?.IsInitOnly == true && ctorIdx < 0),
+                Initialize = prop.IsRequired || (isInitOnly && ctorIdx < 0 && !useWithInit),
+                UseWithInit = useWithInit,
                 CtorParamIndex = ctorIdx,
             });
         }
@@ -270,6 +275,8 @@ public sealed class EraSerializerGenerator : IIncrementalGenerator
             }
             if (p.Initialize)
                 initializers.Add($"@{p.CsName} = {expression}");
+            else if (p.UseWithInit)
+                setters.Add($"        if (raw_{i} is not null) result = result with {{ @{p.CsName} = {expression} }};");
             else if (p.HasSetter && p.CtorParamIndex < 0)
                 setters.Add($"        if (raw_{i} is not null) result.@{p.CsName} = {expression};");
         }
